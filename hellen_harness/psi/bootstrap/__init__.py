@@ -16,6 +16,7 @@ from hellen_harness.alpha.public.tools import EchoTool
 from hellen_harness.beta.public.approvals import ApprovalRepository
 from hellen_harness.beta.public.archive_log import ArchiveSessionLog
 from hellen_harness.beta.public.archive_sessions import ArchiveSessionStore
+from hellen_harness.beta.public.builtin_tools import ArchiveTool, WorkspaceTool
 from hellen_harness.beta.public.context_config import ContextConfigRepository
 from hellen_harness.beta.public.line_state import LineStateRepository
 from hellen_harness.beta.public.models import ModelRegistry
@@ -102,12 +103,20 @@ async def build_runtime(
                 else:
                     tool_registry = ToolRegistry(
                         entry_points_iter=None if discover_plugins else [],
-                        builtins=[EchoTool()],
+                        builtins=[
+                            EchoTool(),
+                            ArchiveTool(archive_engine),
+                            WorkspaceTool(),
+                        ],
                     )
             elif len(tool_registry) == 0:
                 tool_registry = ToolRegistry(
                     entry_points_iter=None if discover_plugins else [],
-                    builtins=[EchoTool()],
+                    builtins=[
+                        EchoTool(),
+                        ArchiveTool(archive_engine),
+                        WorkspaceTool(),
+                    ],
                 )
             dispatcher = ToolDispatcher(tool_registry)
         if model_provider is None:

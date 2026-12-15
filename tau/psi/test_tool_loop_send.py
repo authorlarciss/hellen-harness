@@ -240,7 +240,12 @@ async def test_build_runtime_discover_plugins_builtins(tmp_path: Path) -> None:
     assert runtime.model_registry is not None
     assert runtime.tool_registry is not None
     assert [item.manifest.key for item in runtime.model_registry.available] == ["echo/echo-1"]
-    assert [spec.name for spec in runtime.tool_registry.tools] == ["echo"]
+    assert [spec.name for spec in runtime.tool_registry.tools] == [
+        "archive",
+        "echo",
+        "workspace.read",
+        "workspace.write",
+    ]
     session = await runtime.create_session("role-dev", cwd="/work")
     result = await runtime.send(session.id, "hello")
     assert result.agent_turn.text == "echo: hello"
@@ -288,7 +293,12 @@ async def test_build_runtime_falls_back_to_echo_when_registries_empty(tmp_path: 
         tool_registry=ToolRegistry(builtins=[]),
     )
     assert runtime.tool_loop is not None
-    assert [spec.name for spec in runtime.tool_registry.tools] == ["echo"]
+    assert [spec.name for spec in runtime.tool_registry.tools] == [
+        "archive",
+        "echo",
+        "workspace.read",
+        "workspace.write",
+    ]
     session = await runtime.create_session("role-dev", cwd="/work")
     result = await runtime.send(session.id, "hello")
     assert result.agent_turn.text == "echo: hello"

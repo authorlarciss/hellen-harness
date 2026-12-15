@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 
 from hellen_alphabet.psi.contracts.alpha import Actor, Address
-from hellen_axis.psi.contracts.alpha import Entity
+from hellen_axis.psi.contracts.alpha import CategoricalValue, Entity
 
 from hellen_harness.beta.public.approvals import ApprovalRepository
 from hellen_harness.beta.public.context import assemble_prompt
@@ -433,6 +433,7 @@ class SessionService:
                     request,
                     ToolContext(
                         actor=actor,
+                        scopes=_role_scopes(role),
                         session_id=session_id,
                         cwd=session.cwd,
                     ),
@@ -666,6 +667,15 @@ class SessionService:
 
     async def sessions(self) -> tuple[Session, ...]:
         return await self._log.sessions()
+
+
+def _role_scopes(role: Entity) -> frozenset[str]:
+    values = role.facets.get("tool", ())
+    return frozenset(
+        value.value
+        for value in values
+        if isinstance(value, CategoricalValue) and value.value.strip()
+    )
 
 
 def _role_id(session: Session) -> str:
