@@ -36,6 +36,9 @@ API_VERSION = "1"
 API_HEADER = "X-Agent-Api"
 BASE = "/api/v1/agent"
 
+#: ApprovalRequiredError возвращает 409: UI показывает approval и повторяет send.
+APPROVAL_REQUIRED_STATUS = 409
+
 ENDPOINTS = (
     f"{BASE}/health",
     f"{BASE}/sessions",
@@ -195,13 +198,16 @@ class AgentApi:
             return _error(403, "policy_denied", str(error))
         except ApprovalRequiredError as error:
             return Response(
-                status=409,
+                status=APPROVAL_REQUIRED_STATUS,
                 body={
                     "error": {
                         "code": "approval_required",
                         "message": str(error),
                         "approval_id": error.approval_id,
-                    }
+                        "status": "approval_required",
+                    },
+                    "approval_id": error.approval_id,
+                    "status": "approval_required",
                 },
             )
         except BudgetExceededError as error:
@@ -478,7 +484,17 @@ class AgentApi:
         text = body.get("text")
         if not isinstance(text, str) or not text.strip():
             return _error(400, "bad_request", "text must be a non-empty string")
-        result = await self.runtime.send(SessionId(session_id), text, actor=Actor.USER)
+        approval_id = body.get("approval_id")
+        if approval_id is not None and (
+            not isinstance(approval_id, str) or not approval_id.strip()
+        ):
+            return _error(400, "bad_request", "approval_id must be a non-empty string or null")
+        result = await self.runtime.send(
+            SessionId(session_id),
+            text,
+            actor=Actor.USER,
+            approval_id=approval_id,
+        )
         return Response(
             200,
             {
@@ -507,6 +523,7 @@ def accepts_api(value: str | None) -> bool:
 __all__ = [
     "API_HEADER",
     "API_VERSION",
+    "APPROVAL_REQUIRED_STATUS",
     "BASE",
     "ENDPOINTS",
     "AgentApi",

@@ -427,6 +427,7 @@ class SessionService:
                     if self._tool_loop is not None
                     else ()
                 ),
+                approval_id=approval_id,
             )
             tool_loop_result: ToolLoopResult | None = None
             if self._tool_loop is not None:

@@ -26,11 +26,14 @@ class ChatRequest:
     prompt: str = ""
     tools: tuple[ToolSpec, ...] = ()
     tool_results: tuple[ToolResult, ...] = ()
+    approval_id: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "history", tuple(self.history))
         object.__setattr__(self, "tools", tuple(self.tools))
         object.__setattr__(self, "tool_results", tuple(self.tool_results))
+        if self.approval_id is not None and not self.approval_id.strip():
+            raise ValueError("chat request approval_id must be non-empty or None")
 
 
 @dataclass(frozen=True, slots=True)
