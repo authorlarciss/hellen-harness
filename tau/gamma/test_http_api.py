@@ -6,9 +6,9 @@ from pathlib import Path
 
 from hellen_alphabet.psi.contracts.alpha import Actor
 
-from hellen_agent.gamma.public.http_api import AgentApi, accepts_api
-from hellen_agent.psi.bootstrap import build_runtime
-from hellen_agent.psi.contracts.alpha import PolicySpec, RoleSpec
+from hellen_harness.gamma.public.http_api import AgentApi, accepts_api
+from hellen_harness.psi.bootstrap import build_runtime
+from hellen_harness.psi.contracts.alpha import PolicySpec, RoleSpec
 
 
 async def test_routes_and_message(tmp_path: Path) -> None:

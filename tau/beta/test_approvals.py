@@ -7,8 +7,8 @@ from hellen_alphabet.psi.contracts.alpha import Actor
 from hellen_axis.psi.contracts.delta import DeltaResolver
 from hellen_ledger.psi.contracts.alpha import ContextMode
 
-from hellen_agent.beta.public.approvals import ApprovalRepository
-from hellen_agent.psi.contracts.alpha import ApprovalStatus, PolicyDeniedError
+from hellen_harness.beta.public.approvals import ApprovalRepository
+from hellen_harness.psi.contracts.alpha import ApprovalStatus, PolicyDeniedError
 
 
 async def repository() -> ApprovalRepository:

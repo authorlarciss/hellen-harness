@@ -1,8 +1,8 @@
-# Архитектура hellen-agent
+# Архитектура hellen-harness
 
 ## Назначение
 
-`hellen-agent` — рантайм: создаёт сессию с ролью/политикой, ведёт чат-цикл
+`hellen-harness` — рантайм: создаёт сессию с ролью/политикой, ведёт чат-цикл
 и пишет турны в летопись. Он не является UI и не является летописью: роль
 берётся из модели, факт — в ledger, клиент — снаружи.
 
@@ -232,7 +232,7 @@ policy_denied, 404 session/role_not_found, 409 approval_required/
 budget_exceeded. `http_server` запускает `asyncio.run` на запрос; runtime не
 держит loop-bound ресурсов. POST ограничен 1 МиБ; всё остальное — 405.
 Сервер без токена слушает только loopback; `host` не-loopback без токена —
-`ValueError`. Токен задаётся `--token`/`HELLEN_AGENT_TOKEN`; лимит —
+`ValueError`. Токен задаётся `--token`/`HELLEN_HARNESS_TOKEN`; лимит —
 `--rate-limit` (60/min, fixed window per client IP, 429).
 
 ## Дальше

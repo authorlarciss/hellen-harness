@@ -1,0 +1,63 @@
+"""Публичный API модуля beta: роли и политики."""
+
+from __future__ import annotations
+
+from hellen_harness.beta.public.approvals import APPROVAL_AXES as APPROVAL_AXES
+from hellen_harness.beta.public.approvals import KIND_APPROVAL as KIND_APPROVAL
+from hellen_harness.beta.public.approvals import ApprovalRepository as ApprovalRepository
+from hellen_harness.beta.public.context import assemble_prompt as assemble_prompt
+from hellen_harness.beta.public.context import assemble_range_prompt as assemble_range_prompt
+from hellen_harness.beta.public.context_config import CONTEXT_AXES as CONTEXT_AXES
+from hellen_harness.beta.public.context_config import KIND_CONTEXT as KIND_CONTEXT
+from hellen_harness.beta.public.context_config import (
+    ContextConfigRepository as ContextConfigRepository,
+)
+from hellen_harness.beta.public.line_state import KIND_LINE as KIND_LINE
+from hellen_harness.beta.public.line_state import LINE_AXES as LINE_AXES
+from hellen_harness.beta.public.line_state import LineStateRepository as LineStateRepository
+from hellen_harness.beta.public.locks import SessionLeaseKeeper as SessionLeaseKeeper
+from hellen_harness.beta.public.orchestration import AgentOrchestrator as AgentOrchestrator
+from hellen_harness.beta.public.policy import PolicyEngine as PolicyEngine
+from hellen_harness.beta.public.roles import KIND_POLICY as KIND_POLICY
+from hellen_harness.beta.public.roles import KIND_ROLE as KIND_ROLE
+from hellen_harness.beta.public.roles import POLICY_AXES as POLICY_AXES
+from hellen_harness.beta.public.roles import ROLE_AXES as ROLE_AXES
+from hellen_harness.beta.public.roles import ROLE_SCHEMA as ROLE_SCHEMA
+from hellen_harness.beta.public.roles import RoleRepository as RoleRepository
+from hellen_harness.beta.public.sessions import SessionService as SessionService
+from hellen_harness.beta.public.summaries import KIND_SUMMARY as KIND_SUMMARY
+from hellen_harness.beta.public.summaries import SUMMARY_AXES as SUMMARY_AXES
+from hellen_harness.beta.public.summaries import SummaryRepository as SummaryRepository
+from hellen_harness.beta.public.usage import KIND_USAGE as KIND_USAGE
+from hellen_harness.beta.public.usage import USAGE_AXES as USAGE_AXES
+from hellen_harness.beta.public.usage import UsageRepository as UsageRepository
+
+__all__ = [
+    "KIND_SUMMARY",
+    "SUMMARY_AXES",
+    "SummaryRepository",
+    "KIND_LINE",
+    "LINE_AXES",
+    "LineStateRepository",
+    "CONTEXT_AXES",
+    "KIND_CONTEXT",
+    "ContextConfigRepository",
+    "assemble_prompt",
+    "assemble_range_prompt",
+    "APPROVAL_AXES",
+    "KIND_APPROVAL",
+    "ApprovalRepository",
+    "KIND_POLICY",
+    "KIND_ROLE",
+    "POLICY_AXES",
+    "ROLE_AXES",
+    "ROLE_SCHEMA",
+    "PolicyEngine",
+    "RoleRepository",
+    "SessionLeaseKeeper",
+    "AgentOrchestrator",
+    "SessionService",
+    "KIND_USAGE",
+    "USAGE_AXES",
+    "UsageRepository",
+]

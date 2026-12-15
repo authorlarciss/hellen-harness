@@ -7,4 +7,4 @@ uv build --out-dir dist
 wheel=$(ls dist/*.whl | head -1)
 echo "проверяю $wheel"
 uv run --isolated --no-project --with "$wheel" \
-    python -c "import hellen_agent, sys; print(hellen_agent.__version__, sys.version.split()[0])"
+    python -c "import hellen_harness, sys; print(hellen_harness.__version__, sys.version.split()[0])"

@@ -13,7 +13,7 @@
 
 1. **`HttpResponder`** — POST на заданный URL, тело OpenAI-совместимое:
    `model`, `messages=[{"role":"user","content": prompt}]`.
-2. **Ключ — конфиг:** `--responder-key`/`HELLEN_AGENT_MODEL_KEY`; уходит
+2. **Ключ — конфиг:** `--responder-key`/`HELLEN_HARNESS_MODEL_KEY`; уходит
    `Authorization: Bearer`, не логируется.
 3. **Ответ:** `choices[0].message.content` (строка или список text-частей);
    пусто/битый JSON/HTTP-ошибка → `ResponderError`.

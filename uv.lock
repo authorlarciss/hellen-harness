@@ -254,7 +254,7 @@ wheels = [
 ]
 
 [[package]]
-name = "hellen-agent"
+name = "hellen-harness"
 source = { editable = "." }
 dependencies = [
     { name = "hellen-alphabet" },

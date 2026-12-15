@@ -6,7 +6,7 @@ from dataclasses import fields
 
 import pytest
 
-from hellen_agent.alpha.public.identity import (
+from hellen_harness.alpha.public.identity import (
     AgentRole,
     LarSettings,
     ModelBinding,

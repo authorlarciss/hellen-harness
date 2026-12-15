@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from hellen_agent.psi.bootstrap import run
+from hellen_harness.psi.bootstrap import run
 
 
 def args(tmp_path: Path, *rest: str) -> list[str]:

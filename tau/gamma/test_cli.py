@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from hellen_agent.gamma.public.cli import main
+from hellen_harness.gamma.public.cli import main
 
 
 def test_version_flag(capsys: pytest.CaptureFixture[str]) -> None:

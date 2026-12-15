@@ -1,0 +1,180 @@
+"""Порты рантайма: журнал сессий и responder."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from datetime import datetime
+from typing import Protocol, runtime_checkable
+
+from hellen_alphabet.psi.contracts.alpha import Actor
+from hellen_axis.psi.contracts.alpha import Entity
+from hellen_ledger.psi.contracts.alpha import (
+    Budget,
+    ClientId,
+    ContextMode,
+    DynTurn,
+    Lease,
+    LogRecord,
+    Session,
+    SessionId,
+    Summary,
+    Turn,
+    TurnAuthor,
+    TurnId,
+)
+
+from hellen_harness.psi.contracts.alpha import (
+    Approval,
+    ChatRequest,
+    ChatResult,
+    ContextSettings,
+    ResponderReply,
+    StreamChunk,
+    StreamEvent,
+)
+
+
+class ISessionLog(Protocol):
+    """Что рантайму нужно от летописи; ledger не знает модель."""
+
+    async def create_session(self, session: Session) -> Session: ...
+
+    async def session(self, session_id: SessionId) -> Session: ...
+
+    async def sessions(self) -> tuple[Session, ...]: ...
+
+    async def read(self, session_id: SessionId) -> tuple[LogRecord, ...]: ...
+
+    async def acquire(
+        self,
+        session_id: SessionId,
+        *,
+        client_id: ClientId,
+        host: str,
+        pid: int,
+        ttl_seconds: int,
+        now: datetime,
+    ) -> Lease: ...
+
+    async def heartbeat(
+        self,
+        session_id: SessionId,
+        *,
+        client_id: ClientId,
+        now: datetime,
+    ) -> Lease: ...
+
+    async def append_turn(
+        self,
+        session_id: SessionId,
+        *,
+        author: TurnAuthor,
+        text: str,
+        now: datetime,
+        client_id: ClientId,
+        parent_id: TurnId | None = None,
+        frame_id: str | None = None,
+    ) -> Turn: ...
+
+    async def dyn(self, session_id: SessionId) -> tuple[DynTurn, ...]: ...
+
+    async def write_dyn(
+        self,
+        session_id: SessionId,
+        *,
+        at_turn: TurnId,
+        text: str,
+        client_id: ClientId,
+        now: datetime,
+    ) -> DynTurn: ...
+
+    async def release(
+        self,
+        session_id: SessionId,
+        *,
+        client_id: ClientId,
+        now: datetime,
+    ) -> None: ...
+
+
+class IAgentRuntime(Protocol):
+    """Что HTTP/CLI нужно от рантайма; psi реализует структурно."""
+
+    async def create_session(
+        self,
+        role_id: str,
+        *,
+        cwd: str,
+        project: str | None = None,
+        context_mode: ContextMode = ContextMode.DYNAMIC,
+        budget: Budget | None = None,
+        actor: Actor = Actor.USER,
+        approval_id: str | None = None,
+        parent_session: SessionId | None = None,
+    ) -> Session: ...
+
+    async def list_sessions(self) -> tuple[Session, ...]: ...
+
+    async def history(self, session_id: SessionId) -> tuple[Turn, ...]: ...
+
+    async def line(self, session_id: SessionId) -> tuple[Turn, ...]: ...
+
+    async def send(
+        self, session_id: SessionId, text: str, *, actor: Actor = Actor.USER
+    ) -> ChatResult: ...
+
+    def stream(
+        self, session_id: SessionId, text: str, *, actor: Actor = Actor.USER
+    ) -> AsyncIterator[StreamEvent]: ...
+
+    async def edit(
+        self, session_id: SessionId, turn_id: TurnId, text: str, *, actor: Actor = Actor.USER
+    ) -> ChatResult: ...
+
+    async def regenerate(
+        self, session_id: SessionId, turn_id: TurnId, *, actor: Actor = Actor.USER
+    ) -> ChatResult: ...
+
+    async def list_roles(self) -> tuple[Entity, ...]: ...
+
+    async def write_summary(self, session_id: SessionId, turn_id: TurnId, text: str) -> DynTurn: ...
+
+    async def summaries(self, session_id: SessionId) -> tuple[DynTurn, ...]: ...
+
+    async def context_settings(self, session_id: SessionId) -> ContextSettings: ...
+
+    async def line_tip(self, session_id: SessionId) -> TurnId | None: ...
+
+    async def set_line_tip(self, session_id: SessionId, tip: TurnId) -> None: ...
+
+    async def set_context(
+        self, session_id: SessionId, settings: ContextSettings
+    ) -> ContextSettings: ...
+
+    async def summarize_range(
+        self, session_id: SessionId, turn_ids: tuple[TurnId, ...], ratio: float
+    ) -> Summary: ...
+
+    async def range_summaries(self, session_id: SessionId) -> tuple[Summary, ...]: ...
+
+    async def list_approvals(self) -> tuple[Approval, ...]: ...
+
+    async def approve(self, approval_id: str) -> Approval: ...
+
+    async def deny(self, approval_id: str, reason: str = "") -> Approval: ...
+
+
+class IResponder(Protocol):
+    """Кто производит ответ агента; в первом срезе — echo."""
+
+    async def respond(self, request: ChatRequest) -> ResponderReply: ...
+
+
+@runtime_checkable
+class IStreamingResponder(Protocol):
+    """Responder, умеющий отдавать ответ кусками."""
+
+    def stream(self, request: ChatRequest) -> AsyncIterator[StreamChunk]: ...
+
+
+__all__ = ["IAgentRuntime", "IResponder", "ISessionLog", "IStreamingResponder"]

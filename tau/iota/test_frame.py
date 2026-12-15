@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from hellen_agent.psi.contracts.iota import frame_id
+from hellen_harness.psi.contracts.iota import frame_id
 
 
 def test_frame_is_deterministic_and_sensitive() -> None:

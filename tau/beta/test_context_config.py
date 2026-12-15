@@ -5,8 +5,8 @@ from __future__ import annotations
 from hellen_axis.psi.contracts.delta import DeltaResolver
 from hellen_ledger.psi.contracts.alpha import ContextMode, SessionId
 
-from hellen_agent.beta.public.context_config import ContextConfigRepository
-from hellen_agent.psi.contracts.alpha import ContextSettings
+from hellen_harness.beta.public.context_config import ContextConfigRepository
+from hellen_harness.psi.contracts.alpha import ContextSettings
 
 
 async def test_context_settings_roundtrip() -> None:

@@ -14,9 +14,9 @@ from urllib.request import Request, urlopen
 import pytest
 from hellen_ledger.psi.contracts.alpha import Session
 
-from hellen_agent.gamma.public.http_server import serve
-from hellen_agent.psi.bootstrap import build_runtime
-from hellen_agent.psi.contracts.alpha import RoleSpec
+from hellen_harness.gamma.public.http_server import serve
+from hellen_harness.psi.bootstrap import build_runtime
+from hellen_harness.psi.contracts.alpha import RoleSpec
 
 Running = tuple[int, Session]
 

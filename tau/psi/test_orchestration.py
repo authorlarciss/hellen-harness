@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from hellen_agent.delta.public import IResponder
-from hellen_agent.psi.bootstrap import build_runtime
-from hellen_agent.psi.contracts.alpha import (
+from hellen_harness.delta.public import IResponder
+from hellen_harness.psi.bootstrap import build_runtime
+from hellen_harness.psi.contracts.alpha import (
     AgentKind,
     AgentStatus,
     ChatRequest,
@@ -22,7 +22,7 @@ from hellen_agent.psi.contracts.alpha import (
     SessionProfile,
     StreamChunk,
 )
-from hellen_agent.psi.core import AgentRuntime
+from hellen_harness.psi.core import AgentRuntime
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 

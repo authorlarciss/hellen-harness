@@ -8,9 +8,9 @@ from hellen_axis.psi.contracts.alpha import AxisKind
 from hellen_axis.psi.contracts.delta import DeltaResolver
 from hellen_ledger.psi.contracts.alpha import Budget
 
-from hellen_agent.beta.public.policy import PolicyEngine
-from hellen_agent.beta.public.roles import RoleRepository
-from hellen_agent.psi.contracts.alpha import PolicySpec, RoleSpec
+from hellen_harness.beta.public.policy import PolicyEngine
+from hellen_harness.beta.public.roles import RoleRepository
+from hellen_harness.psi.contracts.alpha import PolicySpec, RoleSpec
 
 
 async def repository() -> RoleRepository:

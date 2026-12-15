@@ -22,8 +22,8 @@ from hellen_ledger.psi.contracts.alpha import (
     TurnId,
 )
 
-from hellen_agent.beta.public.context import assemble_prompt
-from hellen_agent.psi.contracts.iota import frame_id
+from hellen_harness.beta.public.context import assemble_prompt
+from hellen_harness.psi.contracts.iota import frame_id
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 

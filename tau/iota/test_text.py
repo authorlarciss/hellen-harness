@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from hellen_agent.iota.public.text import clamp
+from hellen_harness.iota.public.text import clamp
 
 
 def test_clamp() -> None:

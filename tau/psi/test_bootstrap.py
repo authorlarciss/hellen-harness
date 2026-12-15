@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from hellen_agent.psi.bootstrap import build_runtime
-from hellen_agent.psi.contracts.alpha import RoleSpec
+from hellen_harness.psi.bootstrap import build_runtime
+from hellen_harness.psi.contracts.alpha import RoleSpec
 
 
 async def test_build_runtime_creates_role_schema(tmp_path: Path) -> None:

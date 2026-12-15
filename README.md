@@ -1,4 +1,4 @@
-# hellen-agent
+# hellen-harness
 
 Рантайм Hellenic: роли и политики как данные модели, сессии с адресом роли
 и `role_rev`, чат-цикл из двух турнов. Первый срез доказывает цикл
@@ -8,11 +8,11 @@
 
 ```bash
 uv sync --extra dev
-python -m hellen_agent.main --ledger-root .hellen/ledger --model-root .hellen/model \
+python -m hellen_harness.main --ledger-root .hellen/ledger --model-root .hellen/model \
   role add --id role-dev --model echo --tool shell --budget-turns 5 --persona "dev"
-python -m hellen_agent.main --ledger-root .hellen/ledger --model-root .hellen/model \
+python -m hellen_harness.main --ledger-root .hellen/ledger --model-root .hellen/model \
   session create --role role-dev --cwd /work
-python -m hellen_agent.main --ledger-root .hellen/ledger --model-root .hellen/model \
+python -m hellen_harness.main --ledger-root .hellen/ledger --model-root .hellen/model \
   chat --session <id> "hello"
 ```
 
@@ -29,16 +29,16 @@ frame: sha256:...
 HTTP для `AgentPanel`:
 
 ```bash
-HELLEN_AGENT_TOKEN=secret \
-python -m hellen_agent.main --ledger-root .hellen/ledger --model-root .hellen/model \
+HELLEN_HARNESS_TOKEN=secret \
+python -m hellen_harness.main --ledger-root .hellen/ledger --model-root .hellen/model \
   serve --port 8767
 
 # внешний responder вместо echo
-python -m hellen_agent.main ... serve --responder-command "python my_responder.py"
+python -m hellen_harness.main ... serve --responder-command "python my_responder.py"
 
 # OpenAI-совместимый HTTP
-HELLEN_AGENT_MODEL_KEY=... \
-python -m hellen_agent.main ... serve --responder http \
+HELLEN_HARNESS_MODEL_KEY=... \
+python -m hellen_harness.main ... serve --responder http \
   --responder-url https://api.example/v1/chat/completions \
   --responder-model my-model
 ```
@@ -59,9 +59,9 @@ python -m hellen_agent.main ... serve --responder http \
 CLI approvals:
 
 ```bash
-python -m hellen_agent.main ... approval list
-python -m hellen_agent.main ... approval approve --id approval_...
-python -m hellen_agent.main ... session create --role role-dev --cwd /work --approval approval_...
+python -m hellen_harness.main ... approval list
+python -m hellen_harness.main ... approval approve --id approval_...
+python -m hellen_harness.main ... session create --role role-dev --cwd /work --approval approval_...
 ```
 
 `GET /api/v1/agent/sessions`, `POST /api/v1/agent/sessions` (role/cwd,
@@ -83,8 +83,8 @@ optional `approval_id`), `GET /api/v1/agent/sessions/{id}/turns`,
 виден исходный турн.
 
 ```bash
-python -m hellen_agent.main ... summary write --session <s> --turn <t> --text "кратко"
-python -m hellen_agent.main ... summary list --session <s>
+python -m hellen_harness.main ... summary write --session <s> --turn <t> --text "кратко"
+python -m hellen_harness.main ... summary list --session <s>
 ```
 
 HTTP: `POST /api/v1/agent/sessions/{id}/turns/{turn}/summary`,

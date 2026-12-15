@@ -12,7 +12,7 @@ Loopback — не граница безопасности: браузер/лок
 
 ## Решение
 
-1. **Bearer-токен.** `serve --token` или `HELLEN_AGENT_TOKEN`; при заданном
+1. **Bearer-токен.** `serve --token` или `HELLEN_HARNESS_TOKEN`; при заданном
    токене все маршруты, кроме `health`, требуют
    `Authorization: Bearer <token>`; сравнение — `hmac.compare_digest`.
 2. **Без токена — только loopback.** `serve` с non-loopback host и без

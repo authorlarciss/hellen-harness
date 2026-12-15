@@ -1,0 +1,103 @@
+"""Сборка рантайма: ledger + модель ролей + сервисы."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+
+from hellen_axis.psi.contracts.delta import DeltaResolver
+from hellen_ledger.psi.bootstrap import build_ledger
+
+from hellen_harness.beta.public.approvals import ApprovalRepository
+from hellen_harness.beta.public.context_config import ContextConfigRepository
+from hellen_harness.beta.public.line_state import LineStateRepository
+from hellen_harness.beta.public.orchestration import AgentOrchestrator
+from hellen_harness.beta.public.policy import PolicyEngine
+from hellen_harness.beta.public.range_summaries import RangeSummaryService
+from hellen_harness.beta.public.roles import RoleRepository
+from hellen_harness.beta.public.sessions import SessionService
+from hellen_harness.beta.public.summaries import SummaryRepository
+from hellen_harness.beta.public.usage import UsageRepository
+from hellen_harness.delta.public import AgentResolver, IResponder
+from hellen_harness.psi.contracts.gamma import main as _cli_main
+from hellen_harness.psi.core import AgentRuntime
+
+
+def _clock() -> datetime:
+    return datetime.now(UTC)
+
+
+async def build_runtime(
+    ledger_root: Path | str,
+    model_root: Path | str,
+    *,
+    responder: IResponder | None = None,
+    clock: Callable[[], datetime] = _clock,
+) -> AgentRuntime:
+    """Собрать рантайм; схема ролей дополняется при первом запуске."""
+    ledger = build_ledger(ledger_root)
+    storage = DeltaResolver().make_json_storage(model_root)
+    roles = RoleRepository(storage, clock=clock)
+    await roles.ensure_schema()
+    approvals = ApprovalRepository(storage, clock=clock)
+    await approvals.ensure_schema()
+    usage = UsageRepository(storage, clock=clock)
+    await usage.ensure_schema()
+    context = ContextConfigRepository(storage, clock=clock)
+    await context.ensure_schema()
+    line_state = LineStateRepository(storage, clock=clock)
+    await line_state.ensure_schema()
+    summaries = SummaryRepository(storage, clock=clock)
+    await summaries.ensure_schema()
+    policy = PolicyEngine(roles)
+    resolver = AgentResolver()
+    sessions = SessionService(
+        resolver.make_session_log(ledger),
+        roles,
+        policy,
+        approvals,
+        usage,
+        context,
+        line_state,
+        summaries,
+        responder or resolver.make_echo_responder(),
+        clock=clock,
+    )
+    orchestrator = AgentOrchestrator(sessions, roles)
+    range_summaries = RangeSummaryService(
+        resolver.make_session_log(ledger),
+        roles,
+        context,
+        line_state,
+        summaries,
+        responder or resolver.make_echo_responder(),
+        clock=clock,
+    )
+    return AgentRuntime(
+        roles=roles,
+        policy=policy,
+        approvals=approvals,
+        usage=usage,
+        context=context,
+        line_state=line_state,
+        sessions=sessions,
+        range_summary_service=range_summaries,
+        orchestrator=orchestrator,
+    )
+
+
+def run(argv: list[str] | None = None) -> int:
+    """Запустить CLI через композиционный корень."""
+
+    async def factory(
+        ledger_root: Path,
+        model_root: Path,
+        responder: IResponder | None = None,
+    ) -> AgentRuntime:
+        return await build_runtime(ledger_root, model_root, responder=responder)
+
+    return _cli_main(argv, runtime_factory=factory)
+
+
+__all__ = ["AgentRuntime", "build_runtime", "run"]

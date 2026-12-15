@@ -1,0 +1,630 @@
+"""Сессии и чат-цикл: роль, политика, lease, два турна."""
+
+from __future__ import annotations
+
+import os
+import socket
+from collections.abc import AsyncIterator, Callable
+from datetime import UTC, datetime
+
+from hellen_alphabet.psi.contracts.alpha import Actor, Address
+from hellen_axis.psi.contracts.alpha import Entity
+from hellen_ledger.psi.contracts.alpha import (
+    Budget,
+    ClientId,
+    ContextMode,
+    DynTurn,
+    Effect,
+    Pin,
+    Session,
+    SessionId,
+    Summary,
+    Turn,
+    TurnAuthor,
+    TurnId,
+    UnknownSessionError,
+)
+from hellen_ledger.psi.contracts.beta import active_pins, effects_from, line, turns_from
+from hellen_ledger.psi.contracts.iota import new_client_id, new_session_id
+
+from hellen_harness.beta.public.approvals import ApprovalRepository
+from hellen_harness.beta.public.context import assemble_prompt
+from hellen_harness.beta.public.context_config import ContextConfigRepository
+from hellen_harness.beta.public.line_state import LineStateRepository
+from hellen_harness.beta.public.locks import SessionLeaseKeeper
+from hellen_harness.beta.public.policy import PolicyEngine
+from hellen_harness.beta.public.roles import RoleRepository
+from hellen_harness.beta.public.summaries import SummaryRepository
+from hellen_harness.beta.public.usage import UsageRepository
+from hellen_harness.psi.contracts.alpha import (
+    ApprovalRequiredError,
+    ApprovalStatus,
+    BudgetExceededError,
+    ChatRequest,
+    ChatResult,
+    ContextSettings,
+    PolicyDeniedError,
+    ResponderError,
+    RoleNotFoundError,
+    SessionNotFoundError,
+    StreamEvent,
+    StreamKind,
+)
+from hellen_harness.psi.contracts.delta import IResponder, ISessionLog, IStreamingResponder
+from hellen_harness.psi.contracts.iota import frame_id
+
+
+def _clock() -> datetime:
+    return datetime.now(UTC)
+
+
+class SessionService:
+    """Создание сессии и один чат-цикл; запись — только держатель lease."""
+
+    def __init__(
+        self,
+        log: ISessionLog,
+        roles: RoleRepository,
+        policy: PolicyEngine,
+        approvals: ApprovalRepository,
+        usage: UsageRepository,
+        context: ContextConfigRepository,
+        line_state: LineStateRepository,
+        summaries: SummaryRepository,
+        responder: IResponder,
+        *,
+        clock: Callable[[], datetime] = _clock,
+        host: str | None = None,
+        pid: int | None = None,
+        lease_ttl: int = 900,
+        heartbeat_interval_s: float = 60.0,
+    ) -> None:
+        self._log = log
+        self._roles = roles
+        self._policy = policy
+        self._approvals = approvals
+        self._usage = usage
+        self._context = context
+        self._line_state = line_state
+        self._summaries = summaries
+        self._responder = responder
+        self._clock = clock
+        self._host = host or socket.gethostname()
+        self._pid = pid if pid is not None else os.getpid()
+        self._lease_ttl = lease_ttl
+        self._heartbeat_interval_s = heartbeat_interval_s
+
+    def _lease_keeper(self, session_id: SessionId, client_id: ClientId) -> SessionLeaseKeeper:
+        return SessionLeaseKeeper(
+            self._log,
+            session_id,
+            client_id=client_id,
+            host=self._host,
+            pid=self._pid,
+            lease_ttl=self._lease_ttl,
+            heartbeat_interval_s=self._heartbeat_interval_s,
+            clock=self._clock,
+        )
+
+    async def create_session(
+        self,
+        role_id: str,
+        *,
+        cwd: str,
+        project: str | None = None,
+        context_mode: ContextMode = ContextMode.DYNAMIC,
+        budget: Budget | None = None,
+        actor: Actor = Actor.USER,
+        approval_id: str | None = None,
+        parent_session: SessionId | None = None,
+    ) -> Session:
+        role = await self._roles.get_role(role_id)
+        if role is None:
+            raise RoleNotFoundError(f"role {role_id!r} not found")
+        decision = await self._policy.decide(role, actor, budget)
+        if not decision.allowed:
+            raise PolicyDeniedError(f"role {role_id!r}: {decision.reason}")
+        approval_used = False
+        if decision.requires_approval:
+            if approval_id is None:
+                pending = await self._approvals.request(
+                    role=str(role.address),
+                    actor=actor,
+                    cwd=cwd,
+                    project=project,
+                    context_mode=context_mode,
+                )
+                raise ApprovalRequiredError(
+                    f"role {role_id!r} requires approval",
+                    approval_id=pending.id,
+                )
+            approval = await self._approvals.get(approval_id)
+            if approval is None:
+                raise ApprovalRequiredError(
+                    f"approval {approval_id!r} not found", approval_id=approval_id
+                )
+            if approval.status is ApprovalStatus.DENIED:
+                raise PolicyDeniedError(f"approval {approval_id!r} denied")
+            if approval.status is not ApprovalStatus.APPROVED:
+                raise ApprovalRequiredError(
+                    f"approval {approval_id!r} is {approval.status.value}",
+                    approval_id=approval_id,
+                )
+            if (
+                approval.role not in {role_id, str(role.address)}
+                or approval.cwd != cwd
+                or approval.project != project
+                or approval.context_mode is not context_mode
+            ):
+                raise PolicyDeniedError(f"approval {approval_id!r} does not match request")
+            approval_used = True
+
+        session = Session(
+            id=new_session_id(),
+            role=str(role.address),
+            cwd=cwd,
+            project=project,
+            context_mode=context_mode,
+            budget=decision.budget,
+            role_rev=role.rev,
+            created_at=self._clock(),
+            parent_session=parent_session,
+        )
+        created = await self._log.create_session(session)
+        if approval_used and approval_id is not None:
+            await self._approvals.consume(approval_id)
+        return created
+
+    async def _generate(
+        self,
+        session: Session,
+        role: Entity,
+        history: tuple[Turn, ...],
+        user_turn: Turn,
+        *,
+        pins: tuple[Pin, ...],
+        effects: tuple[Effect, ...],
+        dyn: tuple[DynTurn, ...],
+        settings: ContextSettings,
+        summaries: tuple[Summary, ...],
+        client_id: ClientId,
+    ) -> tuple[Turn, str]:
+        prompt = assemble_prompt(
+            session,
+            role,
+            history,
+            user_turn,
+            pins=pins,
+            effects=effects,
+            dyn=dyn,
+            mode=settings.mode,
+            raw_tail=settings.raw_tail,
+            summaries=summaries,
+        )
+        frame = frame_id(
+            session_id=str(session.id),
+            role=session.role,
+            role_rev=session.role_rev,
+            user_turn_id=str(user_turn.id),
+            user_text=user_turn.text,
+            history_ids=tuple(str(turn.id) for turn in history),
+            prompt=prompt,
+        )
+        request = ChatRequest(
+            session=session,
+            user_turn=user_turn,
+            role=role,
+            history=history,
+            prompt=prompt,
+        )
+        reply = await self._responder.respond(request)
+        agent_turn = await self._log.append_turn(
+            session.id,
+            author=TurnAuthor.AGENT,
+            text=reply.text,
+            now=self._clock(),
+            client_id=client_id,
+            parent_id=user_turn.id,
+            frame_id=frame,
+        )
+        if reply.usage is not None:
+            await self._usage.record(session.id, agent_turn.id, reply.usage)
+        return agent_turn, frame
+
+    async def edit_user(
+        self,
+        session_id: SessionId,
+        turn_id: TurnId,
+        text: str,
+        *,
+        actor: Actor = Actor.USER,
+    ) -> ChatResult:
+        session = await self.session(session_id)
+        records = await self._log.read(session_id)
+        turns = turns_from(records, session_id)
+        target = next((turn for turn in turns if turn.id == turn_id), None)
+        if target is None:
+            raise KeyError(f"unknown turn: {turn_id}")
+        if target.author is not TurnAuthor.USER:
+            raise ValueError("edit requires a user turn")
+        role_id = _role_id(session)
+        role = await self._roles.get_role(role_id)
+        if role is None:
+            raise RoleNotFoundError(f"role {role_id!r} not found")
+        history = line(turns, tip=target.parent_id) if target.parent_id is not None else ()
+        pins = active_pins(records, session_id)
+        effects = effects_from(records, session_id)
+        dyn = await self._log.dyn(session_id)
+        settings = await self._context.get(session_id, session.context_mode)
+        summaries = await self._summaries.list(session_id)
+        decision = await self._policy.decide(role, actor, session.budget)
+        if not decision.allowed:
+            raise PolicyDeniedError(f"role {role_id!r}: {decision.reason}")
+
+        now = self._clock()
+        client_id = new_client_id()
+        async with self._lease_keeper(session_id, client_id):
+            new_user = await self._log.append_turn(
+                session_id,
+                author=TurnAuthor.USER,
+                text=text,
+                now=now,
+                client_id=client_id,
+                parent_id=target.parent_id,
+            )
+            agent_turn, frame = await self._generate(
+                session,
+                role,
+                history,
+                new_user,
+                pins=pins,
+                effects=effects,
+                dyn=dyn,
+                settings=settings,
+                summaries=summaries,
+                client_id=client_id,
+            )
+            await self._line_state.set(session_id, agent_turn.id)
+        return ChatResult(user_turn=new_user, agent_turn=agent_turn, frame_id=frame)
+
+    async def regenerate(
+        self,
+        session_id: SessionId,
+        turn_id: TurnId,
+        *,
+        actor: Actor = Actor.USER,
+    ) -> ChatResult:
+        session = await self.session(session_id)
+        records = await self._log.read(session_id)
+        turns = turns_from(records, session_id)
+        target = next((turn for turn in turns if turn.id == turn_id), None)
+        if target is None:
+            raise KeyError(f"unknown turn: {turn_id}")
+        if target.author is not TurnAuthor.AGENT or target.parent_id is None:
+            raise ValueError("regenerate requires an agent turn with a user parent")
+        user_turn = next((turn for turn in turns if turn.id == target.parent_id), None)
+        if user_turn is None or user_turn.author is not TurnAuthor.USER:
+            raise ValueError("regenerate parent must be a user turn")
+        role_id = _role_id(session)
+        role = await self._roles.get_role(role_id)
+        if role is None:
+            raise RoleNotFoundError(f"role {role_id!r} not found")
+        history = line(turns, tip=user_turn.parent_id) if user_turn.parent_id is not None else ()
+        pins = active_pins(records, session_id)
+        effects = effects_from(records, session_id)
+        dyn = await self._log.dyn(session_id)
+        settings = await self._context.get(session_id, session.context_mode)
+        summaries = await self._summaries.list(session_id)
+        decision = await self._policy.decide(role, actor, session.budget)
+        if not decision.allowed:
+            raise PolicyDeniedError(f"role {role_id!r}: {decision.reason}")
+
+        client_id = new_client_id()
+        async with self._lease_keeper(session_id, client_id):
+            agent_turn, frame = await self._generate(
+                session,
+                role,
+                history,
+                user_turn,
+                pins=pins,
+                effects=effects,
+                dyn=dyn,
+                settings=settings,
+                summaries=summaries,
+                client_id=client_id,
+            )
+            await self._line_state.set(session_id, agent_turn.id)
+        return ChatResult(user_turn=user_turn, agent_turn=agent_turn, frame_id=frame)
+
+    async def send(
+        self,
+        session_id: SessionId,
+        text: str,
+        *,
+        actor: Actor = Actor.USER,
+    ) -> ChatResult:
+        """Один запрос/ответ без SSE; для обычного HTTP."""
+        try:
+            session = await self._log.session(session_id)
+        except UnknownSessionError as error:
+            raise SessionNotFoundError(f"session {session_id!r} not found") from error
+        role_id = _role_id(session)
+        role = await self._roles.get_role(role_id)
+        if role is None:
+            raise RoleNotFoundError(f"role {role_id!r} not found")
+
+        records = await self._log.read(session_id)
+        tip = await self._line_state.get(session_id)
+        turns = line(turns_from(records, session_id), tip=tip)
+        pins = active_pins(records, session_id)
+        effects = effects_from(records, session_id)
+        dyn = await self._log.dyn(session_id)
+        settings = await self._context.get(session_id, session.context_mode)
+        summaries = await self._summaries.list(session_id)
+        decision = await self._policy.decide(role, actor, session.budget)
+        if not decision.allowed:
+            raise PolicyDeniedError(f"role {role_id!r}: {decision.reason}")
+        if (
+            session.budget is not None
+            and session.budget.turns is not None
+            and len(turns) >= session.budget.turns
+        ):
+            raise BudgetExceededError(f"session {session_id!r} turns budget exhausted")
+        if session.budget is not None and session.budget.tokens_in is not None:
+            used = await self._usage.total_for_session(session_id)
+            if used >= session.budget.tokens_in:
+                raise BudgetExceededError(f"session {session_id!r} token budget exhausted")
+
+        now = self._clock()
+        client_id = new_client_id()
+        async with self._lease_keeper(session_id, client_id):
+            parent = turns[-1].id if turns else None
+            user_turn = await self._log.append_turn(
+                session_id,
+                author=TurnAuthor.USER,
+                text=text,
+                now=now,
+                client_id=client_id,
+                parent_id=parent,
+            )
+            prompt = assemble_prompt(
+                session,
+                role,
+                turns,
+                user_turn,
+                pins=pins,
+                effects=effects,
+                dyn=dyn,
+                mode=settings.mode,
+                raw_tail=settings.raw_tail,
+                summaries=summaries,
+            )
+            frame = frame_id(
+                session_id=str(session.id),
+                role=session.role,
+                role_rev=session.role_rev,
+                user_turn_id=str(user_turn.id),
+                user_text=user_turn.text,
+                history_ids=tuple(str(turn.id) for turn in turns),
+                prompt=prompt,
+            )
+            request = ChatRequest(
+                session=session,
+                user_turn=user_turn,
+                role=role,
+                history=turns,
+                prompt=prompt,
+            )
+            reply = await self._responder.respond(request)
+            agent_turn = await self._log.append_turn(
+                session_id,
+                author=TurnAuthor.AGENT,
+                text=reply.text,
+                now=self._clock(),
+                client_id=client_id,
+                parent_id=user_turn.id,
+                frame_id=frame,
+            )
+            if reply.usage is not None:
+                await self._usage.record(session_id, agent_turn.id, reply.usage)
+            await self._line_state.set(session_id, agent_turn.id)
+
+        return ChatResult(
+            user_turn=user_turn,
+            agent_turn=agent_turn,
+            frame_id=frame,
+            usage=reply.usage,
+        )
+
+    async def send_stream(
+        self,
+        session_id: SessionId,
+        text: str,
+        *,
+        actor: Actor = Actor.USER,
+    ) -> AsyncIterator[StreamEvent]:
+        """Поток: user-turn → delta* → agent-turn; lease держится до конца."""
+        try:
+            session = await self._log.session(session_id)
+        except UnknownSessionError as error:
+            raise SessionNotFoundError(f"session {session_id!r} not found") from error
+        role_id = _role_id(session)
+        role = await self._roles.get_role(role_id)
+        if role is None:
+            raise RoleNotFoundError(f"role {role_id!r} not found")
+
+        records = await self._log.read(session_id)
+        tip = await self._line_state.get(session_id)
+        turns = line(turns_from(records, session_id), tip=tip)
+        pins = active_pins(records, session_id)
+        effects = effects_from(records, session_id)
+        dyn = await self._log.dyn(session_id)
+        settings = await self._context.get(session_id, session.context_mode)
+        summaries = await self._summaries.list(session_id)
+        decision = await self._policy.decide(role, actor, session.budget)
+        if not decision.allowed:
+            raise PolicyDeniedError(f"role {role_id!r}: {decision.reason}")
+        # Approval применён при создании сессии; турны его не переспрашивают.
+        if (
+            session.budget is not None
+            and session.budget.turns is not None
+            and len(turns) >= session.budget.turns
+        ):
+            raise BudgetExceededError(f"session {session_id!r} turns budget exhausted")
+        if session.budget is not None and session.budget.tokens_in is not None:
+            used = await self._usage.total_for_session(session_id)
+            if used >= session.budget.tokens_in:
+                raise BudgetExceededError(f"session {session_id!r} token budget exhausted")
+
+        now = self._clock()
+        client_id = new_client_id()
+        async with self._lease_keeper(session_id, client_id):
+            parent = turns[-1].id if turns else None
+            user_turn = await self._log.append_turn(
+                session_id,
+                author=TurnAuthor.USER,
+                text=text,
+                now=now,
+                client_id=client_id,
+                parent_id=parent,
+            )
+            prompt = assemble_prompt(
+                session,
+                role,
+                turns,
+                user_turn,
+                pins=pins,
+                effects=effects,
+                dyn=dyn,
+                mode=settings.mode,
+                raw_tail=settings.raw_tail,
+                summaries=summaries,
+            )
+            frame = frame_id(
+                session_id=str(session.id),
+                role=session.role,
+                role_rev=session.role_rev,
+                user_turn_id=str(user_turn.id),
+                user_text=user_turn.text,
+                history_ids=tuple(str(turn.id) for turn in turns),
+                prompt=prompt,
+            )
+            request = ChatRequest(
+                session=session,
+                user_turn=user_turn,
+                role=role,
+                history=turns,
+                prompt=prompt,
+            )
+            yield StreamEvent(StreamKind.USER, turn=user_turn)
+
+            parts: list[str] = []
+            usage = None
+            if isinstance(self._responder, IStreamingResponder):
+                async for chunk in self._responder.stream(request):
+                    if chunk.usage is not None:
+                        usage = chunk.usage
+                    if chunk.text:
+                        parts.append(chunk.text)
+                        yield StreamEvent(StreamKind.DELTA, text=chunk.text)
+            else:
+                reply = await self._responder.respond(request)
+                parts.append(reply.text)
+                usage = reply.usage
+                yield StreamEvent(StreamKind.DELTA, text=reply.text)
+
+            reply_text = "".join(parts)
+            if not reply_text.strip():
+                raise ResponderError("responder returned empty stream")
+            agent_turn = await self._log.append_turn(
+                session_id,
+                author=TurnAuthor.AGENT,
+                text=reply_text,
+                now=self._clock(),
+                client_id=client_id,
+                parent_id=user_turn.id,
+                frame_id=frame,
+            )
+            if usage is not None:
+                await self._usage.record(session_id, agent_turn.id, usage)
+            await self._line_state.set(session_id, agent_turn.id)
+            yield StreamEvent(
+                StreamKind.DONE,
+                turn=agent_turn,
+                frame_id=frame,
+                usage=usage,
+            )
+
+    async def write_summary(
+        self,
+        session_id: SessionId,
+        turn_id: TurnId,
+        text: str,
+    ) -> DynTurn:
+        """Записать agent-выжимку турна; static-сессия отвергается."""
+        try:
+            session = await self._log.session(session_id)
+        except UnknownSessionError as error:
+            raise SessionNotFoundError(f"session {session_id!r} not found") from error
+        if session.context_mode is ContextMode.STATIC:
+            raise ValueError("static session has no dynamic layer")
+        now = self._clock()
+        client_id = new_client_id()
+        async with self._lease_keeper(session_id, client_id):
+            dyn = await self._log.write_dyn(
+                session_id,
+                at_turn=turn_id,
+                text=text,
+                client_id=client_id,
+                now=now,
+            )
+        return dyn
+
+    async def summaries(self, session_id: SessionId) -> tuple[DynTurn, ...]:
+        return await self._log.dyn(session_id)
+
+    async def session(self, session_id: SessionId) -> Session:
+        try:
+            return await self._log.session(session_id)
+        except UnknownSessionError as error:
+            raise SessionNotFoundError(f"session {session_id!r} not found") from error
+
+    async def line_tip(self, session_id: SessionId) -> TurnId | None:
+        return await self._line_state.get(session_id)
+
+    async def set_line_tip(self, session_id: SessionId, tip: TurnId) -> None:
+        records = await self._log.read(session_id)
+        turns = turns_from(records, session_id)
+        if all(turn.id != tip for turn in turns):
+            raise KeyError(f"unknown turn: {tip}")
+        line(turns, tip=tip)
+        await self._line_state.set(session_id, tip)
+
+    async def line(self, session_id: SessionId) -> tuple[Turn, ...]:
+        try:
+            records = await self._log.read(session_id)
+        except UnknownSessionError as error:
+            raise SessionNotFoundError(f"session {session_id!r} not found") from error
+        tip = await self._line_state.get(session_id)
+        return line(turns_from(records, session_id), tip=tip)
+
+    async def history(self, session_id: SessionId) -> tuple[Turn, ...]:
+        try:
+            records = await self._log.read(session_id)
+        except UnknownSessionError as error:
+            raise SessionNotFoundError(f"session {session_id!r} not found") from error
+        return turns_from(records, session_id)
+
+    async def sessions(self) -> tuple[Session, ...]:
+        return await self._log.sessions()
+
+
+def _role_id(session: Session) -> str:
+    try:
+        address = Address.parse(session.role)
+    except ValueError:
+        return session.role
+    return address.id
+
+
+__all__ = ["SessionService"]

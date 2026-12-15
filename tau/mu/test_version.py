@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import hellen_agent
-from hellen_agent.psi.contracts.mu import (
+import hellen_harness
+from hellen_harness.psi.contracts.mu import (
     AXIS_CONTRACT,
     CONTRACT_VERSION,
     LEDGER_CONTRACT,
@@ -16,7 +16,7 @@ def test_version() -> None:
 
 
 def test_package_root_exports_version() -> None:
-    assert hellen_agent.__version__ == __version__
+    assert hellen_harness.__version__ == __version__
 
 
 def test_contract_versions() -> None:

@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 from hellen_alphabet.psi.contracts.alpha import Actor
 
-from hellen_agent.psi.bootstrap import build_runtime
-from hellen_agent.psi.contracts.alpha import (
+from hellen_harness.psi.bootstrap import build_runtime
+from hellen_harness.psi.contracts.alpha import (
     ApprovalRequiredError,
     ApprovalStatus,
     PolicyDeniedError,

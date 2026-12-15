@@ -6,5 +6,5 @@ import importlib
 
 
 def test_public_importable() -> None:
-    module = importlib.import_module("hellen_agent.zeta.public")
+    module = importlib.import_module("hellen_harness.zeta.public")
     assert module.__doc__

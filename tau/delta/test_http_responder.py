@@ -10,9 +10,9 @@ from typing import Any
 
 import pytest
 
-from hellen_agent.delta._internal.http import HttpResponder
-from hellen_agent.psi.bootstrap import build_runtime
-from hellen_agent.psi.contracts.alpha import ResponderError, RoleSpec
+from hellen_harness.delta._internal.http import HttpResponder
+from hellen_harness.psi.bootstrap import build_runtime
+from hellen_harness.psi.contracts.alpha import ResponderError, RoleSpec
 
 
 class FakeModel(BaseHTTPRequestHandler):

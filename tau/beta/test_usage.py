@@ -5,8 +5,8 @@ from __future__ import annotations
 from hellen_axis.psi.contracts.delta import DeltaResolver
 from hellen_ledger.psi.contracts.alpha import SessionId, TurnId
 
-from hellen_agent.beta.public.usage import UsageRepository
-from hellen_agent.psi.contracts.alpha import TokenUsage
+from hellen_harness.beta.public.usage import UsageRepository
+from hellen_harness.psi.contracts.alpha import TokenUsage
 
 
 async def test_usage_records_and_sums_per_session() -> None:

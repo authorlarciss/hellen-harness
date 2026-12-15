@@ -3,9 +3,9 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "hellen-agent"
+name = "hellen-harness"
 dynamic = ["version"]
-description = "hellen-agent — рантайм Hellenic: роли, политики и чат-цикл"
+description = "hellen-harness — рантайм Hellenic: роли, политики и чат-цикл"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -32,19 +32,19 @@ hellen-axis = { path = "../hellen-axis", editable = true }
 hellen-ledger = { path = "../hellen-ledger", editable = true }
 
 [tool.setuptools.dynamic]
-version = { attr = "hellen_agent.mu.public.__version__" }
+version = { attr = "hellen_harness.mu.public.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["hellen_agent*"]
+include = ["hellen_harness*"]
 
 [tool.setuptools.package-data]
 "*" = ["py.typed"]
 
 # Манифест модуля: модули выводятся из дерева и сверяются с этим списком.
 [tool.hellen]
-name = "hellen-agent"
-domain = "agent"
+name = "hellen-harness"
+domain = "harness"
 primary_role = "psi"
 modules = ["alpha", "beta", "delta", "epsilon", "gamma", "iota", "mu", "sigma", "zeta", "psi"]
 provides = []
@@ -59,7 +59,7 @@ src = [".", "tau"]
 select = ["E", "F", "W", "I", "N", "UP", "B", "C4", "SIM"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["hellen_agent"]
+known-first-party = ["hellen_harness"]
 
 [tool.mypy]
 python_version = "3.13"
@@ -78,31 +78,31 @@ asyncio_default_fixture_loop_scope = "function"
 
 
 [tool.importlinter]
-root_package = "hellen_agent"
+root_package = "hellen_harness"
 include_external_packages = false
 
 [[tool.importlinter.contracts]]
 name = "Модули независимы"
 type = "independence"
 modules = [
-    "hellen_agent.alpha",
-    "hellen_agent.beta",
-    "hellen_agent.delta",
-    "hellen_agent.epsilon",
-    "hellen_agent.gamma",
-    "hellen_agent.iota",
-    "hellen_agent.mu",
-    "hellen_agent.sigma",
-    "hellen_agent.zeta"
+    "hellen_harness.alpha",
+    "hellen_harness.beta",
+    "hellen_harness.delta",
+    "hellen_harness.epsilon",
+    "hellen_harness.gamma",
+    "hellen_harness.iota",
+    "hellen_harness.mu",
+    "hellen_harness.sigma",
+    "hellen_harness.zeta"
 ]
 ignore_imports = [
-    "hellen_agent.psi.contracts.** -> hellen_agent.alpha.**",
-    "hellen_agent.psi.contracts.** -> hellen_agent.beta.**",
-    "hellen_agent.psi.contracts.** -> hellen_agent.delta.**",
-    "hellen_agent.psi.contracts.** -> hellen_agent.iota.**",
-    "hellen_agent.psi.contracts.** -> hellen_agent.gamma.**",
-    "hellen_agent.psi.contracts.** -> hellen_agent.mu.**",
-    "hellen_agent.psi.contracts.** -> hellen_agent.sigma.**"
+    "hellen_harness.psi.contracts.** -> hellen_harness.alpha.**",
+    "hellen_harness.psi.contracts.** -> hellen_harness.beta.**",
+    "hellen_harness.psi.contracts.** -> hellen_harness.delta.**",
+    "hellen_harness.psi.contracts.** -> hellen_harness.iota.**",
+    "hellen_harness.psi.contracts.** -> hellen_harness.gamma.**",
+    "hellen_harness.psi.contracts.** -> hellen_harness.mu.**",
+    "hellen_harness.psi.contracts.** -> hellen_harness.sigma.**"
 ]
 unmatched_ignore_imports_alerting = "error"
 
@@ -110,19 +110,19 @@ unmatched_ignore_imports_alerting = "error"
 name = "Psi и main не импортируют _internal напрямую"
 type = "forbidden"
 source_modules = [
-    "hellen_agent.psi",
-    "hellen_agent.main",
+    "hellen_harness.psi",
+    "hellen_harness.main",
 ]
 forbidden_modules = [
-    "hellen_agent.alpha._internal",
-    "hellen_agent.beta._internal",
-    "hellen_agent.delta._internal",
-    "hellen_agent.epsilon._internal",
-    "hellen_agent.gamma._internal",
-    "hellen_agent.iota._internal",
-    "hellen_agent.mu._internal",
-    "hellen_agent.sigma._internal",
-    "hellen_agent.zeta._internal"
+    "hellen_harness.alpha._internal",
+    "hellen_harness.beta._internal",
+    "hellen_harness.delta._internal",
+    "hellen_harness.epsilon._internal",
+    "hellen_harness.gamma._internal",
+    "hellen_harness.iota._internal",
+    "hellen_harness.mu._internal",
+    "hellen_harness.sigma._internal",
+    "hellen_harness.zeta._internal"
 ]
 allow_indirect_imports = true
 
@@ -130,30 +130,30 @@ allow_indirect_imports = true
 name = "Public не импортирует _internal (кроме resolver)"
 type = "forbidden"
 source_modules = [
-    "hellen_agent.alpha.public",
-    "hellen_agent.beta.public",
-    "hellen_agent.delta.public",
-    "hellen_agent.epsilon.public",
-    "hellen_agent.gamma.public",
-    "hellen_agent.iota.public",
-    "hellen_agent.mu.public",
-    "hellen_agent.sigma.public",
-    "hellen_agent.zeta.public"
+    "hellen_harness.alpha.public",
+    "hellen_harness.beta.public",
+    "hellen_harness.delta.public",
+    "hellen_harness.epsilon.public",
+    "hellen_harness.gamma.public",
+    "hellen_harness.iota.public",
+    "hellen_harness.mu.public",
+    "hellen_harness.sigma.public",
+    "hellen_harness.zeta.public"
 ]
 forbidden_modules = [
-    "hellen_agent.alpha._internal",
-    "hellen_agent.beta._internal",
-    "hellen_agent.delta._internal",
-    "hellen_agent.epsilon._internal",
-    "hellen_agent.gamma._internal",
-    "hellen_agent.iota._internal",
-    "hellen_agent.mu._internal",
-    "hellen_agent.sigma._internal",
-    "hellen_agent.zeta._internal"
+    "hellen_harness.alpha._internal",
+    "hellen_harness.beta._internal",
+    "hellen_harness.delta._internal",
+    "hellen_harness.epsilon._internal",
+    "hellen_harness.gamma._internal",
+    "hellen_harness.iota._internal",
+    "hellen_harness.mu._internal",
+    "hellen_harness.sigma._internal",
+    "hellen_harness.zeta._internal"
 ]
 ignore_imports = [
-    "hellen_agent.sigma.public.resolver -> hellen_agent.sigma._internal.setup",
-    "hellen_agent.delta.public.resolver -> hellen_agent.delta._internal.**",
+    "hellen_harness.sigma.public.resolver -> hellen_harness.sigma._internal.setup",
+    "hellen_harness.delta.public.resolver -> hellen_harness.delta._internal.**",
 ]
 unmatched_ignore_imports_alerting = "error"
 
@@ -161,35 +161,35 @@ unmatched_ignore_imports_alerting = "error"
 name = "Zeta._internal не импортируется никем"
 type = "forbidden"
 source_modules = [
-    "hellen_agent.alpha",
-    "hellen_agent.beta",
-    "hellen_agent.delta",
-    "hellen_agent.epsilon",
-    "hellen_agent.gamma",
-    "hellen_agent.iota",
-    "hellen_agent.mu",
-    "hellen_agent.sigma",
-    "hellen_agent.zeta",
-    "hellen_agent.psi",
-    "hellen_agent.main"
+    "hellen_harness.alpha",
+    "hellen_harness.beta",
+    "hellen_harness.delta",
+    "hellen_harness.epsilon",
+    "hellen_harness.gamma",
+    "hellen_harness.iota",
+    "hellen_harness.mu",
+    "hellen_harness.sigma",
+    "hellen_harness.zeta",
+    "hellen_harness.psi",
+    "hellen_harness.main"
 ]
 forbidden_modules = [
-    "hellen_agent.zeta._internal",
+    "hellen_harness.zeta._internal",
 ]
 
 [[tool.importlinter.contracts]]
 name = "main импортирует только psi"
 type = "forbidden"
-source_modules = ["hellen_agent.main"]
+source_modules = ["hellen_harness.main"]
 forbidden_modules = [
-    "hellen_agent.alpha",
-    "hellen_agent.beta",
-    "hellen_agent.delta",
-    "hellen_agent.epsilon",
-    "hellen_agent.gamma",
-    "hellen_agent.iota",
-    "hellen_agent.mu",
-    "hellen_agent.sigma",
-    "hellen_agent.zeta"
+    "hellen_harness.alpha",
+    "hellen_harness.beta",
+    "hellen_harness.delta",
+    "hellen_harness.epsilon",
+    "hellen_harness.gamma",
+    "hellen_harness.iota",
+    "hellen_harness.mu",
+    "hellen_harness.sigma",
+    "hellen_harness.zeta"
 ]
 allow_indirect_imports = true

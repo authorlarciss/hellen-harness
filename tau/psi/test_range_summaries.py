@@ -7,8 +7,8 @@ from pathlib import Path
 
 from hellen_ledger.psi.contracts.alpha import Summary
 
-from hellen_agent.psi.bootstrap import build_runtime
-from hellen_agent.psi.contracts.alpha import (
+from hellen_harness.psi.bootstrap import build_runtime
+from hellen_harness.psi.contracts.alpha import (
     ChatRequest,
     ResponderReply,
     RoleSpec,

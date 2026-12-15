@@ -16,10 +16,10 @@ from hellen_ledger.psi.contracts.alpha import (
     SessionId,
 )
 
-from hellen_agent.beta.public.locks import SessionLeaseKeeper
-from hellen_agent.delta.public import AgentResolver
-from hellen_agent.psi.bootstrap import build_runtime
-from hellen_agent.psi.contracts.alpha import (
+from hellen_harness.beta.public.locks import SessionLeaseKeeper
+from hellen_harness.delta.public import AgentResolver
+from hellen_harness.psi.bootstrap import build_runtime
+from hellen_harness.psi.contracts.alpha import (
     ChatRequest,
     ResponderReply,
     RoleSpec,
