@@ -148,12 +148,12 @@ class ArchiveSessionStore:
     async def list_sessions(self) -> tuple[Session, ...]:
         entities = await self._engine.list()
         sessions = [
-            self._session_from_entity(entity)
+            (entity.provenance.at, str(entity.id), self._session_from_entity(entity))
             for entity in entities
             if entity.kind == SESSION_KIND and entity.deleted_at is None
         ]
-        sessions.sort(key=lambda item: (item.created_at, str(item.id)))
-        return tuple(sessions)
+        sessions.sort(key=lambda item: (item[0], item[1]))
+        return tuple(item[2] for item in sessions)
 
     async def append_turn(self, turn: Turn) -> Turn:
         existing = await self.history(turn.session_id)
