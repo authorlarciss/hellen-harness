@@ -8,7 +8,7 @@ __version__ = "0.1.0"
 CONTRACT_VERSION = 1
 
 #: Контракт модели, с которым собран рантайм.
-AXIS_CONTRACT = "9"
+AXIS_CONTRACT = "10"
 
 #: Контракт летописи, с которым собран рантайм.
 LEDGER_CONTRACT = "1"

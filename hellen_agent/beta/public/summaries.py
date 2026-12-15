@@ -10,6 +10,7 @@ from hellen_axis.psi.contracts.alpha import (
     AxisDefinition,
     AxisKind,
     CategoricalValue,
+    DateValue,
     Entity,
     EntityId,
     Filter,
@@ -60,7 +61,7 @@ SUMMARY_AXES = (
 _READONLY = frozenset({Capability.READONLY})
 Facets = dict[
     str,
-    tuple[CategoricalValue | MeasurableValue | ReferenceValue | TextValue, ...],
+    tuple[CategoricalValue | DateValue | MeasurableValue | ReferenceValue | TextValue, ...],
 ]
 
 

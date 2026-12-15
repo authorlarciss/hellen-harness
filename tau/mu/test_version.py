@@ -21,5 +21,5 @@ def test_package_root_exports_version() -> None:
 
 def test_contract_versions() -> None:
     assert CONTRACT_VERSION == 1
-    assert AXIS_CONTRACT == "9"
+    assert AXIS_CONTRACT == "10"
     assert LEDGER_CONTRACT == "1"

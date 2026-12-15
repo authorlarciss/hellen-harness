@@ -10,6 +10,7 @@ from hellen_axis.psi.contracts.alpha import (
     AxisDefinition,
     AxisKind,
     CategoricalValue,
+    DateValue,
     Entity,
     EntityId,
     MeasurableValue,
@@ -33,7 +34,7 @@ LINE_AXES = (
 _EDITABLE = frozenset({Capability.EDITABLE})
 Facets = dict[
     str,
-    tuple[CategoricalValue | MeasurableValue | ReferenceValue | TextValue, ...],
+    tuple[CategoricalValue | DateValue | MeasurableValue | ReferenceValue | TextValue, ...],
 ]
 
 
