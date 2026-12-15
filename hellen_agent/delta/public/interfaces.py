@@ -56,6 +56,14 @@ class ISessionLog(Protocol):
         now: datetime,
     ) -> Lease: ...
 
+    async def heartbeat(
+        self,
+        session_id: SessionId,
+        *,
+        client_id: ClientId,
+        now: datetime,
+    ) -> Lease: ...
+
     async def append_turn(
         self,
         session_id: SessionId,

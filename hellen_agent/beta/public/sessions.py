@@ -31,6 +31,7 @@ from hellen_agent.beta.public.approvals import ApprovalRepository
 from hellen_agent.beta.public.context import assemble_prompt
 from hellen_agent.beta.public.context_config import ContextConfigRepository
 from hellen_agent.beta.public.line_state import LineStateRepository
+from hellen_agent.beta.public.locks import SessionLeaseKeeper
 from hellen_agent.beta.public.policy import PolicyEngine
 from hellen_agent.beta.public.roles import RoleRepository
 from hellen_agent.beta.public.summaries import SummaryRepository
@@ -75,7 +76,8 @@ class SessionService:
         clock: Callable[[], datetime] = _clock,
         host: str | None = None,
         pid: int | None = None,
-        lease_ttl: int = 60,
+        lease_ttl: int = 900,
+        heartbeat_interval_s: float = 60.0,
     ) -> None:
         self._log = log
         self._roles = roles
@@ -90,6 +92,19 @@ class SessionService:
         self._host = host or socket.gethostname()
         self._pid = pid if pid is not None else os.getpid()
         self._lease_ttl = lease_ttl
+        self._heartbeat_interval_s = heartbeat_interval_s
+
+    def _lease_keeper(self, session_id: SessionId, client_id: ClientId) -> SessionLeaseKeeper:
+        return SessionLeaseKeeper(
+            self._log,
+            session_id,
+            client_id=client_id,
+            host=self._host,
+            pid=self._pid,
+            lease_ttl=self._lease_ttl,
+            heartbeat_interval_s=self._heartbeat_interval_s,
+            clock=self._clock,
+        )
 
     async def create_session(
         self,
@@ -246,15 +261,7 @@ class SessionService:
 
         now = self._clock()
         client_id = new_client_id()
-        await self._log.acquire(
-            session_id,
-            client_id=client_id,
-            host=self._host,
-            pid=self._pid,
-            ttl_seconds=self._lease_ttl,
-            now=now,
-        )
-        try:
+        async with self._lease_keeper(session_id, client_id):
             new_user = await self._log.append_turn(
                 session_id,
                 author=TurnAuthor.USER,
@@ -276,8 +283,6 @@ class SessionService:
                 client_id=client_id,
             )
             await self._line_state.set(session_id, agent_turn.id)
-        finally:
-            await self._log.release(session_id, client_id=client_id, now=self._clock())
         return ChatResult(user_turn=new_user, agent_turn=agent_turn, frame_id=frame)
 
     async def regenerate(
@@ -312,17 +317,8 @@ class SessionService:
         if not decision.allowed:
             raise PolicyDeniedError(f"role {role_id!r}: {decision.reason}")
 
-        now = self._clock()
         client_id = new_client_id()
-        await self._log.acquire(
-            session_id,
-            client_id=client_id,
-            host=self._host,
-            pid=self._pid,
-            ttl_seconds=self._lease_ttl,
-            now=now,
-        )
-        try:
+        async with self._lease_keeper(session_id, client_id):
             agent_turn, frame = await self._generate(
                 session,
                 role,
@@ -336,8 +332,6 @@ class SessionService:
                 client_id=client_id,
             )
             await self._line_state.set(session_id, agent_turn.id)
-        finally:
-            await self._log.release(session_id, client_id=client_id, now=self._clock())
         return ChatResult(user_turn=user_turn, agent_turn=agent_turn, frame_id=frame)
 
     async def send(
@@ -381,15 +375,7 @@ class SessionService:
 
         now = self._clock()
         client_id = new_client_id()
-        await self._log.acquire(
-            session_id,
-            client_id=client_id,
-            host=self._host,
-            pid=self._pid,
-            ttl_seconds=self._lease_ttl,
-            now=now,
-        )
-        try:
+        async with self._lease_keeper(session_id, client_id):
             parent = turns[-1].id if turns else None
             user_turn = await self._log.append_turn(
                 session_id,
@@ -440,8 +426,6 @@ class SessionService:
             if reply.usage is not None:
                 await self._usage.record(session_id, agent_turn.id, reply.usage)
             await self._line_state.set(session_id, agent_turn.id)
-        finally:
-            await self._log.release(session_id, client_id=client_id, now=self._clock())
 
         return ChatResult(
             user_turn=user_turn,
@@ -492,15 +476,7 @@ class SessionService:
 
         now = self._clock()
         client_id = new_client_id()
-        await self._log.acquire(
-            session_id,
-            client_id=client_id,
-            host=self._host,
-            pid=self._pid,
-            ttl_seconds=self._lease_ttl,
-            now=now,
-        )
-        try:
+        async with self._lease_keeper(session_id, client_id):
             parent = turns[-1].id if turns else None
             user_turn = await self._log.append_turn(
                 session_id,
@@ -576,8 +552,6 @@ class SessionService:
                 frame_id=frame,
                 usage=usage,
             )
-        finally:
-            await self._log.release(session_id, client_id=client_id, now=self._clock())
 
     async def write_summary(
         self,
@@ -594,24 +568,15 @@ class SessionService:
             raise ValueError("static session has no dynamic layer")
         now = self._clock()
         client_id = new_client_id()
-        await self._log.acquire(
-            session_id,
-            client_id=client_id,
-            host=self._host,
-            pid=self._pid,
-            ttl_seconds=self._lease_ttl,
-            now=now,
-        )
-        try:
-            return await self._log.write_dyn(
+        async with self._lease_keeper(session_id, client_id):
+            dyn = await self._log.write_dyn(
                 session_id,
                 at_turn=turn_id,
                 text=text,
                 client_id=client_id,
                 now=now,
             )
-        finally:
-            await self._log.release(session_id, client_id=client_id, now=self._clock())
+        return dyn
 
     async def summaries(self, session_id: SessionId) -> tuple[DynTurn, ...]:
         return await self._log.dyn(session_id)

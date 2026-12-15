@@ -20,6 +20,7 @@ from hellen_agent.beta.public import ContextConfigRepository as ContextConfigRep
 from hellen_agent.beta.public import LineStateRepository as LineStateRepository
 from hellen_agent.beta.public import PolicyEngine as PolicyEngine
 from hellen_agent.beta.public import RoleRepository as RoleRepository
+from hellen_agent.beta.public import SessionLeaseKeeper as SessionLeaseKeeper
 from hellen_agent.beta.public import SessionService as SessionService
 from hellen_agent.beta.public import SummaryRepository as SummaryRepository
 from hellen_agent.beta.public import UsageRepository as UsageRepository
@@ -48,6 +49,7 @@ __all__ = [
     "ROLE_SCHEMA",
     "PolicyEngine",
     "RoleRepository",
+    "SessionLeaseKeeper",
     "SessionService",
     "KIND_USAGE",
     "USAGE_AXES",

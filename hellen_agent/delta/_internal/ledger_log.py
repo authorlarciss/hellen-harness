@@ -55,6 +55,15 @@ class LedgerSessionLog:
             now=now,
         )
 
+    async def heartbeat(
+        self,
+        session_id: SessionId,
+        *,
+        client_id: ClientId,
+        now: datetime,
+    ) -> Lease:
+        return await self._ledger.heartbeat(session_id, client_id=client_id, now=now)
+
     async def append_turn(
         self,
         session_id: SessionId,
