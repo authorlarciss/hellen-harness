@@ -38,14 +38,16 @@ async def build_runtime(
     *,
     responder: IResponder | None = None,
     lease_backend: ISessionLeaseBackend | None = None,
+    archive_engine: ArchiveEngine | None = None,
     clock: Callable[[], datetime] = _clock,
 ) -> AgentRuntime:
     """Собрать рантайм; схема ролей дополняется при первом запуске."""
     resolver_storage = StorageResolver()
     storage = resolver_storage.make_json_storage(model_root)
     session_storage = resolver_storage.make_json_storage(ledger_root)
-    archive_registry = ArchiveTypeRegistry(builtins=[manifest()])
-    archive_engine = ArchiveEngine(archive_registry, StorageAdapter(session_storage))
+    if archive_engine is None:
+        archive_registry = ArchiveTypeRegistry(builtins=[manifest()])
+        archive_engine = ArchiveEngine(archive_registry, StorageAdapter(session_storage))
     archive_store = ArchiveSessionStore(archive_engine, clock=clock)
     await archive_store.ensure_schema()
     session_log = ArchiveSessionLog(archive_store, clock=clock, lease_backend=lease_backend)
