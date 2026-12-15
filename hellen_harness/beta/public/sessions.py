@@ -45,6 +45,7 @@ from hellen_harness.psi.contracts.alpha import (
     Summary,
     ToolContext,
     ToolLoopResult,
+    ToolStep,
     Turn,
     TurnAuthor,
     TurnId,
@@ -424,7 +425,6 @@ class SessionService:
             )
             tool_loop_result: ToolLoopResult | None = None
             if self._tool_loop is not None:
-                # TODO: persist ToolStep/ToolCall into archive storage later.
                 tool_loop_result = await self._tool_loop.run(
                     request,
                     ToolContext(
@@ -449,6 +449,14 @@ class SessionService:
                 parent_id=user_turn.id,
                 frame_id=frame,
             )
+            if tool_loop_result is not None and tool_steps:
+                tool_steps = await self._log.append_steps(
+                    session_id,
+                    agent_turn.id,
+                    tool_steps,
+                    client_id=client_id,
+                    now=self._clock(),
+                )
             if usage is not None:
                 await self._usage.record(session_id, agent_turn.id, usage)
             await self._line_state.set(session_id, agent_turn.id)
@@ -633,6 +641,17 @@ class SessionService:
             raise SessionNotFoundError(f"session {session_id!r} not found") from error
         tip = await self._line_state.get(session_id)
         return line(turns_from(records, session_id), tip=tip)
+
+    async def steps(
+        self,
+        session_id: SessionId,
+        *,
+        turn_id: TurnId | None = None,
+    ) -> tuple[ToolStep, ...]:
+        try:
+            return await self._log.list_steps(session_id, turn_id=turn_id)
+        except UnknownSessionError as error:
+            raise SessionNotFoundError(f"session {session_id!r} not found") from error
 
     async def history(self, session_id: SessionId) -> tuple[Turn, ...]:
         try:

@@ -26,6 +26,7 @@ from hellen_harness.psi.contracts.alpha import (
     StreamChunk,
     StreamEvent,
     Summary,
+    ToolStep,
     Turn,
     TurnAuthor,
     TurnId,
@@ -73,6 +74,23 @@ class ISessionLog(Protocol):
         parent_id: TurnId | None = None,
         frame_id: str | None = None,
     ) -> Turn: ...
+
+    async def append_steps(
+        self,
+        session_id: SessionId,
+        turn_id: TurnId,
+        steps: tuple[ToolStep, ...],
+        *,
+        client_id: ClientId,
+        now: datetime,
+    ) -> tuple[ToolStep, ...]: ...
+
+    async def list_steps(
+        self,
+        session_id: SessionId,
+        *,
+        turn_id: TurnId | None = None,
+    ) -> tuple[ToolStep, ...]: ...
 
     async def dyn(self, session_id: SessionId) -> tuple[DynTurn, ...]: ...
 

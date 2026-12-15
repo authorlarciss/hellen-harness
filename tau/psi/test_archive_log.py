@@ -21,6 +21,9 @@ from hellen_harness.psi.contracts.alpha import (
     Session,
     SessionBusyError,
     SessionId,
+    ToolCall,
+    ToolResult,
+    ToolStep,
     TurnAuthor,
     UnknownSessionError,
 )
@@ -172,6 +175,81 @@ async def test_archive_log_backends(backend: str, tmp_path: Path) -> None:
     await log.release(session.id, client_id=client, now=NOW)
 
 
+@pytest.mark.parametrize("backend", ["memory", "json"])
+async def test_archive_log_steps_roundtrip(backend: str, tmp_path: Path) -> None:
+    log = _log(_storage(backend, tmp_path))
+    await log.ensure_schema()
+    session = Session(
+        id=SessionId("s-steps"),
+        role="role-dev",
+        cwd="/work",
+        created_at=NOW,
+    )
+    await log.create_session(session)
+    client = ClientId("client-1")
+    await log.acquire(
+        session.id,
+        client_id=client,
+        host="test",
+        pid=1,
+        ttl_seconds=60,
+        now=NOW,
+    )
+    user_turn = await log.append_turn(
+        session.id,
+        author=TurnAuthor.USER,
+        text="hello",
+        now=NOW,
+        client_id=client,
+    )
+    agent_turn = await log.append_turn(
+        session.id,
+        author=TurnAuthor.AGENT,
+        text="echo: hello",
+        now=NOW,
+        client_id=client,
+        parent_id=user_turn.id,
+        frame_id="sha256:frame",
+    )
+    steps = (
+        ToolStep(
+            iteration=1,
+            tool_call=ToolCall(id="call-1", name="echo", arguments={"text": "hello"}),
+            tool_result=ToolResult(
+                call_id="call-1",
+                name="echo",
+                ok=True,
+                output={"echo": "hello"},
+            ),
+            model_text="thinking",
+        ),
+        ToolStep(
+            iteration=2,
+            tool_call=ToolCall(id="call-2", name="echo", arguments={"text": "second"}),
+            tool_result=ToolResult(
+                call_id="call-2",
+                name="echo",
+                ok=False,
+                output=None,
+                error="boom",
+            ),
+        ),
+    )
+    saved = await log.append_steps(
+        session.id,
+        agent_turn.id,
+        steps,
+        client_id=client,
+        now=NOW + timedelta(seconds=1),
+    )
+    assert saved == steps
+    loaded = await log.list_steps(session.id)
+    assert loaded == steps
+    assert await log.list_steps(session.id, turn_id=agent_turn.id) == steps
+    assert await log.list_steps(session.id, turn_id=user_turn.id) == ()
+    await log.release(session.id, client_id=client, now=NOW + timedelta(seconds=2))
+
+
 async def test_json_log_survives_reopen(tmp_path: Path) -> None:
     first = _log(_storage("json", tmp_path))
     await first.ensure_schema()
@@ -200,6 +278,18 @@ async def test_json_log_survives_reopen(tmp_path: Path) -> None:
         client_id=client,
         now=NOW,
     )
+    step = ToolStep(
+        iteration=1,
+        tool_call=ToolCall(id="call-json", name="echo", arguments={"text": "persisted"}),
+        tool_result=ToolResult(call_id="call-json", name="echo", ok=True, output="ok"),
+    )
+    await first.append_steps(
+        session.id,
+        turn.id,
+        (step,),
+        client_id=client,
+        now=NOW,
+    )
     await first.release(session.id, client_id=client, now=NOW)
 
     second = _log(_storage("json", tmp_path))
@@ -209,3 +299,4 @@ async def test_json_log_survives_reopen(tmp_path: Path) -> None:
     assert [record.kind for record in records] == ["session_created", "turn_user"]
     assert turns_from(records, session.id)[0].text == "persisted"
     assert [item.text for item in await second.dyn(session.id)] == ["persisted dyn"]
+    assert await second.list_steps(session.id, turn_id=turn.id) == (step,)

@@ -110,6 +110,11 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
     AxisDefinition(name="turn_created_at", kind=AxisKind.DATE, sortable=True),
     # Step
     AxisDefinition(
+        name="step_session",
+        kind=AxisKind.REFERENCE,
+        target=Kind("hellen.agent.session"),
+    ),
+    AxisDefinition(
         name="step_exchange",
         kind=AxisKind.REFERENCE,
         target=Kind("hellen.agent.exchange"),
@@ -120,6 +125,18 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
         target=Kind("hellen.agent.turn"),
     ),
     AxisDefinition(name="step_index", kind=AxisKind.MEASURABLE, sortable=True),
+    AxisDefinition(name="step_iteration", kind=AxisKind.MEASURABLE),
+    AxisDefinition(name="step_call_id", kind=AxisKind.TEXT),
+    AxisDefinition(name="step_result_call_id", kind=AxisKind.TEXT),
+    AxisDefinition(name="step_result_name", kind=AxisKind.TEXT),
+    AxisDefinition(
+        name="step_ok",
+        kind=AxisKind.CATEGORICAL,
+        strict=True,
+        values=("true", "false"),
+    ),
+    AxisDefinition(name="step_error", kind=AxisKind.TEXT),
+    AxisDefinition(name="step_model_text", kind=AxisKind.TEXT),
     AxisDefinition(
         name="step_kind",
         kind=AxisKind.CATEGORICAL,

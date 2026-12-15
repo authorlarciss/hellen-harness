@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import json
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
+from typing import Any
+from uuid import uuid4
 
 from hellen_agora.psi.contracts.alpha import (
     ArchiveActor,
@@ -32,6 +35,9 @@ from hellen_harness.psi.contracts.alpha import (
     DynTurn,
     Session,
     SessionId,
+    ToolCall,
+    ToolResult,
+    ToolStep,
     Turn,
     TurnAuthor,
     TurnId,
@@ -40,6 +46,7 @@ from hellen_harness.psi.contracts.alpha import (
 SESSION_KIND = Kind("hellen.agent.session")
 TURN_KIND = Kind("hellen.agent.turn")
 SUMMARY_KIND = Kind("hellen.agent.summary")
+STEP_KIND = Kind("hellen.agent.step")
 _SESSION = "hellen.agent.session"
 _TURN = "hellen.agent.turn"
 _EDITABLE = frozenset({Capability.EDITABLE})
@@ -209,6 +216,148 @@ class ArchiveSessionStore:
         ]
         dyns.sort(key=lambda item: (item.created_at, str(item.id)))
         return tuple(dyns)
+
+    async def append_steps(
+        self,
+        session_id: SessionId,
+        turn_id: TurnId,
+        steps: Sequence[ToolStep],
+        *,
+        created_at: datetime | None = None,
+    ) -> tuple[ToolStep, ...]:
+        """Привязать ToolStep-ы к session/turn как kind=hellen.agent.step."""
+        items = tuple(steps)
+        if not items:
+            return ()
+        now = created_at or self._clock()
+        existing = await self._step_entities(session_id)
+        next_index = (
+            max(
+                (_number(entity, "hellen.agent.step_index") or 0 for entity in existing),
+                default=0,
+            )
+            + 1
+        )
+        for offset, step in enumerate(items):
+            entity = self._step_entity(
+                session_id,
+                turn_id,
+                step,
+                index=next_index + offset,
+                created_at=now,
+            )
+            errors = await self._engine.append(entity, _AGENT_CONTEXT)
+            _raise_errors(errors, "step")
+        return items
+
+    async def list_steps(
+        self,
+        session_id: SessionId,
+        *,
+        turn_id: TurnId | None = None,
+    ) -> tuple[ToolStep, ...]:
+        entities = await self._step_entities(session_id)
+        if turn_id is not None:
+            entities = [
+                entity
+                for entity in entities
+                if _reference(entity, "hellen.agent.step_turn") == str(turn_id)
+            ]
+        indexed = [
+            (
+                _number(entity, "hellen.agent.step_index") or 0,
+                entity.provenance.at,
+                str(entity.id),
+                self._step_from_entity(entity),
+            )
+            for entity in entities
+        ]
+        indexed.sort(key=lambda item: (item[0], item[1], item[2]))
+        return tuple(item[3] for item in indexed)
+
+    async def _step_entities(self, session_id: SessionId) -> list[Entity]:
+        return [
+            entity
+            for entity in await self._engine.list()
+            if entity.kind == STEP_KIND
+            and _reference(entity, "hellen.agent.step_session") == str(session_id)
+        ]
+
+    def _step_entity(
+        self,
+        session_id: SessionId,
+        turn_id: TurnId,
+        step: ToolStep,
+        *,
+        index: int,
+        created_at: datetime,
+    ) -> Entity:
+        call = step.tool_call
+        result = step.tool_result
+        facets: dict[str, tuple[FacetValue, ...]] = {
+            "hellen.agent.step_session": (ReferenceValue(target=EntityId(str(session_id))),),
+            "hellen.agent.step_turn": (ReferenceValue(target=EntityId(str(turn_id))),),
+            "hellen.agent.step_index": (MeasurableValue(value=float(index)),),
+            "hellen.agent.step_iteration": (MeasurableValue(value=float(step.iteration)),),
+            "hellen.agent.step_kind": (CategoricalValue(value="tool_call"),),
+            "hellen.agent.step_call_id": (TextValue(value=call.id),),
+            "hellen.agent.step_tool": (TextValue(value=call.name),),
+            "hellen.agent.step_input": (TextValue(value=_json(call.arguments)),),
+            "hellen.agent.step_ok": (CategoricalValue(value="true" if result.ok else "false"),),
+            "hellen.agent.step_output": (TextValue(value=_json(result.output)),),
+            "hellen.agent.step_created_at": (DateValue(value=_ms(created_at)),),
+        }
+        if result.call_id:
+            facets["hellen.agent.step_result_call_id"] = (TextValue(value=result.call_id),)
+        if result.name:
+            facets["hellen.agent.step_result_name"] = (TextValue(value=result.name),)
+        if result.error:
+            facets["hellen.agent.step_error"] = (TextValue(value=result.error),)
+        if step.model_text.strip():
+            facets["hellen.agent.step_model_text"] = (TextValue(value=step.model_text),)
+        return Entity(
+            id=EntityId(f"step_{uuid4().hex}"),
+            kind=STEP_KIND,
+            provenance=Provenance(actor=Actor.AGENT, source="harness", at=created_at),
+            capabilities=_EDITABLE,
+            facets=facets,
+        )
+
+    def _step_from_entity(self, entity: Entity) -> ToolStep:
+        call_id = _text(entity, "hellen.agent.step_call_id")
+        tool = _text(entity, "hellen.agent.step_tool")
+        input_text = _text(entity, "hellen.agent.step_input")
+        output_text = _text(entity, "hellen.agent.step_output")
+        created_at = _date(entity, "hellen.agent.step_created_at")
+        if (
+            call_id is None
+            or tool is None
+            or input_text is None
+            or output_text is None
+            or created_at is None
+        ):
+            raise ArchiveSessionStoreError(f"step {entity.id!r}: missing required axes")
+        try:
+            arguments = json.loads(input_text)
+            output = json.loads(output_text)
+        except json.JSONDecodeError as error:
+            raise ArchiveSessionStoreError(f"step {entity.id!r}: invalid JSON payload") from error
+        if not isinstance(arguments, dict):
+            raise ArchiveSessionStoreError(f"step {entity.id!r}: input must be object")
+        ok = (_categorical(entity, "hellen.agent.step_ok") or "false") == "true"
+        result = ToolResult(
+            call_id=_text(entity, "hellen.agent.step_result_call_id") or call_id,
+            name=_text(entity, "hellen.agent.step_result_name") or tool,
+            ok=ok,
+            output=output,
+            error=_text(entity, "hellen.agent.step_error"),
+        )
+        return ToolStep(
+            iteration=_number(entity, "hellen.agent.step_iteration") or 1,
+            tool_call=ToolCall(id=call_id, name=tool, arguments=arguments),
+            tool_result=result,
+            model_text=_text(entity, "hellen.agent.step_model_text") or "",
+        )
 
     def _session_entity(self, session: Session) -> Entity:
         facets: dict[str, tuple[FacetValue, ...]] = {
@@ -386,6 +535,10 @@ class ArchiveSessionStore:
                 else None
             ),
         )
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
 
 
 def _raise_errors(errors: list[DomainError], what: str) -> None:

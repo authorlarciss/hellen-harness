@@ -36,6 +36,7 @@ from hellen_harness.psi.contracts.alpha import (
     SessionProfile,
     StreamEvent,
     Summary,
+    ToolStep,
     Turn,
     TurnId,
 )
@@ -179,6 +180,14 @@ class AgentRuntime:
 
     async def history(self, session_id: SessionId) -> tuple[Turn, ...]:
         return await self.sessions.history(session_id)
+
+    async def steps(
+        self,
+        session_id: SessionId,
+        *,
+        turn_id: TurnId | None = None,
+    ) -> tuple[ToolStep, ...]:
+        return await self.sessions.steps(session_id, turn_id=turn_id)
 
     async def list_sessions(self) -> tuple[Session, ...]:
         return await self.sessions.sessions()

@@ -132,6 +132,9 @@ async def test_send_with_tool_call_returns_steps(tmp_path: Path) -> None:
     assert provider.requests[0].tools[0].name == "echo"
     assert provider.requests[1].tool_results[0].output == "echo: hi"
     assert result.tool_loop is not None and result.tool_loop.iterations == 2
+    persisted = await runtime.sessions.steps(session.id, turn_id=result.agent_turn.id)
+    assert persisted == result.tool_steps
+    assert [step.tool_call.name for step in persisted] == ["echo"]
 
 
 async def test_send_tool_policy_denied(tmp_path: Path) -> None:
@@ -184,3 +187,31 @@ async def test_send_fallback_without_tool_loop(tmp_path: Path) -> None:
     assert result.tool_steps == ()
     assert result.tool_loop is None
     assert result.usage is None
+
+
+async def test_send_steps_persist_after_json_reopen(tmp_path: Path) -> None:
+    provider = ScriptedProvider(
+        [
+            ResponderReply(
+                text="",
+                tool_calls=(ToolCall(id="c-persist", name="echo", arguments={"text": "hi"}),),
+            ),
+            ResponderReply(text="saved"),
+        ]
+    )
+    runtime = await _runtime_with_role(
+        tmp_path,
+        responder=FailResponder(),
+        tool_loop=ToolLoop(provider, ToolRegistry(builtins=[EchoTool()])),
+    )
+    session = await runtime.create_session("role-dev", cwd="/work")
+    result = await runtime.send(session.id, "hello")
+    assert len(result.tool_steps) == 1
+
+    reopened = await build_runtime(tmp_path / "ledger", tmp_path / "model")
+    persisted = await reopened.sessions.steps(session.id, turn_id=result.agent_turn.id)
+    assert await reopened.steps(session.id, turn_id=result.agent_turn.id) == persisted
+    assert persisted == result.tool_steps
+    assert persisted[0].tool_call.arguments == {"text": "hi"}
+    assert persisted[0].tool_result.output == "echo: hi"
+    assert persisted[0].model_text == ""

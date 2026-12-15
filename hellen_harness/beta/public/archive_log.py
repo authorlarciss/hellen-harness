@@ -27,6 +27,7 @@ from hellen_harness.psi.contracts.alpha import (
     Session,
     SessionBusyError,
     SessionId,
+    ToolStep,
     Turn,
     TurnAuthor,
     TurnId,
@@ -193,6 +194,32 @@ class ArchiveSessionLog:
             frame_id=frame_id,
         )
         return await self._store.append_turn(turn)
+
+    async def append_steps(
+        self,
+        session_id: SessionId,
+        turn_id: TurnId,
+        steps: tuple[ToolStep, ...],
+        *,
+        client_id: ClientId,
+        now: datetime,
+    ) -> tuple[ToolStep, ...]:
+        self._require_lease(session_id, client_id)
+        return await self._store.append_steps(
+            session_id,
+            turn_id,
+            steps,
+            created_at=now,
+        )
+
+    async def list_steps(
+        self,
+        session_id: SessionId,
+        *,
+        turn_id: TurnId | None = None,
+    ) -> tuple[ToolStep, ...]:
+        await self.session(session_id)
+        return await self._store.list_steps(session_id, turn_id=turn_id)
 
     async def dyn(self, session_id: SessionId) -> tuple[DynTurn, ...]:
         return await self._store.list_dyn(session_id)
