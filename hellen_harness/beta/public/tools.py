@@ -1,0 +1,635 @@
+"""Tool plugin registry, discovery и dispatcher (минимальный контур)."""
+
+from __future__ import annotations
+
+import hashlib
+import inspect
+import json
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from importlib.metadata import EntryPoint, entry_points
+from typing import Any, Protocol, cast
+
+from hellen_harness.psi.contracts.alpha import (
+    TOOL_CONTRACT,
+    TOOL_ENTRY_GROUP,
+    ApprovalRequiredError,
+    PolicyDeniedError,
+    ToolAuditDecision,
+    ToolAuditEvent,
+    ToolCall,
+    ToolContext,
+    ToolManifest,
+    ToolNotExecutableError,
+    ToolNotFoundError,
+    ToolPolicyDecision,
+    ToolResult,
+    ToolSpec,
+)
+
+ToolHandler = Callable[[ToolCall, ToolContext], ToolResult | Any | Awaitable[ToolResult | Any]]
+
+
+class EntryPointLike(Protocol):
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def group(self) -> str: ...
+
+    def load(self) -> Any: ...
+
+
+@dataclass(frozen=True, slots=True)
+class RejectedToolPlugin:
+    name: str
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class ToolRegistration:
+    plugin_name: str
+    manifest: ToolManifest
+    spec: ToolSpec
+    handler: ToolHandler | None = None
+
+    @property
+    def name(self) -> str:
+        return self.spec.name
+
+
+@dataclass(frozen=True, slots=True)
+class ToolRegistryState:
+    available: tuple[ToolRegistration, ...]
+    rejected: tuple[RejectedToolPlugin, ...]
+
+
+def _installed_points() -> list[EntryPoint]:
+    return list(entry_points(group=TOOL_ENTRY_GROUP))
+
+
+def _version_tuple(value: str) -> tuple[int, ...]:
+    parts: list[int] = []
+    for part in value.strip().lstrip("v").split("."):
+        if not part.isdigit():
+            return (0,)
+        parts.append(int(part))
+    return tuple(parts) or (0,)
+
+
+def _contract_error(requires: str, core: str) -> str | None:
+    requires = requires.strip()
+    core_version = _version_tuple(core)
+    if requires in {core, f"=={core}", f"={core}"}:
+        return None
+    for clause in requires.split(","):
+        clause = clause.strip()
+        if not clause:
+            return "empty contract clause"
+        for operator in (">=", "<=", "==", ">", "<", "="):
+            if clause.startswith(operator):
+                version = _version_tuple(clause[len(operator) :])
+                ok = {
+                    ">=": core_version >= version,
+                    "<=": core_version <= version,
+                    "==": core_version == version,
+                    "=": core_version == version,
+                    ">": core_version > version,
+                    "<": core_version < version,
+                }[operator]
+                if not ok:
+                    return f"requires contract {requires}, harness provides {core}"
+                break
+        else:
+            return f"invalid contract constraint {requires!r}"
+    return None
+
+
+def _handler_from_plugin(plugin: Any) -> ToolHandler | None:
+    method = getattr(plugin, "call", None)
+    if method is None:
+        method = getattr(plugin, "execute", None)
+    if method is None or not callable(method):
+        return None
+    try:
+        signature = inspect.signature(method)
+    except (TypeError, ValueError):
+        signature = None
+    first_name = ""
+    if signature is not None:
+        positional = [
+            parameter
+            for parameter in signature.parameters.values()
+            if parameter.kind in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD)
+        ]
+        if positional:
+            first_name = positional[0].name
+    use_arguments = first_name in {"arguments", "args", "input", "inputs", "payload"}
+
+    def handler(call: ToolCall, context: ToolContext) -> ToolResult | Any | Awaitable[Any]:
+        if use_arguments:
+            return method(call.arguments, context)
+        return method(call, context)
+
+    return handler
+
+
+def _manifest_from_mapping(data: Mapping[str, Any]) -> ToolManifest:
+    allowed = {
+        "name",
+        "description",
+        "input_schema",
+        "risk",
+        "requires_approval",
+        "scopes",
+        "timeout_s",
+        "idempotent",
+        "requires_contract",
+        "tools",
+        "version",
+    }
+    return ToolManifest(**{key: value for key, value in data.items() if key in allowed})
+
+
+def _resolve_plugin(
+    loaded: Any,
+    plugin_name: str,
+) -> tuple[ToolManifest, ToolHandler | None] | RejectedToolPlugin:
+    if isinstance(loaded, ToolManifest):
+        return loaded, None
+    if isinstance(loaded, ToolSpec):
+        single = ToolManifest(
+            name=loaded.name,
+            description=loaded.description,
+            input_schema=loaded.input_schema,
+            risk=loaded.risk,
+            requires_approval=loaded.requires_approval,
+            scopes=loaded.scopes,
+            timeout_s=loaded.timeout_s,
+            idempotent=loaded.idempotent,
+        )
+        return single, None
+    if isinstance(loaded, Mapping):
+        try:
+            return _manifest_from_mapping(loaded), None
+        except (TypeError, ValueError) as error:
+            return RejectedToolPlugin(plugin_name, f"invalid manifest: {error}")
+    manifest_attr = getattr(loaded, "manifest", None)
+    if manifest_attr is not None:
+        manifest_obj: Any = manifest_attr() if callable(manifest_attr) else manifest_attr
+        if isinstance(manifest_obj, ToolManifest):
+            return manifest_obj, _handler_from_plugin(loaded)
+        return RejectedToolPlugin(plugin_name, "manifest property must return ToolManifest")
+    if callable(loaded):
+        try:
+            produced = loaded()
+        except Exception as error:  # плагин не должен ронять продукт
+            return RejectedToolPlugin(plugin_name, f"factory failed: {error!r}")
+        return _resolve_plugin(produced, plugin_name)
+    return RejectedToolPlugin(plugin_name, "entry point must provide ToolManifest or tool plugin")
+
+
+def discover_tools(
+    entry_points_iter: Iterable[EntryPointLike] | None = None,
+    *,
+    core_contract: str = TOOL_CONTRACT,
+    builtins: Iterable[Any] = (),
+) -> ToolRegistryState:
+    """Найти tool plugins по entry group `hellen.tool` и builtin tools."""
+    points = list(entry_points_iter) if entry_points_iter is not None else _installed_points()
+    registrations: list[ToolRegistration] = []
+    rejected: list[RejectedToolPlugin] = []
+    seen_tools: set[str] = set()
+    seen_points: set[str] = set()
+
+    def add(loaded: Any, plugin_name: str) -> None:
+        resolved = _resolve_plugin(loaded, plugin_name)
+        if isinstance(resolved, RejectedToolPlugin):
+            rejected.append(resolved)
+            return
+        manifest, handler = resolved
+        contract_error = _contract_error(manifest.requires_contract, core_contract)
+        if contract_error is not None:
+            rejected.append(RejectedToolPlugin(plugin_name, contract_error))
+            return
+        specs = manifest.specs
+        names = [spec.name for spec in specs]
+        if any(name in seen_tools for name in names) or len(set(names)) != len(names):
+            rejected.append(RejectedToolPlugin(plugin_name, "duplicate tool name"))
+            return
+        for spec in specs:
+            seen_tools.add(spec.name)
+            registrations.append(
+                ToolRegistration(
+                    plugin_name=plugin_name,
+                    manifest=manifest,
+                    spec=spec,
+                    handler=handler,
+                )
+            )
+
+    for builtin in builtins:
+        manifest_name = getattr(builtin, "name", None)
+        if isinstance(builtin, ToolManifest):
+            plugin_name = builtin.name
+        elif hasattr(builtin, "manifest"):
+            manifest_obj = builtin.manifest
+            plugin_name = (
+                manifest_obj.name
+                if isinstance(manifest_obj, ToolManifest)
+                else str(manifest_name or "builtin")
+            )
+        else:
+            plugin_name = str(manifest_name or "builtin")
+        add(builtin, plugin_name)
+
+    for point in points:
+        if point.group != TOOL_ENTRY_GROUP:
+            continue
+        if point.name in seen_points:
+            rejected.append(RejectedToolPlugin(point.name, "duplicate entry point"))
+            continue
+        seen_points.add(point.name)
+        try:
+            loaded = point.load()
+        except Exception as error:  # pragma: no cover - плагин не должен ронять продукт
+            rejected.append(RejectedToolPlugin(point.name, f"import failed: {error!r}"))
+            continue
+        add(loaded, point.name)
+
+    registrations.sort(key=lambda item: item.spec.name)
+    rejected.sort(key=lambda item: (item.name, item.reason))
+    return ToolRegistryState(tuple(registrations), tuple(rejected))
+
+
+class ToolRegistry:
+    """Реестр инструментов, найденных через `hellen.tool` + builtins."""
+
+    def __init__(
+        self,
+        entry_points_iter: Iterable[EntryPointLike] | None = None,
+        *,
+        core_contract: str = TOOL_CONTRACT,
+        builtins: Iterable[Any] = (),
+    ) -> None:
+        self._state = discover_tools(
+            entry_points_iter,
+            core_contract=core_contract,
+            builtins=builtins,
+        )
+        self._by_name = {item.spec.name: item for item in self._state.available}
+
+    @property
+    def available(self) -> tuple[ToolRegistration, ...]:
+        return self._state.available
+
+    @property
+    def rejected(self) -> tuple[RejectedToolPlugin, ...]:
+        return self._state.rejected
+
+    @property
+    def tools(self) -> tuple[ToolSpec, ...]:
+        return tuple(item.spec for item in self._state.available)
+
+    def list_tools(self) -> tuple[ToolSpec, ...]:
+        return self.tools
+
+    @property
+    def manifests(self) -> tuple[ToolManifest, ...]:
+        seen: dict[str, ToolManifest] = {}
+        for item in self._state.available:
+            seen[item.manifest.name] = item.manifest
+        return tuple(seen[key] for key in sorted(seen))
+
+    def get(self, name: str) -> ToolRegistration:
+        try:
+            return self._by_name[name]
+        except KeyError as error:
+            reasons = {item.name: item.reason for item in self._state.rejected}
+            if name in reasons:
+                raise ToolNotFoundError(f"tool {name!r} rejected: {reasons[name]}") from error
+            raise ToolNotFoundError(f"tool {name!r} not found") from error
+
+    def get_spec(self, name: str) -> ToolSpec:
+        return self.get(name).spec
+
+    def __contains__(self, name: object) -> bool:
+        return isinstance(name, str) and name in self._by_name
+
+    def __len__(self) -> int:
+        return len(self._by_name)
+
+
+class ToolPolicy(Protocol):
+    """Минимальный policy-порт для tool dispatcher."""
+
+    def decide(
+        self,
+        spec: ToolSpec,
+        call: ToolCall,
+        context: ToolContext,
+    ) -> ToolPolicyDecision | Awaitable[ToolPolicyDecision]: ...
+
+
+class ToolApprovalGate(Protocol):
+    """Минимальный approval-порт для tool dispatcher."""
+
+    def check(
+        self,
+        spec: ToolSpec,
+        call: ToolCall,
+        context: ToolContext,
+    ) -> bool | Awaitable[bool]: ...
+
+
+ToolAuditSink = Callable[[ToolAuditEvent], None | Awaitable[None]]
+ToolPolicyLike = (
+    ToolPolicy | Callable[..., ToolPolicyDecision | Awaitable[ToolPolicyDecision]] | None
+)
+ToolApprovalLike = ToolApprovalGate | Callable[..., bool | Awaitable[bool]] | None
+
+
+def _clock() -> datetime:
+    return datetime.now(UTC)
+
+
+def _payload_hash(payload: Any) -> str:
+    canonical = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _call_flexible(
+    fn: Callable[..., Any],
+    spec: ToolSpec,
+    call: ToolCall,
+    context: ToolContext,
+) -> Any:
+    try:
+        signature = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return fn(spec, call, context)
+    positional = [
+        parameter
+        for parameter in signature.parameters.values()
+        if parameter.kind in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    has_varargs = any(
+        parameter.kind is parameter.VAR_POSITIONAL for parameter in signature.parameters.values()
+    )
+    if has_varargs or len(positional) >= 3:
+        return fn(spec, call, context)
+    if len(positional) == 2:
+        return fn(call, context)
+    if len(positional) == 1:
+        return fn(call)
+    return fn()
+
+
+async def _maybe_await(value: Any) -> Any:
+    if inspect.isawaitable(value):
+        return await value
+    return value
+
+
+class ToolDispatcher:
+    """Исполняет tool call с policy, approval, scopes и audit-минимумом."""
+
+    def __init__(
+        self,
+        registry: ToolRegistry,
+        *,
+        policy: ToolPolicyLike = None,
+        approval_gate: ToolApprovalLike = None,
+        audit_sink: ToolAuditSink | None = None,
+        clock: Callable[[], datetime] = _clock,
+    ) -> None:
+        self._registry = registry
+        self._policy = policy
+        self._approval_gate = approval_gate
+        self._audit_sink = audit_sink
+        self._clock = clock
+        self._audit: list[ToolAuditEvent] = []
+
+    @property
+    def registry(self) -> ToolRegistry:
+        return self._registry
+
+    @property
+    def audit(self) -> tuple[ToolAuditEvent, ...]:
+        return tuple(self._audit)
+
+    @property
+    def audit_events(self) -> tuple[ToolAuditEvent, ...]:
+        return self.audit
+
+    async def execute(
+        self,
+        call: ToolCall,
+        context: ToolContext | None = None,
+        *,
+        approval_gate: ToolApprovalLike = None,
+    ) -> ToolResult:
+        ctx = context or ToolContext()
+        input_hash = _payload_hash(call.arguments)
+        try:
+            registration = self._registry.get(call.name)
+        except ToolNotFoundError:
+            await self._emit(
+                ToolAuditEvent(
+                    call_id=call.id,
+                    tool=call.name,
+                    actor=ctx.actor,
+                    decision=ToolAuditDecision.DENIED,
+                    reason="unknown tool",
+                    input_hash=input_hash,
+                    at=self._clock(),
+                )
+            )
+            raise
+
+        spec = registration.spec
+        missing = sorted(set(spec.scopes) - set(ctx.scopes))
+        if missing:
+            await self._emit(
+                ToolAuditEvent(
+                    call_id=call.id,
+                    tool=call.name,
+                    actor=ctx.actor,
+                    decision=ToolAuditDecision.DENIED,
+                    reason=f"missing scopes: {', '.join(missing)}",
+                    input_hash=input_hash,
+                    at=self._clock(),
+                )
+            )
+            raise PolicyDeniedError(f"tool {call.name!r} requires scopes: {', '.join(missing)}")
+
+        decision = await self._decide(spec, call, ctx)
+        if not decision.allowed:
+            await self._emit(
+                ToolAuditEvent(
+                    call_id=call.id,
+                    tool=call.name,
+                    actor=ctx.actor,
+                    decision=ToolAuditDecision.DENIED,
+                    reason=decision.reason,
+                    input_hash=input_hash,
+                    at=self._clock(),
+                )
+            )
+            raise PolicyDeniedError(f"tool {call.name!r}: {decision.reason}")
+
+        requires_approval = spec.requires_approval or decision.requires_approval is True
+        if requires_approval:
+            gate = approval_gate if approval_gate is not None else self._approval_gate
+            approved = False if gate is None else await self._gate(gate, spec, call, ctx)
+            if not approved:
+                await self._emit(
+                    ToolAuditEvent(
+                        call_id=call.id,
+                        tool=call.name,
+                        actor=ctx.actor,
+                        decision=ToolAuditDecision.APPROVAL_REQUIRED,
+                        reason="approval required",
+                        input_hash=input_hash,
+                        at=self._clock(),
+                    )
+                )
+                raise ApprovalRequiredError(
+                    f"tool {call.name!r} requires approval",
+                    approval_id=ctx.approval_id,
+                )
+
+        if registration.handler is None:
+            await self._emit(
+                ToolAuditEvent(
+                    call_id=call.id,
+                    tool=call.name,
+                    actor=ctx.actor,
+                    decision=ToolAuditDecision.ERROR,
+                    reason="tool has no executable handler",
+                    input_hash=input_hash,
+                    error="not executable",
+                    at=self._clock(),
+                )
+            )
+            raise ToolNotExecutableError(f"tool {call.name!r} has no executable handler")
+
+        try:
+            raw = await _maybe_await(registration.handler(call, ctx))
+            result = self._normalize_result(call, raw)
+        except Exception as error:
+            result = ToolResult(call_id=call.id, name=call.name, ok=False, error=str(error))
+            await self._emit(
+                ToolAuditEvent(
+                    call_id=call.id,
+                    tool=call.name,
+                    actor=ctx.actor,
+                    decision=ToolAuditDecision.ERROR,
+                    reason="handler error",
+                    input_hash=input_hash,
+                    error=str(error),
+                    at=self._clock(),
+                )
+            )
+            return result
+
+        await self._emit(
+            ToolAuditEvent(
+                call_id=call.id,
+                tool=call.name,
+                actor=ctx.actor,
+                decision=ToolAuditDecision.OK if result.ok else ToolAuditDecision.ERROR,
+                reason=decision.reason,
+                input_hash=input_hash,
+                output_hash=_payload_hash(result.output),
+                error=result.error,
+                at=self._clock(),
+            )
+        )
+        return result
+
+    async def _decide(
+        self,
+        spec: ToolSpec,
+        call: ToolCall,
+        context: ToolContext,
+    ) -> ToolPolicyDecision:
+        policy = self._policy
+        if policy is None:
+            return ToolPolicyDecision(allowed=True, reason="no policy")
+        method = getattr(policy, "decide", None)
+        if callable(method):
+            raw = _call_flexible(method, spec, call, context)
+        else:
+            raw = _call_flexible(cast(Callable[..., Any], policy), spec, call, context)
+        raw = await _maybe_await(raw)
+        if isinstance(raw, ToolPolicyDecision):
+            return raw
+        if isinstance(raw, bool):
+            return ToolPolicyDecision(allowed=raw, reason="allowed" if raw else "denied")
+        raise TypeError("tool policy must return ToolPolicyDecision or bool")
+
+    async def _gate(
+        self,
+        gate: ToolApprovalLike,
+        spec: ToolSpec,
+        call: ToolCall,
+        context: ToolContext,
+    ) -> bool:
+        if gate is None:
+            return False
+        method = getattr(gate, "check", None)
+        if method is None:
+            method = getattr(gate, "is_approved", None)
+        if method is None:
+            method = getattr(gate, "approve", None)
+        if callable(method):
+            raw = _call_flexible(method, spec, call, context)
+        elif callable(gate):
+            raw = _call_flexible(cast(Callable[..., Any], gate), spec, call, context)
+        else:
+            return bool(gate)
+        raw = await _maybe_await(raw)
+        return bool(raw)
+
+    def _normalize_result(self, call: ToolCall, raw: Any) -> ToolResult:
+        if isinstance(raw, ToolResult):
+            return replace(
+                raw,
+                call_id=raw.call_id or call.id,
+                name=raw.name or call.name,
+            )
+        return ToolResult(call_id=call.id, name=call.name, ok=True, output=raw)
+
+    async def _emit(self, event: ToolAuditEvent) -> None:
+        self._audit.append(event)
+        if self._audit_sink is None:
+            return
+        sink = self._audit_sink
+        method = getattr(sink, "record", None)
+        raw = method(event) if callable(method) else sink(event)
+        await _maybe_await(raw)
+
+
+__all__ = [
+    "EntryPointLike",
+    "RejectedToolPlugin",
+    "ToolApprovalGate",
+    "ToolApprovalLike",
+    "ToolAuditSink",
+    "ToolDispatcher",
+    "ToolHandler",
+    "ToolPolicy",
+    "ToolPolicyLike",
+    "ToolRegistration",
+    "ToolRegistry",
+    "ToolRegistryState",
+    "discover_tools",
+]

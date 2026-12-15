@@ -33,6 +33,19 @@ from hellen_harness.beta.public.sessions import SessionService as SessionService
 from hellen_harness.beta.public.summaries import KIND_SUMMARY as KIND_SUMMARY
 from hellen_harness.beta.public.summaries import SUMMARY_AXES as SUMMARY_AXES
 from hellen_harness.beta.public.summaries import SummaryRepository as SummaryRepository
+from hellen_harness.beta.public.tools import EntryPointLike as EntryPointLike
+from hellen_harness.beta.public.tools import RejectedToolPlugin as RejectedToolPlugin
+from hellen_harness.beta.public.tools import ToolApprovalGate as ToolApprovalGate
+from hellen_harness.beta.public.tools import ToolApprovalLike as ToolApprovalLike
+from hellen_harness.beta.public.tools import ToolAuditSink as ToolAuditSink
+from hellen_harness.beta.public.tools import ToolDispatcher as ToolDispatcher
+from hellen_harness.beta.public.tools import ToolHandler as ToolHandler
+from hellen_harness.beta.public.tools import ToolPolicy as ToolPolicy
+from hellen_harness.beta.public.tools import ToolPolicyLike as ToolPolicyLike
+from hellen_harness.beta.public.tools import ToolRegistration as ToolRegistration
+from hellen_harness.beta.public.tools import ToolRegistry as ToolRegistry
+from hellen_harness.beta.public.tools import ToolRegistryState as ToolRegistryState
+from hellen_harness.beta.public.tools import discover_tools as discover_tools
 from hellen_harness.beta.public.usage import KIND_USAGE as KIND_USAGE
 from hellen_harness.beta.public.usage import USAGE_AXES as USAGE_AXES
 from hellen_harness.beta.public.usage import UsageRepository as UsageRepository
@@ -68,4 +81,17 @@ __all__ = [
     "KIND_USAGE",
     "USAGE_AXES",
     "UsageRepository",
+    "EntryPointLike",
+    "RejectedToolPlugin",
+    "ToolApprovalGate",
+    "ToolApprovalLike",
+    "ToolAuditSink",
+    "ToolDispatcher",
+    "ToolHandler",
+    "ToolPolicy",
+    "ToolPolicyLike",
+    "ToolRegistration",
+    "ToolRegistry",
+    "ToolRegistryState",
+    "discover_tools",
 ]

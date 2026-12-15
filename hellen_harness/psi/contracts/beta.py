@@ -1,5 +1,6 @@
 """Контракт beta для внешнего использования."""
 
+from hellen_harness.alpha.public.tools import TOOL_ENTRY_GROUP as TOOL_ENTRY_GROUP
 from hellen_harness.beta.public import APPROVAL_AXES as APPROVAL_AXES
 from hellen_harness.beta.public import CONTEXT_AXES as CONTEXT_AXES
 from hellen_harness.beta.public import KIND_APPROVAL as KIND_APPROVAL
@@ -40,8 +41,35 @@ from hellen_harness.beta.public.history import pins_from as pins_from
 from hellen_harness.beta.public.history import position as position
 from hellen_harness.beta.public.history import turn_from as turn_from
 from hellen_harness.beta.public.history import turns_from as turns_from
+from hellen_harness.beta.public.tools import EntryPointLike as EntryPointLike
+from hellen_harness.beta.public.tools import RejectedToolPlugin as RejectedToolPlugin
+from hellen_harness.beta.public.tools import ToolApprovalGate as ToolApprovalGate
+from hellen_harness.beta.public.tools import ToolApprovalLike as ToolApprovalLike
+from hellen_harness.beta.public.tools import ToolAuditSink as ToolAuditSink
+from hellen_harness.beta.public.tools import ToolDispatcher as ToolDispatcher
+from hellen_harness.beta.public.tools import ToolHandler as ToolHandler
+from hellen_harness.beta.public.tools import ToolPolicy as ToolPolicy
+from hellen_harness.beta.public.tools import ToolPolicyLike as ToolPolicyLike
+from hellen_harness.beta.public.tools import ToolRegistration as ToolRegistration
+from hellen_harness.beta.public.tools import ToolRegistry as ToolRegistry
+from hellen_harness.beta.public.tools import ToolRegistryState as ToolRegistryState
+from hellen_harness.beta.public.tools import discover_tools as discover_tools
 
 __all__ = [
+    "TOOL_ENTRY_GROUP",
+    "EntryPointLike",
+    "RejectedToolPlugin",
+    "ToolApprovalGate",
+    "ToolApprovalLike",
+    "ToolAuditSink",
+    "ToolDispatcher",
+    "ToolHandler",
+    "ToolPolicy",
+    "ToolPolicyLike",
+    "ToolRegistration",
+    "ToolRegistry",
+    "ToolRegistryState",
+    "discover_tools",
     "KIND_SUMMARY",
     "SUMMARY_AXES",
     "SummaryRepository",

@@ -37,6 +37,22 @@ from hellen_harness.alpha.public.policy import PolicySpec as PolicySpec
 from hellen_harness.alpha.public.roles import RoleSpec as RoleSpec
 from hellen_harness.alpha.public.stream import StreamEvent as StreamEvent
 from hellen_harness.alpha.public.stream import StreamKind as StreamKind
+from hellen_harness.alpha.public.tools import TOOL_CONTRACT as TOOL_CONTRACT
+from hellen_harness.alpha.public.tools import TOOL_CONTRACT_RANGE as TOOL_CONTRACT_RANGE
+from hellen_harness.alpha.public.tools import TOOL_ENTRY_GROUP as TOOL_ENTRY_GROUP
+from hellen_harness.alpha.public.tools import ITool as ITool
+from hellen_harness.alpha.public.tools import ToolAuditDecision as ToolAuditDecision
+from hellen_harness.alpha.public.tools import ToolAuditEvent as ToolAuditEvent
+from hellen_harness.alpha.public.tools import ToolCall as ToolCall
+from hellen_harness.alpha.public.tools import ToolContext as ToolContext
+from hellen_harness.alpha.public.tools import ToolManifest as ToolManifest
+from hellen_harness.alpha.public.tools import ToolNotExecutableError as ToolNotExecutableError
+from hellen_harness.alpha.public.tools import ToolNotFoundError as ToolNotFoundError
+from hellen_harness.alpha.public.tools import ToolPlugin as ToolPlugin
+from hellen_harness.alpha.public.tools import ToolPolicyDecision as ToolPolicyDecision
+from hellen_harness.alpha.public.tools import ToolResult as ToolResult
+from hellen_harness.alpha.public.tools import ToolRisk as ToolRisk
+from hellen_harness.alpha.public.tools import ToolSpec as ToolSpec
 from hellen_harness.alpha.public.usage import TokenUsage as TokenUsage
 
 __all__ = [
@@ -76,4 +92,20 @@ __all__ = [
     "ResponderError",
     "RoleStoreError",
     "SessionNotFoundError",
+    "ITool",
+    "TOOL_CONTRACT",
+    "TOOL_CONTRACT_RANGE",
+    "TOOL_ENTRY_GROUP",
+    "ToolAuditDecision",
+    "ToolAuditEvent",
+    "ToolCall",
+    "ToolContext",
+    "ToolManifest",
+    "ToolNotFoundError",
+    "ToolNotExecutableError",
+    "ToolPlugin",
+    "ToolPolicyDecision",
+    "ToolResult",
+    "ToolRisk",
+    "ToolSpec",
 ]

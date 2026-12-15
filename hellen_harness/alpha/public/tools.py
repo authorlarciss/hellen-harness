@@ -1,0 +1,340 @@
+"""Контракт tool plugin: манифест, вызов, результат и контекст."""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Any, Protocol, runtime_checkable
+
+from hellen_alphabet.psi.contracts.alpha import Actor
+
+from hellen_harness.alpha.public.model import SessionId
+
+#: Версия tool ABI и диапазон, который понимает harness.
+TOOL_CONTRACT = "1"
+TOOL_CONTRACT_RANGE = ">=1,<2"
+
+#: Entry point group для tool plugins.
+TOOL_ENTRY_GROUP = "hellen.tool"
+
+TOOL_NAME_RE = re.compile(r"[a-z][a-z0-9_.-]*")
+SCOPE_RE = re.compile(r"[a-z][a-z0-9_.:/-]*")
+
+
+def _validate_name(value: str, *, what: str) -> None:
+    if not isinstance(value, str) or TOOL_NAME_RE.fullmatch(value) is None:
+        raise ValueError(f"{what} name must be a lower-case id, got {value!r}")
+
+
+def _validate_scopes(scopes: tuple[str, ...]) -> tuple[str, ...]:
+    normalized = tuple(scopes)
+    for scope in normalized:
+        if not isinstance(scope, str) or SCOPE_RE.fullmatch(scope) is None:
+            raise ValueError(f"invalid tool scope {scope!r}")
+    if len(set(normalized)) != len(normalized):
+        raise ValueError("duplicate tool scope")
+    return normalized
+
+
+def _validate_schema(schema: Mapping[str, Any]) -> dict[str, Any]:
+    if not isinstance(schema, Mapping):
+        raise ValueError("tool input_schema must be an object")
+    return dict(schema)
+
+
+class ToolRisk(StrEnum):
+    """Класс риска инструмента."""
+
+    READ = "read"
+    WRITE = "write"
+    EXECUTE = "execute"
+    NETWORK = "network"
+
+
+@dataclass(frozen=True, slots=True)
+class ToolSpec:
+    """Описание одного инструмента внутри tool manifest."""
+
+    name: str
+    description: str
+    input_schema: dict[str, Any] = field(default_factory=dict)
+    risk: ToolRisk = ToolRisk.READ
+    requires_approval: bool = False
+    scopes: tuple[str, ...] = ()
+    timeout_s: float | None = None
+    idempotent: bool = False
+
+    def __post_init__(self) -> None:
+        _validate_name(self.name, what="tool")
+        if not isinstance(self.description, str) or not self.description.strip():
+            raise ValueError("tool description must be non-empty")
+        object.__setattr__(self, "input_schema", _validate_schema(self.input_schema))
+        if not isinstance(self.risk, ToolRisk):
+            object.__setattr__(self, "risk", ToolRisk(self.risk))
+        if not isinstance(self.requires_approval, bool):
+            raise ValueError("tool requires_approval must be bool")
+        if not isinstance(self.idempotent, bool):
+            raise ValueError("tool idempotent must be bool")
+        object.__setattr__(self, "scopes", _validate_scopes(self.scopes))
+        if self.timeout_s is not None:
+            if (
+                isinstance(self.timeout_s, bool)
+                or not isinstance(self.timeout_s, (int, float))
+                or not math.isfinite(self.timeout_s)
+                or self.timeout_s <= 0
+            ):
+                raise ValueError("tool timeout_s must be a positive finite number or None")
+            object.__setattr__(self, "timeout_s", float(self.timeout_s))
+
+
+@dataclass(frozen=True, slots=True)
+class ToolManifest:
+    """Манифест tool plugin.
+
+    Поддерживает две формы:
+    - plugin manifest с `tools=(ToolSpec(...), ...)`;
+    - прямой single-tool manifest, где поля `name/description/...` описывают
+      сам инструмент (для простых плагинов и тестов).
+    """
+
+    name: str
+    description: str = ""
+    input_schema: dict[str, Any] = field(default_factory=dict)
+    risk: ToolRisk = ToolRisk.READ
+    requires_approval: bool = False
+    scopes: tuple[str, ...] = ()
+    timeout_s: float | None = None
+    idempotent: bool = False
+    requires_contract: str = TOOL_CONTRACT_RANGE
+    tools: tuple[ToolSpec, ...] = ()
+    version: str = "1"
+
+    def __post_init__(self) -> None:
+        _validate_name(self.name, what="tool manifest")
+        if not isinstance(self.requires_contract, str) or not self.requires_contract.strip():
+            raise ValueError("tool requires_contract must be non-empty")
+        if not isinstance(self.version, str) or not self.version.strip():
+            raise ValueError("tool version must be non-empty")
+        tools = tuple(self.tools)
+        if tools:
+            if not isinstance(self.description, str):
+                raise ValueError("tool manifest description must be a string")
+            for tool in tools:
+                if not isinstance(tool, ToolSpec):
+                    raise ValueError("tool manifest tools must contain ToolSpec")
+            names = [tool.name for tool in tools]
+            if len(set(names)) != len(names):
+                raise ValueError("duplicate tool name in manifest")
+            object.__setattr__(self, "tools", tools)
+            return
+        # Прямая форма: валидируем поля через ToolSpec.
+        spec = ToolSpec(
+            name=self.name,
+            description=self.description,
+            input_schema=self.input_schema,
+            risk=self.risk,
+            requires_approval=self.requires_approval,
+            scopes=self.scopes,
+            timeout_s=self.timeout_s,
+            idempotent=self.idempotent,
+        )
+        object.__setattr__(self, "description", spec.description)
+        object.__setattr__(self, "input_schema", spec.input_schema)
+        object.__setattr__(self, "risk", spec.risk)
+        object.__setattr__(self, "scopes", spec.scopes)
+        object.__setattr__(self, "timeout_s", spec.timeout_s)
+
+    @property
+    def specs(self) -> tuple[ToolSpec, ...]:
+        """Список инструментов манифеста."""
+        if self.tools:
+            return self.tools
+        return (
+            ToolSpec(
+                name=self.name,
+                description=self.description,
+                input_schema=self.input_schema,
+                risk=self.risk,
+                requires_approval=self.requires_approval,
+                scopes=self.scopes,
+                timeout_s=self.timeout_s,
+                idempotent=self.idempotent,
+            ),
+        )
+
+
+class ToolNotFoundError(LookupError):
+    """Инструмент не найден в registry."""
+
+
+class ToolNotExecutableError(RuntimeError):
+    """Манифест найден, но handler не зарегистрирован."""
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCall:
+    """Запрос на вызов инструмента."""
+
+    id: str
+    name: str
+    arguments: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.id, str) or not self.id.strip():
+            raise ValueError("tool call id must be non-empty")
+        _validate_name(self.name, what="tool call")
+        if not isinstance(self.arguments, Mapping):
+            raise ValueError("tool call arguments must be an object")
+        object.__setattr__(self, "arguments", dict(self.arguments))
+
+    @property
+    def call_id(self) -> str:
+        return self.id
+
+
+@dataclass(frozen=True, slots=True)
+class ToolResult:
+    """Результат вызова инструмента."""
+
+    call_id: str = ""
+    name: str = ""
+    ok: bool = True
+    output: Any = None
+    error: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.ok, bool):
+            raise ValueError("tool result ok must be bool")
+        if self.error is not None and not isinstance(self.error, str):
+            raise ValueError("tool result error must be a string or None")
+
+    @property
+    def tool(self) -> str:
+        return self.name
+
+    @property
+    def success(self) -> bool:
+        return self.ok
+
+    @property
+    def content(self) -> Any:
+        return self.output
+
+
+@dataclass(frozen=True, slots=True)
+class ToolContext:
+    """Контекст вызова: актор, scopes, сессия и approval."""
+
+    actor: Actor = Actor.AGENT
+    scopes: frozenset[str] = frozenset()
+    session_id: SessionId | None = None
+    cwd: str | None = None
+    approval_id: str | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.actor, Actor):
+            object.__setattr__(self, "actor", Actor(self.actor))
+        scopes = tuple(self.scopes)
+        object.__setattr__(self, "scopes", frozenset(_validate_scopes(scopes)))
+        if self.session_id is not None and not str(self.session_id).strip():
+            raise ValueError("tool context session_id must be non-empty or None")
+        if self.cwd is not None and not self.cwd.strip():
+            raise ValueError("tool context cwd must be non-empty or None")
+        if self.approval_id is not None and not self.approval_id.strip():
+            raise ValueError("tool context approval_id must be non-empty or None")
+        if not isinstance(self.metadata, Mapping):
+            raise ValueError("tool context metadata must be an object")
+        object.__setattr__(self, "metadata", dict(self.metadata))
+
+
+@dataclass(frozen=True, slots=True)
+class ToolPolicyDecision:
+    """Минимальное решение policy по tool call."""
+
+    allowed: bool
+    reason: str = "allowed"
+    requires_approval: bool | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.allowed, bool):
+            raise ValueError("tool policy decision allowed must be bool")
+        if self.requires_approval is not None and not isinstance(self.requires_approval, bool):
+            raise ValueError("tool policy requires_approval must be bool or None")
+
+
+class ToolAuditDecision(StrEnum):
+    """Итог попытки tool call для audit-записи."""
+
+    ALLOWED = "allowed"
+    OK = "ok"
+    DENIED = "denied"
+    APPROVAL_REQUIRED = "approval_required"
+    ERROR = "error"
+
+
+@dataclass(frozen=True, slots=True)
+class ToolAuditEvent:
+    """Минимальная audit-запись tool call."""
+
+    call_id: str
+    tool: str
+    actor: Actor
+    decision: ToolAuditDecision
+    reason: str = ""
+    input_hash: str = ""
+    output_hash: str | None = None
+    error: str | None = None
+    at: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.decision, ToolAuditDecision):
+            object.__setattr__(self, "decision", ToolAuditDecision(self.decision))
+        if not isinstance(self.actor, Actor):
+            object.__setattr__(self, "actor", Actor(self.actor))
+        if self.at.tzinfo is None or self.at.utcoffset() is None:
+            raise ValueError("tool audit at must be timezone-aware")
+        object.__setattr__(self, "at", self.at.astimezone(UTC))
+
+
+@runtime_checkable
+class ITool(Protocol):
+    """Контракт tool plugin."""
+
+    @property
+    def manifest(self) -> ToolManifest: ...
+
+    async def call(
+        self,
+        arguments: dict[str, Any],
+        context: ToolContext,
+    ) -> ToolResult: ...
+
+
+#: Алиас для внешнего кода.
+ToolPlugin = ITool
+
+__all__ = [
+    "ITool",
+    "SCOPE_RE",
+    "TOOL_CONTRACT",
+    "TOOL_CONTRACT_RANGE",
+    "TOOL_ENTRY_GROUP",
+    "TOOL_NAME_RE",
+    "ToolAuditDecision",
+    "ToolAuditEvent",
+    "ToolCall",
+    "ToolContext",
+    "ToolManifest",
+    "ToolNotFoundError",
+    "ToolNotExecutableError",
+    "ToolPlugin",
+    "ToolPolicyDecision",
+    "ToolResult",
+    "ToolRisk",
+    "ToolSpec",
+]

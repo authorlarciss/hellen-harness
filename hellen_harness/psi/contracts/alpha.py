@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from hellen_harness.alpha.public import AGENT_ARCHIVE_TYPE as AGENT_ARCHIVE_TYPE
 from hellen_harness.alpha.public import AGENT_OBJECT_KINDS as AGENT_OBJECT_KINDS
+from hellen_harness.alpha.public import TOOL_CONTRACT as TOOL_CONTRACT
+from hellen_harness.alpha.public import TOOL_CONTRACT_RANGE as TOOL_CONTRACT_RANGE
+from hellen_harness.alpha.public import TOOL_ENTRY_GROUP as TOOL_ENTRY_GROUP
 from hellen_harness.alpha.public import AgentError as AgentError
 from hellen_harness.alpha.public import AgentHandle as AgentHandle
 from hellen_harness.alpha.public import AgentKind as AgentKind
@@ -18,6 +21,7 @@ from hellen_harness.alpha.public import ChatRequest as ChatRequest
 from hellen_harness.alpha.public import ChatResult as ChatResult
 from hellen_harness.alpha.public import ContextSettings as ContextSettings
 from hellen_harness.alpha.public import ErrorCode as ErrorCode
+from hellen_harness.alpha.public import ITool as ITool
 from hellen_harness.alpha.public import LarSettings as LarSettings
 from hellen_harness.alpha.public import ModelBinding as ModelBinding
 from hellen_harness.alpha.public import PolicyDecision as PolicyDecision
@@ -37,6 +41,18 @@ from hellen_harness.alpha.public import StreamChunk as StreamChunk
 from hellen_harness.alpha.public import StreamEvent as StreamEvent
 from hellen_harness.alpha.public import StreamKind as StreamKind
 from hellen_harness.alpha.public import TokenUsage as TokenUsage
+from hellen_harness.alpha.public import ToolAuditDecision as ToolAuditDecision
+from hellen_harness.alpha.public import ToolAuditEvent as ToolAuditEvent
+from hellen_harness.alpha.public import ToolCall as ToolCall
+from hellen_harness.alpha.public import ToolContext as ToolContext
+from hellen_harness.alpha.public import ToolManifest as ToolManifest
+from hellen_harness.alpha.public import ToolNotExecutableError as ToolNotExecutableError
+from hellen_harness.alpha.public import ToolNotFoundError as ToolNotFoundError
+from hellen_harness.alpha.public import ToolPlugin as ToolPlugin
+from hellen_harness.alpha.public import ToolPolicyDecision as ToolPolicyDecision
+from hellen_harness.alpha.public import ToolResult as ToolResult
+from hellen_harness.alpha.public import ToolRisk as ToolRisk
+from hellen_harness.alpha.public import ToolSpec as ToolSpec
 from hellen_harness.alpha.public import agent_archive_manifest as agent_archive_manifest
 from hellen_harness.alpha.public.model import ATTACHMENT as ATTACHMENT
 from hellen_harness.alpha.public.model import BUILTIN_KINDS as BUILTIN_KINDS
@@ -89,6 +105,22 @@ from hellen_harness.alpha.public.model import summary_address as summary_address
 from hellen_harness.alpha.public.model import turn_address as turn_address
 
 __all__ = [
+    "ITool",
+    "TOOL_CONTRACT",
+    "TOOL_CONTRACT_RANGE",
+    "TOOL_ENTRY_GROUP",
+    "ToolAuditDecision",
+    "ToolAuditEvent",
+    "ToolCall",
+    "ToolContext",
+    "ToolManifest",
+    "ToolNotFoundError",
+    "ToolNotExecutableError",
+    "ToolPlugin",
+    "ToolPolicyDecision",
+    "ToolResult",
+    "ToolRisk",
+    "ToolSpec",
     "SessionId",
     "TurnId",
     "DynId",
