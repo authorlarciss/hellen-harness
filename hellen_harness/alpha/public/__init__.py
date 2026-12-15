@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from hellen_harness.alpha.public.approvals import Approval as Approval
 from hellen_harness.alpha.public.approvals import ApprovalStatus as ApprovalStatus
+from hellen_harness.alpha.public.archive_type import AGENT_ARCHIVE_TYPE as AGENT_ARCHIVE_TYPE
+from hellen_harness.alpha.public.archive_type import AGENT_OBJECT_KINDS as AGENT_OBJECT_KINDS
+from hellen_harness.alpha.public.archive_type import manifest as agent_archive_manifest
 from hellen_harness.alpha.public.chat import ChatRequest as ChatRequest
 from hellen_harness.alpha.public.chat import ChatResult as ChatResult
 from hellen_harness.alpha.public.chat import ResponderReply as ResponderReply
@@ -39,6 +42,9 @@ from hellen_harness.alpha.public.usage import TokenUsage as TokenUsage
 __all__ = [
     "ContextSettings",
     "Approval",
+    "AGENT_ARCHIVE_TYPE",
+    "AGENT_OBJECT_KINDS",
+    "agent_archive_manifest",
     "ApprovalStatus",
     "AgentError",
     "AgentRole",

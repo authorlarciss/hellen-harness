@@ -11,6 +11,7 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.13"
 dependencies = [
+    "hellen-agora>=0.1,<0.2",
     "hellen-alphabet>=0.1,<0.2",
     "hellen-axis>=0.1,<0.2",
     "hellen-ledger>=0.1,<0.2",
@@ -27,7 +28,11 @@ dev = [
     "import-linter>=2.0",
 ]
 
+[project.entry-points."hellen.archive.type"]
+"hellen.agent" = "hellen_harness.alpha.public.archive_type:manifest"
+
 [tool.uv.sources]
+hellen-agora = { path = "../hellen-agora", editable = true }
 hellen-alphabet = { path = "../hellen-alphabet", editable = true }
 hellen-axis = { path = "../hellen-axis", editable = true }
 hellen-ledger = { path = "../hellen-ledger", editable = true }
@@ -66,7 +71,7 @@ known-first-party = ["hellen_harness"]
 [tool.mypy]
 python_version = "3.13"
 strict = true
-mypy_path = [".", "../hellen-alphabet", "../hellen-axis", "../hellen-ledger", "../hellen-storage"]
+mypy_path = [".", "../hellen-agora", "../hellen-alphabet", "../hellen-axis", "../hellen-bridge", "../hellen-ledger", "../hellen-storage"]
 show_error_codes = true
 pretty = true
 

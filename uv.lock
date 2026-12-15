@@ -254,6 +254,33 @@ wheels = [
 ]
 
 [[package]]
+name = "hellen-agora"
+source = { editable = "../hellen-agora" }
+dependencies = [
+    { name = "hellen-alphabet" },
+    { name = "hellen-axis" },
+    { name = "hellen-bridge" },
+    { name = "hellen-storage" },
+    { name = "packaging" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "hellen-alphabet", editable = "../hellen-alphabet" },
+    { name = "hellen-axis", editable = "../hellen-axis" },
+    { name = "hellen-bridge", editable = "../hellen-bridge" },
+    { name = "hellen-storage", editable = "../hellen-storage" },
+    { name = "import-linter", marker = "extra == 'dev'", specifier = ">=2.0" },
+    { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.10" },
+    { name = "packaging", specifier = ">=24" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
+    { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.24" },
+    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0" },
+    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
+]
+provides-extras = ["dev"]
+
+[[package]]
 name = "hellen-alphabet"
 source = { editable = "../hellen-alphabet" }
 
@@ -288,9 +315,33 @@ requires-dist = [
 provides-extras = ["dev"]
 
 [[package]]
+name = "hellen-bridge"
+source = { editable = "../hellen-bridge" }
+dependencies = [
+    { name = "hellen-alphabet" },
+    { name = "hellen-axis" },
+    { name = "hellen-ledger" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "hellen-alphabet", editable = "../hellen-alphabet" },
+    { name = "hellen-axis", editable = "../hellen-axis" },
+    { name = "hellen-ledger", editable = "../hellen-ledger" },
+    { name = "import-linter", marker = "extra == 'dev'", specifier = ">=2.0" },
+    { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.10" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
+    { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.24" },
+    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0" },
+    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
+]
+provides-extras = ["dev"]
+
+[[package]]
 name = "hellen-harness"
 source = { editable = "." }
 dependencies = [
+    { name = "hellen-agora" },
     { name = "hellen-alphabet" },
     { name = "hellen-axis" },
     { name = "hellen-ledger" },
@@ -309,6 +360,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "hellen-agora", editable = "../hellen-agora" },
     { name = "hellen-alphabet", editable = "../hellen-alphabet" },
     { name = "hellen-axis", editable = "../hellen-axis" },
     { name = "hellen-ledger", editable = "../hellen-ledger" },

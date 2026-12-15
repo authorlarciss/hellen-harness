@@ -1,5 +1,7 @@
 """Контракт alpha для внешнего использования."""
 
+from hellen_harness.alpha.public import AGENT_ARCHIVE_TYPE as AGENT_ARCHIVE_TYPE
+from hellen_harness.alpha.public import AGENT_OBJECT_KINDS as AGENT_OBJECT_KINDS
 from hellen_harness.alpha.public import AgentError as AgentError
 from hellen_harness.alpha.public import AgentHandle as AgentHandle
 from hellen_harness.alpha.public import AgentKind as AgentKind
@@ -33,12 +35,16 @@ from hellen_harness.alpha.public import StreamChunk as StreamChunk
 from hellen_harness.alpha.public import StreamEvent as StreamEvent
 from hellen_harness.alpha.public import StreamKind as StreamKind
 from hellen_harness.alpha.public import TokenUsage as TokenUsage
+from hellen_harness.alpha.public import agent_archive_manifest as agent_archive_manifest
 
 __all__ = [
     "ContextSettings",
     "Approval",
     "ApprovalStatus",
     "AgentError",
+    "AGENT_ARCHIVE_TYPE",
+    "AGENT_OBJECT_KINDS",
+    "agent_archive_manifest",
     "AgentRole",
     "AgentHandle",
     "AgentKind",
