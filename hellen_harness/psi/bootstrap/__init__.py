@@ -47,11 +47,7 @@ async def build_runtime(
     archive_engine = ArchiveEngine(archive_registry, StorageAdapter(session_storage))
     archive_store = ArchiveSessionStore(archive_engine, clock=clock)
     await archive_store.ensure_schema()
-    session_log = ArchiveSessionLog(
-        archive_store,
-        clock=clock,
-        dyn_path=Path(ledger_root) / "dyn.json",
-    )
+    session_log = ArchiveSessionLog(archive_store, clock=clock)
     roles = RoleRepository(storage, clock=clock)
     await roles.ensure_schema()
     approvals = ApprovalRepository(storage, clock=clock)

@@ -186,12 +186,19 @@ async def test_json_log_survives_reopen(tmp_path: Path) -> None:
         ttl_seconds=60,
         now=NOW,
     )
-    await first.append_turn(
+    turn = await first.append_turn(
         session.id,
         author=TurnAuthor.USER,
         text="persisted",
         now=NOW,
         client_id=client,
+    )
+    await first.write_dyn(
+        session.id,
+        at_turn=turn.id,
+        text="persisted dyn",
+        client_id=client,
+        now=NOW,
     )
     await first.release(session.id, client_id=client, now=NOW)
 
@@ -201,3 +208,4 @@ async def test_json_log_survives_reopen(tmp_path: Path) -> None:
     records = await second.read(session.id)
     assert [record.kind for record in records] == ["session_created", "turn_user"]
     assert turns_from(records, session.id)[0].text == "persisted"
+    assert [item.text for item in await second.dyn(session.id)] == ["persisted dyn"]

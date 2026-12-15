@@ -171,7 +171,20 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
         name="summary_kind",
         kind=AxisKind.CATEGORICAL,
         strict=True,
-        values=("manual", "compaction"),
+        values=("manual", "compaction", "dyn"),
+    ),
+    AxisDefinition(
+        name="summary_author",
+        kind=AxisKind.CATEGORICAL,
+        strict=True,
+        values=("agent", "fallback"),
+    ),
+    AxisDefinition(name="summary_covers_from", kind=AxisKind.MEASURABLE),
+    AxisDefinition(name="summary_covers_to", kind=AxisKind.MEASURABLE),
+    AxisDefinition(
+        name="summary_dyn_parent",
+        kind=AxisKind.REFERENCE,
+        target=Kind("hellen.agent.summary"),
     ),
     AxisDefinition(
         name="summary_covers",

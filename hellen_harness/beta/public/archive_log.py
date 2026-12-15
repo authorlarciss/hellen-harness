@@ -8,11 +8,9 @@ Lease и dyn пока in-memory; это явно отмечено в docstring �
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import UTC, datetime
-from pathlib import Path
+from datetime import datetime
 
 from hellen_ledger.psi.contracts.alpha import (
     SESSION_CREATED,
@@ -38,7 +36,7 @@ from hellen_ledger.psi.contracts.iota import new_dyn_id, new_turn_id
 from hellen_harness.beta.public.archive_sessions import ArchiveSessionStore
 
 
-#: TODO: lease/dyn сейчас in-memory/JSON sidecar; после миграции — archive.type/storage.
+#: TODO: lease пока in-memory; dyn уже хранится в ArchiveEngine/storage.
 class ArchiveSessionLog:
     """ISessionLog поверх ArchiveSessionStore.
 
@@ -52,14 +50,10 @@ class ArchiveSessionLog:
         store: ArchiveSessionStore,
         *,
         clock: Callable[[], datetime] | None = None,
-        dyn_path: Path | None = None,
     ) -> None:
         self._store = store
         self._clock = clock
-        self._dyn_path = Path(dyn_path) if dyn_path is not None else None
         self._leases: dict[SessionId, Lease] = {}
-        self._dyn: dict[SessionId, list[DynTurn]] = {}
-        self._load_dyn()
 
     async def ensure_schema(self) -> tuple[str, ...]:
         return await self._store.ensure_schema()
@@ -180,7 +174,7 @@ class ArchiveSessionLog:
         return await self._store.append_turn(turn)
 
     async def dyn(self, session_id: SessionId) -> tuple[DynTurn, ...]:
-        return tuple(self._dyn.get(session_id, ()))
+        return await self._store.list_dyn(session_id)
 
     async def write_dyn(
         self,
@@ -210,9 +204,7 @@ class ArchiveSessionLog:
             author=DynAuthor.AGENT,
             created_at=now,
         )
-        self._dyn.setdefault(session_id, []).append(dyn)
-        self._save_dyn()
-        return dyn
+        return await self._store.append_dyn(dyn)
 
     async def release(
         self,
@@ -223,58 +215,6 @@ class ArchiveSessionLog:
     ) -> None:
         self._require_lease(session_id, client_id)
         del self._leases[session_id]
-
-    def _load_dyn(self) -> None:
-        if self._dyn_path is None or not self._dyn_path.is_file():
-            return
-        raw = json.loads(self._dyn_path.read_text(encoding="utf-8"))
-        for session_key, items in raw.get("sessions", {}).items():
-            loaded: list[DynTurn] = []
-            for item in items:
-                loaded.append(
-                    DynTurn(
-                        id=item["id"],
-                        session_id=item["session_id"],
-                        static_turn_id=item["static_turn_id"],
-                        covers_from=int(item["covers_from"]),
-                        covers_to=int(item["covers_to"]),
-                        text=item["text"],
-                        author=DynAuthor(item["author"]),
-                        created_at=datetime.fromisoformat(item["created_at"]).astimezone(UTC),
-                        supersedes=item.get("supersedes"),
-                        dyn_parent=item.get("dyn_parent"),
-                    )
-                )
-            self._dyn[SessionId(session_key)] = loaded
-
-    def _save_dyn(self) -> None:
-        if self._dyn_path is None:
-            return
-        self._dyn_path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "sessions": {
-                str(session_id): [
-                    {
-                        "id": str(item.id),
-                        "session_id": str(item.session_id),
-                        "static_turn_id": str(item.static_turn_id),
-                        "covers_from": item.covers_from,
-                        "covers_to": item.covers_to,
-                        "text": item.text,
-                        "author": str(item.author),
-                        "created_at": item.created_at.isoformat(),
-                        "supersedes": str(item.supersedes) if item.supersedes else None,
-                        "dyn_parent": str(item.dyn_parent) if item.dyn_parent else None,
-                    }
-                    for item in items
-                ]
-                for session_id, items in self._dyn.items()
-            }
-        }
-        self._dyn_path.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True),
-            encoding="utf-8",
-        )
 
     def _require_lease(self, session_id: SessionId, client_id: ClientId) -> Lease:
         current = self._leases.get(session_id)

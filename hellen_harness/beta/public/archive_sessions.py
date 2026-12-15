@@ -26,6 +26,9 @@ from hellen_axis.psi.contracts.alpha import (
 from hellen_ledger.psi.contracts.alpha import (
     Budget,
     ContextMode,
+    DynAuthor,
+    DynId,
+    DynTurn,
     Session,
     SessionId,
     Turn,
@@ -35,6 +38,7 @@ from hellen_ledger.psi.contracts.alpha import (
 
 SESSION_KIND = Kind("hellen.agent.session")
 TURN_KIND = Kind("hellen.agent.turn")
+SUMMARY_KIND = Kind("hellen.agent.summary")
 _SESSION = "hellen.agent.session"
 _TURN = "hellen.agent.turn"
 _EDITABLE = frozenset({Capability.EDITABLE})
@@ -52,6 +56,10 @@ _USER_CONTEXT = CommandContext(
 _AGENT_CONTEXT = CommandContext(
     actor=ArchiveActor.AGENT,
     scopes=frozenset({ArchiveScope.READ, ArchiveScope.APPEND}),
+)
+_AGENT_WRITE_CONTEXT = CommandContext(
+    actor=ArchiveActor.AGENT,
+    scopes=frozenset({ArchiveScope.READ, ArchiveScope.WRITE, ArchiveScope.APPEND}),
 )
 
 
@@ -179,6 +187,28 @@ class ArchiveSessionStore:
         indexed.sort(key=lambda item: (item[0], item[1].created_at, str(item[1].id)))
         return tuple(turn for _, turn in indexed)
 
+    async def append_dyn(self, dyn: DynTurn) -> DynTurn:
+        """Записать DynTurn как summary-kind объект в archive storage."""
+        entity = self._dyn_entity(dyn)
+        errors = await self._engine.put(entity, _AGENT_WRITE_CONTEXT, expected_rev=0)
+        _raise_errors(errors, "dyn")
+        stored = await self._engine.get(entity.id)
+        if stored is None or stored.kind != SUMMARY_KIND:
+            raise ArchiveSessionStoreError("dyn disappeared after write")
+        return self._dyn_from_entity(stored)
+
+    async def list_dyn(self, session_id: SessionId) -> tuple[DynTurn, ...]:
+        entities = await self._engine.list()
+        dyns = [
+            self._dyn_from_entity(entity)
+            for entity in entities
+            if entity.kind == SUMMARY_KIND
+            and _categorical(entity, "hellen.agent.summary_kind") == "dyn"
+            and _reference(entity, "hellen.agent.summary_session") == str(session_id)
+        ]
+        dyns.sort(key=lambda item: (item.created_at, str(item.id)))
+        return tuple(dyns)
+
     def _session_entity(self, session: Session) -> Entity:
         facets: dict[str, tuple[FacetValue, ...]] = {
             "hellen.agent.session_role": (TextValue(value=session.role),),
@@ -290,6 +320,70 @@ class ArchiveSessionStore:
             parent_id=TurnId(parent_text) if parent_text is not None else None,
             branch=int(branch_text),
             frame_id=_text(entity, "hellen.agent.turn_frame_id"),
+        )
+
+    def _dyn_entity(self, dyn: DynTurn) -> Entity:
+        facets: dict[str, tuple[FacetValue, ...]] = {
+            "hellen.agent.summary_kind": (CategoricalValue(value="dyn"),),
+            "hellen.agent.summary_session": (ReferenceValue(target=EntityId(str(dyn.session_id))),),
+            "hellen.agent.summary_covers": (
+                ReferenceValue(target=EntityId(str(dyn.static_turn_id))),
+            ),
+            "hellen.agent.summary_covers_from": (MeasurableValue(value=float(dyn.covers_from)),),
+            "hellen.agent.summary_covers_to": (MeasurableValue(value=float(dyn.covers_to)),),
+            "hellen.agent.summary_text": (TextValue(value=dyn.text),),
+            "hellen.agent.summary_author": (CategoricalValue(value=dyn.author.value),),
+            "hellen.agent.summary_created_at": (DateValue(value=_ms(dyn.created_at)),),
+        }
+        if dyn.supersedes is not None:
+            facets["hellen.agent.summary_supersedes"] = (
+                ReferenceValue(target=EntityId(str(dyn.supersedes))),
+            )
+        if dyn.dyn_parent is not None:
+            facets["hellen.agent.summary_dyn_parent"] = (
+                ReferenceValue(target=EntityId(str(dyn.dyn_parent))),
+            )
+        return Entity(
+            id=EntityId(str(dyn.id)),
+            kind=SUMMARY_KIND,
+            provenance=Provenance(actor=Actor.AGENT, source="harness", at=dyn.created_at),
+            capabilities=_EDITABLE,
+            facets=facets,
+        )
+
+    def _dyn_from_entity(self, entity: Entity) -> DynTurn:
+        session_text = _reference(entity, "hellen.agent.summary_session")
+        static_text = _reference(entity, "hellen.agent.summary_covers")
+        text = _text(entity, "hellen.agent.summary_text")
+        author = _categorical(entity, "hellen.agent.summary_author")
+        created_at = _date(entity, "hellen.agent.summary_created_at")
+        if (
+            session_text is None
+            or static_text is None
+            or text is None
+            or author is None
+            or created_at is None
+        ):
+            raise ArchiveSessionStoreError(f"dyn {entity.id!r}: missing required axes")
+        return DynTurn(
+            id=DynId(str(entity.id)),
+            session_id=SessionId(session_text),
+            static_turn_id=TurnId(static_text),
+            covers_from=_number(entity, "hellen.agent.summary_covers_from") or 0,
+            covers_to=_number(entity, "hellen.agent.summary_covers_to") or 0,
+            text=text,
+            author=DynAuthor(author),
+            created_at=created_at,
+            supersedes=(
+                DynId(supersedes)
+                if (supersedes := _reference(entity, "hellen.agent.summary_supersedes")) is not None
+                else None
+            ),
+            dyn_parent=(
+                DynId(parent)
+                if (parent := _reference(entity, "hellen.agent.summary_dyn_parent")) is not None
+                else None
+            ),
         )
 
 
