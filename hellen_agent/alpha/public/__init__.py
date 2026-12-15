@@ -18,6 +18,10 @@ from hellen_agent.alpha.public.errors import ResponderError as ResponderError
 from hellen_agent.alpha.public.errors import RoleNotFoundError as RoleNotFoundError
 from hellen_agent.alpha.public.errors import RoleStoreError as RoleStoreError
 from hellen_agent.alpha.public.errors import SessionNotFoundError as SessionNotFoundError
+from hellen_agent.alpha.public.identity import AgentRole as AgentRole
+from hellen_agent.alpha.public.identity import LarSettings as LarSettings
+from hellen_agent.alpha.public.identity import ModelBinding as ModelBinding
+from hellen_agent.alpha.public.identity import SessionProfile as SessionProfile
 from hellen_agent.alpha.public.policy import PolicyDecision as PolicyDecision
 from hellen_agent.alpha.public.policy import PolicySpec as PolicySpec
 from hellen_agent.alpha.public.roles import RoleSpec as RoleSpec
@@ -30,6 +34,10 @@ __all__ = [
     "Approval",
     "ApprovalStatus",
     "AgentError",
+    "AgentRole",
+    "LarSettings",
+    "ModelBinding",
+    "SessionProfile",
     "ApprovalRequiredError",
     "BudgetExceededError",
     "ChatRequest",
