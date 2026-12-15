@@ -1,7 +1,7 @@
 """Archive type plugin: hellen.agent.
 
 Манифест — данные для Agora archive engine. Рантайм ledger не переносится:
-здесь описаны только namespace, type и object kinds.
+здесь описаны namespace, type, object kinds, оси и KindPolicy.
 """
 
 from __future__ import annotations
@@ -9,6 +9,14 @@ from __future__ import annotations
 from hellen_agora.psi.contracts.alpha import (
     ARCHIVE_TYPE_CONTRACT_RANGE,
     ArchiveTypeManifest,
+)
+from hellen_axis.psi.contracts.alpha import (
+    AxisDefinition,
+    AxisKind,
+    DeleteMode,
+    Kind,
+    KindPolicy,
+    MutationMode,
 )
 
 AGENT_OBJECT_KINDS: tuple[str, ...] = (
@@ -22,6 +30,290 @@ AGENT_OBJECT_KINDS: tuple[str, ...] = (
     "compaction_checkpoint",
     "model_profile",
     "project_ref",
+    "tool_effect",
+)
+
+AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
+    # Session
+    AxisDefinition(
+        name="session_title",
+        kind=AxisKind.TEXT,
+        searchable=True,
+        sortable=True,
+        display_name="Session title",
+    ),
+    AxisDefinition(name="session_role", kind=AxisKind.TEXT),
+    AxisDefinition(name="session_cwd", kind=AxisKind.TEXT),
+    AxisDefinition(name="session_project", kind=AxisKind.TEXT),
+    AxisDefinition(
+        name="session_context_mode",
+        kind=AxisKind.CATEGORICAL,
+        strict=True,
+        values=("dynamic", "static"),
+    ),
+    AxisDefinition(
+        name="session_parent",
+        kind=AxisKind.REFERENCE,
+        target=Kind("hellen.agent.session"),
+    ),
+    AxisDefinition(
+        name="session_model_profile",
+        kind=AxisKind.REFERENCE,
+        target=Kind("hellen.agent.model_profile"),
+    ),
+    AxisDefinition(name="session_created_at", kind=AxisKind.DATE, sortable=True),
+    AxisDefinition(name="session_updated_at", kind=AxisKind.DATE, sortable=True),
+    # Exchange
+    AxisDefinition(
+        name="exchange_session",
+        kind=AxisKind.REFERENCE,
+        target=Kind("hellen.agent.session"),
+    ),
+    AxisDefinition(
+        name="exchange_parent",
+        kind=AxisKind.REFERENCE,
+        target=Kind("hellen.agent.exchange"),
+    ),
+    AxisDefinition(name="exchange_branch", kind=AxisKind.TEXT),
+    AxisDefinition(name="exchange_created_at", kind=AxisKind.DATE, sortable=True),
+    # Turn
+    AxisDefinition(
+        name="turn_session",
+        kind=AxisKind.REFERENCE,
+        target=Kind("hellen.agent.session"),
+    ),
+    AxisDefinition(
+        name="turn_exchange",
+        kind=AxisKind.REFERENCE,
+        target=Kind("hellen.agent.exchange"),
+    ),
+    AxisDefinition(
+        name="turn_parent",
+        kind=AxisKind.REFERENCE,
+        target=Kind("hellen.agent.turn"),
+    ),
+    AxisDefinition(
+        name="turn_author",
+        kind=AxisKind.CATEGORICAL,
+        strict=True,
+        values=("user", "agent", "tool"),
+        searchable=True,
+    ),
+    AxisDefinition(name="turn_text", kind=AxisKind.TEXT, searchable=True),
+    AxisDefinition(name="turn_seq", kind=AxisKind.MEASURABLE, sortable=True),
+    AxisDefinition(name="turn_branch", kind=AxisKind.TEXT),
+    AxisDefinition(name="turn_created_at", kind=AxisKind.DATE, sortable=True),
+    # Step
+    AxisDefinition(
+        name="step_exchange",
+        kind=AxisKind.REFERENCE,
+        target=Kind("hellen.agent.exchange"),
+    ),
+    AxisDefinition(
+        name="step_turn",
+        kind=AxisKind.REFERENCE,
+        target=Kind("hellen.agent.turn"),
+    ),
+    AxisDefinition(name="step_index", kind=AxisKind.MEASURABLE, sortable=True),
+    AxisDefinition(
+        name="step_kind",
+        kind=AxisKind.CATEGORICAL,
+        strict=True,
+        values=("assistant", "tool_call", "tool_result", "approval", "subagent"),
+    ),
+    AxisDefinition(name="step_tool", kind=AxisKind.TEXT),
+    AxisDefinition(name="step_input", kind=AxisKind.TEXT),
+    AxisDefinition(name="step_output", kind=AxisKind.TEXT),
+    AxisDefinition(name="step_created_at", kind=AxisKind.DATE, sortable=True),
+    # Pin
+    AxisDefinition(
+        name="pin_session",
+        kind=AxisKind.REFERENCE,
+        target=Kind("hellen.agent.session"),
+    ),
+    AxisDefinition(
+        name="pin_target",
+        kind=AxisKind.REFERENCE,
+        target=Kind("hellen.agent.turn"),
+    ),
+    AxisDefinition(name="pin_text", kind=AxisKind.TEXT, searchable=True),
+    AxisDefinition(name="pin_priority", kind=AxisKind.MEASURABLE, sortable=True),
+    AxisDefinition(name="pin_order", kind=AxisKind.MEASURABLE, sortable=True),
+    AxisDefinition(name="pin_created_at", kind=AxisKind.DATE, sortable=True),
+    AxisDefinition(name="pin_updated_at", kind=AxisKind.DATE, sortable=True),
+    # Note
+    AxisDefinition(
+        name="note_session",
+        kind=AxisKind.REFERENCE,
+        target=Kind("hellen.agent.session"),
+    ),
+    AxisDefinition(
+        name="note_author",
+        kind=AxisKind.CATEGORICAL,
+        strict=True,
+        values=("agent", "user"),
+    ),
+    AxisDefinition(name="note_text", kind=AxisKind.TEXT, searchable=True),
+    AxisDefinition(name="note_created_at", kind=AxisKind.DATE, sortable=True),
+    AxisDefinition(name="note_updated_at", kind=AxisKind.DATE, sortable=True),
+    # Summary
+    AxisDefinition(
+        name="summary_session",
+        kind=AxisKind.REFERENCE,
+        target=Kind("hellen.agent.session"),
+    ),
+    AxisDefinition(
+        name="summary_kind",
+        kind=AxisKind.CATEGORICAL,
+        strict=True,
+        values=("manual", "compaction"),
+    ),
+    AxisDefinition(
+        name="summary_covers",
+        kind=AxisKind.REFERENCE,
+        multi=True,
+        target=Kind("hellen.agent.turn"),
+    ),
+    AxisDefinition(name="summary_text", kind=AxisKind.TEXT, searchable=True),
+    AxisDefinition(
+        name="summary_supersedes",
+        kind=AxisKind.REFERENCE,
+        target=Kind("hellen.agent.summary"),
+    ),
+    AxisDefinition(name="summary_created_at", kind=AxisKind.DATE, sortable=True),
+    # CompactionCheckpoint
+    AxisDefinition(
+        name="compaction_session",
+        kind=AxisKind.REFERENCE,
+        target=Kind("hellen.agent.session"),
+    ),
+    AxisDefinition(
+        name="compaction_tip",
+        kind=AxisKind.REFERENCE,
+        target=Kind("hellen.agent.turn"),
+    ),
+    AxisDefinition(name="compaction_line_hash", kind=AxisKind.TEXT),
+    AxisDefinition(
+        name="compaction_covers",
+        kind=AxisKind.REFERENCE,
+        multi=True,
+        target=Kind("hellen.agent.turn"),
+    ),
+    AxisDefinition(name="compaction_text", kind=AxisKind.TEXT, searchable=True),
+    AxisDefinition(name="compaction_token_count", kind=AxisKind.MEASURABLE),
+    AxisDefinition(
+        name="compaction_previous",
+        kind=AxisKind.REFERENCE,
+        target=Kind("hellen.agent.compaction_checkpoint"),
+    ),
+    AxisDefinition(
+        name="compaction_orphaned",
+        kind=AxisKind.CATEGORICAL,
+        strict=True,
+        values=("true", "false"),
+    ),
+    AxisDefinition(name="compaction_created_at", kind=AxisKind.DATE, sortable=True),
+    # ModelProfile (provider/model remain archive metadata; prompt hides them)
+    AxisDefinition(name="model_profile_provider", kind=AxisKind.TEXT),
+    AxisDefinition(name="model_profile_model", kind=AxisKind.TEXT),
+    AxisDefinition(name="model_profile_label", kind=AxisKind.TEXT),
+    AxisDefinition(name="model_profile_context_window", kind=AxisKind.MEASURABLE),
+    AxisDefinition(name="model_profile_max_output", kind=AxisKind.MEASURABLE),
+    AxisDefinition(name="model_profile_params", kind=AxisKind.TEXT),
+    AxisDefinition(name="model_profile_credential_ref", kind=AxisKind.TEXT),
+    AxisDefinition(
+        name="model_profile_capabilities",
+        kind=AxisKind.CATEGORICAL,
+        multi=True,
+    ),
+    AxisDefinition(name="model_profile_created_at", kind=AxisKind.DATE, sortable=True),
+    AxisDefinition(name="model_profile_updated_at", kind=AxisKind.DATE, sortable=True),
+    # ProjectRef
+    AxisDefinition(name="project_ref_name", kind=AxisKind.TEXT, searchable=True),
+    AxisDefinition(name="project_ref_title", kind=AxisKind.TEXT),
+    AxisDefinition(name="project_ref_path", kind=AxisKind.TEXT),
+    AxisDefinition(name="project_ref_workspace_scope", kind=AxisKind.TEXT),
+    AxisDefinition(name="project_ref_created_at", kind=AxisKind.DATE, sortable=True),
+    # ToolEffect
+    AxisDefinition(
+        name="tool_effect_session",
+        kind=AxisKind.REFERENCE,
+        target=Kind("hellen.agent.session"),
+    ),
+    AxisDefinition(
+        name="tool_effect_step",
+        kind=AxisKind.REFERENCE,
+        target=Kind("hellen.agent.step"),
+    ),
+    AxisDefinition(name="tool_effect_tool_id", kind=AxisKind.TEXT),
+    AxisDefinition(
+        name="tool_effect_kind",
+        kind=AxisKind.CATEGORICAL,
+        strict=True,
+        values=("fs_write", "fs_delete", "fs_move", "network", "process", "external"),
+    ),
+    AxisDefinition(name="tool_effect_target", kind=AxisKind.TEXT),
+    AxisDefinition(name="tool_effect_before_hash", kind=AxisKind.TEXT),
+    AxisDefinition(name="tool_effect_after_hash", kind=AxisKind.TEXT),
+    AxisDefinition(name="tool_effect_summary", kind=AxisKind.TEXT, searchable=True),
+    AxisDefinition(name="tool_effect_idempotency_key", kind=AxisKind.TEXT),
+    AxisDefinition(
+        name="tool_effect_status",
+        kind=AxisKind.CATEGORICAL,
+        strict=True,
+        values=("applied", "failed", "partial"),
+    ),
+    AxisDefinition(
+        name="tool_effect_actor",
+        kind=AxisKind.CATEGORICAL,
+        strict=True,
+        values=("agent", "tool"),
+    ),
+    AxisDefinition(
+        name="tool_effect_context_policy",
+        kind=AxisKind.CATEGORICAL,
+        strict=True,
+        values=("always", "summary", "never"),
+    ),
+    AxisDefinition(name="tool_effect_created_at", kind=AxisKind.DATE, sortable=True),
+)
+
+AGENT_KIND_POLICIES: tuple[KindPolicy, ...] = (
+    KindPolicy(kind=Kind("session"), mutation=MutationMode.MUTABLE, delete=DeleteMode.TOMBSTONE),
+    KindPolicy(
+        kind=Kind("exchange"),
+        mutation=MutationMode.APPEND_ONLY,
+        delete=DeleteMode.FORBID,
+    ),
+    KindPolicy(kind=Kind("turn"), mutation=MutationMode.APPEND_ONLY, delete=DeleteMode.FORBID),
+    KindPolicy(kind=Kind("step"), mutation=MutationMode.APPEND_ONLY, delete=DeleteMode.FORBID),
+    KindPolicy(kind=Kind("pin"), mutation=MutationMode.MUTABLE, delete=DeleteMode.TOMBSTONE),
+    KindPolicy(kind=Kind("note"), mutation=MutationMode.MUTABLE, delete=DeleteMode.TOMBSTONE),
+    KindPolicy(
+        kind=Kind("summary"),
+        mutation=MutationMode.IMMUTABLE,
+        delete=DeleteMode.FORBID,
+    ),
+    KindPolicy(
+        kind=Kind("compaction_checkpoint"),
+        mutation=MutationMode.IMMUTABLE,
+        delete=DeleteMode.FORBID,
+    ),
+    KindPolicy(
+        kind=Kind("model_profile"),
+        mutation=MutationMode.MUTABLE,
+        delete=DeleteMode.TOMBSTONE,
+    ),
+    KindPolicy(
+        kind=Kind("project_ref"),
+        mutation=MutationMode.MUTABLE,
+        delete=DeleteMode.TOMBSTONE,
+    ),
+    KindPolicy(
+        kind=Kind("tool_effect"),
+        mutation=MutationMode.APPEND_ONLY,
+        delete=DeleteMode.FORBID,
+    ),
 )
 
 AGENT_ARCHIVE_TYPE = ArchiveTypeManifest(
@@ -30,7 +322,11 @@ AGENT_ARCHIVE_TYPE = ArchiveTypeManifest(
     version="1",
     requires_contract=ARCHIVE_TYPE_CONTRACT_RANGE,
     object_kinds=AGENT_OBJECT_KINDS,
-    description="Hellen agent archive: sessions, exchanges, memory and model profiles.",
+    axes=AGENT_ARCHIVE_AXES,
+    kind_policies=AGENT_KIND_POLICIES,
+    description=(
+        "Hellen agent archive: sessions, exchanges, memory, model profiles and tool effects."
+    ),
     first_party=True,
 )
 
@@ -40,4 +336,10 @@ def manifest() -> ArchiveTypeManifest:
     return AGENT_ARCHIVE_TYPE
 
 
-__all__ = ["AGENT_ARCHIVE_TYPE", "AGENT_OBJECT_KINDS", "manifest"]
+__all__ = [
+    "AGENT_ARCHIVE_AXES",
+    "AGENT_ARCHIVE_TYPE",
+    "AGENT_KIND_POLICIES",
+    "AGENT_OBJECT_KINDS",
+    "manifest",
+]
