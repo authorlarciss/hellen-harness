@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from hellen_harness.alpha.public.models import ModelManifest, ModelProfile
+
 
 @dataclass(frozen=True, slots=True)
 class LarSettings:
@@ -89,6 +91,7 @@ class ModelBinding:
     model: str
     params: dict[str, object] = field(default_factory=dict)
     credential_ref: str | None = None
+    profile: ModelProfile | None = None
 
     def __post_init__(self) -> None:
         if not self.provider.strip():
@@ -97,7 +100,27 @@ class ModelBinding:
             raise ValueError("model name must be non-empty")
         if self.credential_ref is not None and not self.credential_ref.strip():
             raise ValueError("credential_ref must be non-empty or None")
+        if self.profile is not None and (
+            self.profile.provider_id != self.provider or self.profile.model != self.model
+        ):
+            raise ValueError("model binding profile must match provider/model")
         object.__setattr__(self, "params", dict(self.params))
+
+    @classmethod
+    def from_manifest(
+        cls,
+        manifest: ModelManifest,
+        *,
+        params: dict[str, object] | None = None,
+        credential_ref: str | None = None,
+    ) -> ModelBinding:
+        return cls(
+            provider=manifest.provider_id,
+            model=manifest.model,
+            params=dict(params or {}),
+            credential_ref=credential_ref,
+            profile=manifest.profile,
+        )
 
 
 __all__ = ["AgentRole", "LarSettings", "ModelBinding", "SessionProfile"]

@@ -1,5 +1,15 @@
 """Контракт beta для внешнего использования."""
 
+from hellen_harness.alpha.public.models import MODEL_CONTRACT as MODEL_CONTRACT
+from hellen_harness.alpha.public.models import MODEL_CONTRACT_RANGE as MODEL_CONTRACT_RANGE
+from hellen_harness.alpha.public.models import MODEL_ENTRY_GROUP as MODEL_ENTRY_GROUP
+from hellen_harness.alpha.public.models import EchoModelProvider as EchoModelProvider
+from hellen_harness.alpha.public.models import IModelProvider as IModelProvider
+from hellen_harness.alpha.public.models import ModelCapability as ModelCapability
+from hellen_harness.alpha.public.models import ModelManifest as ModelManifest
+from hellen_harness.alpha.public.models import ModelNotExecutableError as ModelNotExecutableError
+from hellen_harness.alpha.public.models import ModelNotFoundError as ModelNotFoundError
+from hellen_harness.alpha.public.models import ModelProfile as ModelProfile
 from hellen_harness.alpha.public.tools import TOOL_ENTRY_GROUP as TOOL_ENTRY_GROUP
 from hellen_harness.beta.public import APPROVAL_AXES as APPROVAL_AXES
 from hellen_harness.beta.public import CONTEXT_AXES as CONTEXT_AXES
@@ -41,6 +51,12 @@ from hellen_harness.beta.public.history import pins_from as pins_from
 from hellen_harness.beta.public.history import position as position
 from hellen_harness.beta.public.history import turn_from as turn_from
 from hellen_harness.beta.public.history import turns_from as turns_from
+from hellen_harness.beta.public.models import ModelEntryPointLike as ModelEntryPointLike
+from hellen_harness.beta.public.models import ModelRegistration as ModelRegistration
+from hellen_harness.beta.public.models import ModelRegistry as ModelRegistry
+from hellen_harness.beta.public.models import ModelRegistryState as ModelRegistryState
+from hellen_harness.beta.public.models import RejectedModelPlugin as RejectedModelPlugin
+from hellen_harness.beta.public.models import discover_models as discover_models
 from hellen_harness.beta.public.tools import EntryPointLike as EntryPointLike
 from hellen_harness.beta.public.tools import RejectedToolPlugin as RejectedToolPlugin
 from hellen_harness.beta.public.tools import ToolApprovalGate as ToolApprovalGate
@@ -56,6 +72,22 @@ from hellen_harness.beta.public.tools import ToolRegistryState as ToolRegistrySt
 from hellen_harness.beta.public.tools import discover_tools as discover_tools
 
 __all__ = [
+    "EchoModelProvider",
+    "IModelProvider",
+    "MODEL_CONTRACT",
+    "MODEL_CONTRACT_RANGE",
+    "MODEL_ENTRY_GROUP",
+    "ModelCapability",
+    "ModelManifest",
+    "ModelNotFoundError",
+    "ModelNotExecutableError",
+    "ModelProfile",
+    "ModelEntryPointLike",
+    "ModelRegistration",
+    "ModelRegistry",
+    "ModelRegistryState",
+    "RejectedModelPlugin",
+    "discover_models",
     "TOOL_ENTRY_GROUP",
     "EntryPointLike",
     "RejectedToolPlugin",

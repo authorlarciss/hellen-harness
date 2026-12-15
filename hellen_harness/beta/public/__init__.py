@@ -21,6 +21,12 @@ from hellen_harness.beta.public.line_state import KIND_LINE as KIND_LINE
 from hellen_harness.beta.public.line_state import LINE_AXES as LINE_AXES
 from hellen_harness.beta.public.line_state import LineStateRepository as LineStateRepository
 from hellen_harness.beta.public.locks import SessionLeaseKeeper as SessionLeaseKeeper
+from hellen_harness.beta.public.models import ModelEntryPointLike as ModelEntryPointLike
+from hellen_harness.beta.public.models import ModelRegistration as ModelRegistration
+from hellen_harness.beta.public.models import ModelRegistry as ModelRegistry
+from hellen_harness.beta.public.models import ModelRegistryState as ModelRegistryState
+from hellen_harness.beta.public.models import RejectedModelPlugin as RejectedModelPlugin
+from hellen_harness.beta.public.models import discover_models as discover_models
 from hellen_harness.beta.public.orchestration import AgentOrchestrator as AgentOrchestrator
 from hellen_harness.beta.public.policy import PolicyEngine as PolicyEngine
 from hellen_harness.beta.public.roles import KIND_POLICY as KIND_POLICY
@@ -81,6 +87,12 @@ __all__ = [
     "KIND_USAGE",
     "USAGE_AXES",
     "UsageRepository",
+    "ModelEntryPointLike",
+    "ModelRegistration",
+    "ModelRegistry",
+    "ModelRegistryState",
+    "RejectedModelPlugin",
+    "discover_models",
     "EntryPointLike",
     "RejectedToolPlugin",
     "ToolApprovalGate",

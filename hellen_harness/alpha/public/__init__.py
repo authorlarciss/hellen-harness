@@ -25,6 +25,16 @@ from hellen_harness.alpha.public.identity import AgentRole as AgentRole
 from hellen_harness.alpha.public.identity import LarSettings as LarSettings
 from hellen_harness.alpha.public.identity import ModelBinding as ModelBinding
 from hellen_harness.alpha.public.identity import SessionProfile as SessionProfile
+from hellen_harness.alpha.public.models import MODEL_CONTRACT as MODEL_CONTRACT
+from hellen_harness.alpha.public.models import MODEL_CONTRACT_RANGE as MODEL_CONTRACT_RANGE
+from hellen_harness.alpha.public.models import MODEL_ENTRY_GROUP as MODEL_ENTRY_GROUP
+from hellen_harness.alpha.public.models import EchoModelProvider as EchoModelProvider
+from hellen_harness.alpha.public.models import IModelProvider as IModelProvider
+from hellen_harness.alpha.public.models import ModelCapability as ModelCapability
+from hellen_harness.alpha.public.models import ModelManifest as ModelManifest
+from hellen_harness.alpha.public.models import ModelNotExecutableError as ModelNotExecutableError
+from hellen_harness.alpha.public.models import ModelNotFoundError as ModelNotFoundError
+from hellen_harness.alpha.public.models import ModelProfile as ModelProfile
 from hellen_harness.alpha.public.orchestration import AgentHandle as AgentHandle
 from hellen_harness.alpha.public.orchestration import AgentKind as AgentKind
 from hellen_harness.alpha.public.orchestration import AgentResult as AgentResult
@@ -92,6 +102,16 @@ __all__ = [
     "ResponderError",
     "RoleStoreError",
     "SessionNotFoundError",
+    "EchoModelProvider",
+    "IModelProvider",
+    "MODEL_CONTRACT",
+    "MODEL_CONTRACT_RANGE",
+    "MODEL_ENTRY_GROUP",
+    "ModelCapability",
+    "ModelManifest",
+    "ModelNotFoundError",
+    "ModelNotExecutableError",
+    "ModelProfile",
     "ITool",
     "TOOL_CONTRACT",
     "TOOL_CONTRACT_RANGE",

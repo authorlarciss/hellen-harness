@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from hellen_harness.alpha.public import AGENT_ARCHIVE_TYPE as AGENT_ARCHIVE_TYPE
 from hellen_harness.alpha.public import AGENT_OBJECT_KINDS as AGENT_OBJECT_KINDS
+from hellen_harness.alpha.public import MODEL_CONTRACT as MODEL_CONTRACT
+from hellen_harness.alpha.public import MODEL_CONTRACT_RANGE as MODEL_CONTRACT_RANGE
+from hellen_harness.alpha.public import MODEL_ENTRY_GROUP as MODEL_ENTRY_GROUP
 from hellen_harness.alpha.public import TOOL_CONTRACT as TOOL_CONTRACT
 from hellen_harness.alpha.public import TOOL_CONTRACT_RANGE as TOOL_CONTRACT_RANGE
 from hellen_harness.alpha.public import TOOL_ENTRY_GROUP as TOOL_ENTRY_GROUP
@@ -20,10 +23,17 @@ from hellen_harness.alpha.public import BudgetExceededError as BudgetExceededErr
 from hellen_harness.alpha.public import ChatRequest as ChatRequest
 from hellen_harness.alpha.public import ChatResult as ChatResult
 from hellen_harness.alpha.public import ContextSettings as ContextSettings
+from hellen_harness.alpha.public import EchoModelProvider as EchoModelProvider
 from hellen_harness.alpha.public import ErrorCode as ErrorCode
+from hellen_harness.alpha.public import IModelProvider as IModelProvider
 from hellen_harness.alpha.public import ITool as ITool
 from hellen_harness.alpha.public import LarSettings as LarSettings
 from hellen_harness.alpha.public import ModelBinding as ModelBinding
+from hellen_harness.alpha.public import ModelCapability as ModelCapability
+from hellen_harness.alpha.public import ModelManifest as ModelManifest
+from hellen_harness.alpha.public import ModelNotExecutableError as ModelNotExecutableError
+from hellen_harness.alpha.public import ModelNotFoundError as ModelNotFoundError
+from hellen_harness.alpha.public import ModelProfile as ModelProfile
 from hellen_harness.alpha.public import PolicyDecision as PolicyDecision
 from hellen_harness.alpha.public import PolicyDeniedError as PolicyDeniedError
 from hellen_harness.alpha.public import PolicySpec as PolicySpec
@@ -105,6 +115,16 @@ from hellen_harness.alpha.public.model import summary_address as summary_address
 from hellen_harness.alpha.public.model import turn_address as turn_address
 
 __all__ = [
+    "EchoModelProvider",
+    "IModelProvider",
+    "MODEL_CONTRACT",
+    "MODEL_CONTRACT_RANGE",
+    "MODEL_ENTRY_GROUP",
+    "ModelCapability",
+    "ModelManifest",
+    "ModelNotFoundError",
+    "ModelNotExecutableError",
+    "ModelProfile",
     "ITool",
     "TOOL_CONTRACT",
     "TOOL_CONTRACT_RANGE",
