@@ -95,6 +95,41 @@ class ISessionLog(Protocol):
     ) -> None: ...
 
 
+class ISessionLeaseBackend(Protocol):
+    """Опциональный backend lease для ArchiveSessionLog.
+
+    Runtime может передать адаптер к своему SessionLeaseManager; standalone
+    harness использует in-memory fallback.
+    """
+
+    async def acquire(
+        self,
+        session_id: SessionId,
+        *,
+        client_id: ClientId,
+        host: str,
+        pid: int,
+        ttl_seconds: int,
+        now: datetime,
+    ) -> Lease: ...
+
+    async def heartbeat(
+        self,
+        session_id: SessionId,
+        *,
+        client_id: ClientId,
+        now: datetime,
+    ) -> Lease: ...
+
+    async def release(
+        self,
+        session_id: SessionId,
+        *,
+        client_id: ClientId,
+        now: datetime,
+    ) -> None: ...
+
+
 class IAgentRuntime(Protocol):
     """Что HTTP/CLI нужно от рантайма; psi реализует структурно."""
 
@@ -175,4 +210,10 @@ class IStreamingResponder(Protocol):
     def stream(self, request: ChatRequest) -> AsyncIterator[StreamChunk]: ...
 
 
-__all__ = ["IAgentRuntime", "IResponder", "ISessionLog", "IStreamingResponder"]
+__all__ = [
+    "IAgentRuntime",
+    "IResponder",
+    "ISessionLeaseBackend",
+    "ISessionLog",
+    "IStreamingResponder",
+]

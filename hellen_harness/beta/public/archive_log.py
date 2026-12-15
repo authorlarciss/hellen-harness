@@ -32,6 +32,7 @@ from hellen_harness.psi.contracts.alpha import (
     TurnId,
     UnknownSessionError,
 )
+from hellen_harness.psi.contracts.delta import ISessionLeaseBackend
 from hellen_harness.psi.contracts.iota import new_dyn_id, new_turn_id
 
 
@@ -49,9 +50,11 @@ class ArchiveSessionLog:
         store: ArchiveSessionStore,
         *,
         clock: Callable[[], datetime] | None = None,
+        lease_backend: ISessionLeaseBackend | None = None,
     ) -> None:
         self._store = store
         self._clock = clock
+        self._lease_backend = lease_backend
         self._leases: dict[SessionId, Lease] = {}
 
     async def ensure_schema(self) -> tuple[str, ...]:
@@ -118,6 +121,17 @@ class ArchiveSessionLog:
         now: datetime,
     ) -> Lease:
         await self.session(session_id)
+        if self._lease_backend is not None:
+            lease = await self._lease_backend.acquire(
+                session_id,
+                client_id=client_id,
+                host=host,
+                pid=pid,
+                ttl_seconds=ttl_seconds,
+                now=now,
+            )
+            self._leases[session_id] = lease
+            return lease
         current = self._leases.get(session_id)
         if current is not None and current.client_id != client_id and not current.expired(now):
             raise SessionBusyError(str(current.client_id), current.heartbeat_at.isoformat())
@@ -142,6 +156,14 @@ class ArchiveSessionLog:
         client_id: ClientId,
         now: datetime,
     ) -> Lease:
+        if self._lease_backend is not None:
+            lease = await self._lease_backend.heartbeat(
+                session_id,
+                client_id=client_id,
+                now=now,
+            )
+            self._leases[session_id] = lease
+            return lease
         current = self._require_lease(session_id, client_id)
         lease = replace(current, heartbeat_at=now)
         self._leases[session_id] = lease
@@ -212,6 +234,14 @@ class ArchiveSessionLog:
         client_id: ClientId,
         now: datetime,
     ) -> None:
+        if self._lease_backend is not None:
+            await self._lease_backend.release(
+                session_id,
+                client_id=client_id,
+                now=now,
+            )
+            self._leases.pop(session_id, None)
+            return
         self._require_lease(session_id, client_id)
         del self._leases[session_id]
 

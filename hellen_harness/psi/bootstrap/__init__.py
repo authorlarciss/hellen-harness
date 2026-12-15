@@ -23,7 +23,7 @@ from hellen_harness.beta.public.roles import RoleRepository
 from hellen_harness.beta.public.sessions import SessionService
 from hellen_harness.beta.public.summaries import SummaryRepository
 from hellen_harness.beta.public.usage import UsageRepository
-from hellen_harness.delta.public import AgentResolver, IResponder
+from hellen_harness.delta.public import AgentResolver, IResponder, ISessionLeaseBackend
 from hellen_harness.psi.contracts.gamma import main as _cli_main
 from hellen_harness.psi.core import AgentRuntime
 
@@ -37,6 +37,7 @@ async def build_runtime(
     model_root: Path | str,
     *,
     responder: IResponder | None = None,
+    lease_backend: ISessionLeaseBackend | None = None,
     clock: Callable[[], datetime] = _clock,
 ) -> AgentRuntime:
     """Собрать рантайм; схема ролей дополняется при первом запуске."""
@@ -47,7 +48,7 @@ async def build_runtime(
     archive_engine = ArchiveEngine(archive_registry, StorageAdapter(session_storage))
     archive_store = ArchiveSessionStore(archive_engine, clock=clock)
     await archive_store.ensure_schema()
-    session_log = ArchiveSessionLog(archive_store, clock=clock)
+    session_log = ArchiveSessionLog(archive_store, clock=clock, lease_backend=lease_backend)
     roles = RoleRepository(storage, clock=clock)
     await roles.ensure_schema()
     approvals = ApprovalRepository(storage, clock=clock)
