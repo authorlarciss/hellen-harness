@@ -45,6 +45,9 @@ class HarnessApprovalGate:
         if cwd is None or not cwd.strip():
             raise ValueError("tool approval requires ToolContext.cwd")
 
+        tool_name = spec.name
+        tool_call_id = call.id
+        input_hash = call.input_hash
         if context.approval_id is None:
             pending = await self._approvals.request(
                 role=role,
@@ -52,6 +55,9 @@ class HarnessApprovalGate:
                 cwd=cwd,
                 project=context.project,
                 context_mode=context.context_mode,
+                tool_name=tool_name,
+                tool_call_id=tool_call_id,
+                input_hash=input_hash,
             )
             raise ApprovalRequiredError(
                 f"tool {call.name!r} requires approval",
@@ -72,6 +78,19 @@ class HarnessApprovalGate:
             or approval.context_mode is not context.context_mode
         ):
             raise PolicyDeniedError(f"approval {approval.id!r} does not match tool context")
+        # Backward compat: legacy context-only approval has no tool metadata.
+        if (approval.tool_name, approval.tool_call_id, approval.input_hash) != (
+            None,
+            None,
+            None,
+        ) and (
+            approval.tool_name != tool_name
+            or approval.tool_call_id != tool_call_id
+            or approval.input_hash != input_hash
+        ):
+            raise PolicyDeniedError(
+                f"approval {approval.id!r} does not match tool call {tool_call_id!r}"
+            )
         if approval.status is ApprovalStatus.DENIED:
             raise PolicyDeniedError(f"approval {approval.id!r} denied")
         if approval.status is ApprovalStatus.APPROVED:

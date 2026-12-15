@@ -66,7 +66,7 @@ async def test_http_send_approval_id_flow(tmp_path: Path) -> None:
                 text="",
                 tool_calls=(
                     ToolCall(
-                        id="c2",
+                        id="c1",
                         name="workspace.write",
                         arguments={"path": "http.txt", "content": "http"},
                     ),

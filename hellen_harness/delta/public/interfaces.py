@@ -220,9 +220,22 @@ class IAgentRuntime(Protocol):
 
     async def list_approvals(self) -> tuple[Approval, ...]: ...
 
-    async def approve(self, approval_id: str) -> Approval: ...
+    async def approve(
+        self,
+        approval_id: str,
+        *,
+        by: str | None = None,
+        principal: str | None = None,
+    ) -> Approval: ...
 
-    async def deny(self, approval_id: str, reason: str = "") -> Approval: ...
+    async def deny(
+        self,
+        approval_id: str,
+        reason: str = "",
+        *,
+        by: str | None = None,
+        principal: str | None = None,
+    ) -> Approval: ...
 
 
 class IResponder(Protocol):

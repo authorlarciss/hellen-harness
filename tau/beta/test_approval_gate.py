@@ -197,7 +197,7 @@ async def test_build_runtime_fallback_gate_approval_flow(tmp_path: Path) -> None
                 text="",
                 tool_calls=(
                     ToolCall(
-                        id="c2",
+                        id="c1",
                         name="workspace.write",
                         arguments={"path": "runtime.txt", "content": "runtime"},
                     ),

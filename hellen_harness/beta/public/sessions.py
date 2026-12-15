@@ -163,6 +163,9 @@ class SessionService:
                 or approval.cwd != cwd
                 or approval.project != project
                 or approval.context_mode is not context_mode
+                or approval.tool_name is not None
+                or approval.tool_call_id is not None
+                or approval.input_hash is not None
             ):
                 raise PolicyDeniedError(f"approval {approval_id!r} does not match request")
             approval_used = True

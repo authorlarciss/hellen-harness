@@ -35,6 +35,9 @@ class Approval:
     decided_at: datetime | None = None
     decided_by: str | None = None
     reason: str | None = None
+    tool_name: str | None = None
+    tool_call_id: str | None = None
+    input_hash: str | None = None
 
     def __post_init__(self) -> None:
         if not self.id.strip():
@@ -56,6 +59,13 @@ class Approval:
             if self.decided_at.tzinfo is None or self.decided_at.utcoffset() is None:
                 raise ValueError("approval decided_at must be timezone-aware")
             object.__setattr__(self, "decided_at", self.decided_at.astimezone(UTC))
+        for name, value in (
+            ("tool_name", self.tool_name),
+            ("tool_call_id", self.tool_call_id),
+            ("input_hash", self.input_hash),
+        ):
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValueError(f"approval {name} must be non-empty or None")
 
 
 __all__ = ["Approval", "ApprovalStatus"]

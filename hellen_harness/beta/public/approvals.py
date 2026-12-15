@@ -61,6 +61,9 @@ APPROVAL_AXES = (
     AxisDefinition(name="decided_at", kind=AxisKind.TEXT),
     AxisDefinition(name="decided_by", kind=AxisKind.TEXT),
     AxisDefinition(name="reason", kind=AxisKind.TEXT),
+    AxisDefinition(name="tool_name", kind=AxisKind.TEXT),
+    AxisDefinition(name="tool_call_id", kind=AxisKind.TEXT),
+    AxisDefinition(name="input_hash", kind=AxisKind.TEXT),
 )
 
 _EDITABLE = frozenset({Capability.EDITABLE})
@@ -109,6 +112,9 @@ def _approval_from_entity(entity: Entity) -> Approval:
         decided_at=None if decided is None else datetime.fromisoformat(decided),
         decided_by=_text(entity, "decided_by"),
         reason=_text(entity, "reason"),
+        tool_name=_text(entity, "tool_name"),
+        tool_call_id=_text(entity, "tool_call_id"),
+        input_hash=_text(entity, "input_hash"),
     )
 
 
@@ -138,9 +144,19 @@ class ApprovalRepository:
         cwd: str,
         project: str | None,
         context_mode: ContextMode,
+        tool_name: str | None = None,
+        tool_call_id: str | None = None,
+        input_hash: str | None = None,
     ) -> Approval:
         existing = await self.find_pending(
-            role=role, actor=actor, cwd=cwd, project=project, context_mode=context_mode
+            role=role,
+            actor=actor,
+            cwd=cwd,
+            project=project,
+            context_mode=context_mode,
+            tool_name=tool_name,
+            tool_call_id=tool_call_id,
+            input_hash=input_hash,
         )
         if existing is not None:
             return existing
@@ -153,6 +169,9 @@ class ApprovalRepository:
             context_mode=context_mode,
             status=ApprovalStatus.PENDING,
             requested_at=self._clock(),
+            tool_name=tool_name,
+            tool_call_id=tool_call_id,
+            input_hash=input_hash,
         )
         await self._write(approval, rev=0)
         stored = await self.get(approval.id)
@@ -182,6 +201,9 @@ class ApprovalRepository:
         cwd: str,
         project: str | None,
         context_mode: ContextMode,
+        tool_name: str | None = None,
+        tool_call_id: str | None = None,
+        input_hash: str | None = None,
     ) -> Approval | None:
         result = await self._storage.query(
             Query(
@@ -200,6 +222,9 @@ class ApprovalRepository:
                 approval.project == project
                 and approval.context_mode is context_mode
                 and approval.role == role
+                and approval.tool_name == tool_name
+                and approval.tool_call_id == tool_call_id
+                and approval.input_hash == input_hash
             ):
                 return approval
         return None
@@ -218,6 +243,9 @@ class ApprovalRepository:
             decided_at=self._clock(),
             decided_by=by,
             reason=approval.reason,
+            tool_name=approval.tool_name,
+            tool_call_id=approval.tool_call_id,
+            input_hash=approval.input_hash,
         )
         await self._write(decided, rev=await self._rev(approval_id))
         return decided
@@ -236,6 +264,9 @@ class ApprovalRepository:
             decided_at=self._clock(),
             decided_by=by,
             reason=reason or approval.reason,
+            tool_name=approval.tool_name,
+            tool_call_id=approval.tool_call_id,
+            input_hash=approval.input_hash,
         )
         await self._write(decided, rev=await self._rev(approval_id))
         return decided
@@ -263,6 +294,9 @@ class ApprovalRepository:
             decided_at=approval.decided_at,
             decided_by=approval.decided_by,
             reason=approval.reason,
+            tool_name=approval.tool_name,
+            tool_call_id=approval.tool_call_id,
+            input_hash=approval.input_hash,
         )
         await self._write(consumed, rev=await self._rev(approval_id))
         return consumed
@@ -298,6 +332,12 @@ class ApprovalRepository:
             facets["decided_by"] = (TextValue(value=approval.decided_by),)
         if approval.reason:
             facets["reason"] = (TextValue(value=approval.reason),)
+        if approval.tool_name is not None:
+            facets["tool_name"] = (TextValue(value=approval.tool_name),)
+        if approval.tool_call_id is not None:
+            facets["tool_call_id"] = (TextValue(value=approval.tool_call_id),)
+        if approval.input_hash is not None:
+            facets["input_hash"] = (TextValue(value=approval.input_hash),)
 
         entity = Entity(
             id=EntityId(approval.id),

@@ -126,11 +126,49 @@ class AgentRuntime:
     async def list_approvals(self) -> tuple[Approval, ...]:
         return await self.approvals.list_approvals()
 
-    async def approve(self, approval_id: str) -> Approval:
-        return await self.approvals.approve(approval_id)
+    async def request(
+        self,
+        *,
+        role: str,
+        cwd: str,
+        actor: Actor = Actor.USER,
+        project: str | None = None,
+        context_mode: ContextMode = ContextMode.DYNAMIC,
+        tool_name: str | None = None,
+        tool_call_id: str | None = None,
+        input_hash: str | None = None,
+    ) -> Approval:
+        return await self.approvals.request(
+            role=role,
+            actor=actor,
+            cwd=cwd,
+            project=project,
+            context_mode=context_mode,
+            tool_name=tool_name,
+            tool_call_id=tool_call_id,
+            input_hash=input_hash,
+        )
 
-    async def deny(self, approval_id: str, reason: str = "") -> Approval:
-        return await self.approvals.deny(approval_id, reason=reason)
+    async def approve(
+        self,
+        approval_id: str,
+        *,
+        by: str | None = None,
+        principal: str | None = None,
+    ) -> Approval:
+        decided_by = principal if principal is not None else (by if by is not None else "user")
+        return await self.approvals.approve(approval_id, by=decided_by)
+
+    async def deny(
+        self,
+        approval_id: str,
+        reason: str = "",
+        *,
+        by: str | None = None,
+        principal: str | None = None,
+    ) -> Approval:
+        decided_by = principal if principal is not None else (by if by is not None else "user")
+        return await self.approvals.deny(approval_id, reason=reason, by=decided_by)
 
     async def send(
         self,

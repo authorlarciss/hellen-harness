@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import re
 from collections.abc import Mapping
@@ -194,6 +196,17 @@ class ToolCall:
     @property
     def call_id(self) -> str:
         return self.id
+
+    @property
+    def input_hash(self) -> str:
+        canonical = json.dumps(
+            self.arguments,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
+        return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True, slots=True)

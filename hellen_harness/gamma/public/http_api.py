@@ -174,6 +174,9 @@ def _approval_data(approval: Approval) -> dict[str, Any]:
         "decided_at": None if approval.decided_at is None else approval.decided_at.isoformat(),
         "decided_by": approval.decided_by,
         "reason": approval.reason,
+        "tool_name": approval.tool_name,
+        "tool_call_id": approval.tool_call_id,
+        "input_hash": approval.input_hash,
     }
 
 
