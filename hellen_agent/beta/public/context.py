@@ -18,6 +18,7 @@ from hellen_ledger.psi.contracts.alpha import (
     Turn,
 )
 
+from hellen_agent.psi.contracts.alpha import AgentRole, SessionProfile
 from hellen_agent.psi.contracts.iota import line_hash
 
 
@@ -53,23 +54,58 @@ def assemble_prompt(
     mode: ContextMode = ContextMode.DYNAMIC,
     raw_tail: int = 0,
     summaries: tuple[Summary, ...] = (),
+    role_identity: AgentRole | None = None,
+    profile: SessionProfile | None = None,
 ) -> str:
-    """Детерминированный текст: роль, пины, эффекты, история, запрос."""
-    lines = [
-        "HELLEN CONTEXT v1",
-        f"session: {session.id}",
-        f"role: {role.address}",
-        f"role_rev: {session.role_rev if session.role_rev is not None else '-'}",
-        f"cwd: {session.cwd}",
-        f"project: {session.project or '-'}",
-        f"model: {_text(role, 'model') or '-'}",
-        f"tools: {_tools(role) or '-'}",
-        f"max_depth: {_number(role, 'max_depth') or '-'}",
-        f"context_mode: {mode.value}",
-        f"raw_tail: {raw_tail}",
-        "persona:",
-        _text(role, "persona") or "-",
-    ]
+    """Детерминированный текст: роль, пины, эффекты, история, запрос.
+
+    Новый путь (`role_identity`/`profile`) не печатает model/provider:
+    backend скрыт, агент видит только role и technical profile.
+    """
+    if role_identity is not None:
+        lines = [
+            "HELLEN CONTEXT v2",
+            f"session: {session.id}",
+            f"role: {role_identity.id}",
+            f"role_rev: {session.role_rev if session.role_rev is not None else '-'}",
+            f"cwd: {session.cwd}",
+            f"project: {session.project or '-'}",
+            "role_lar:",
+            f"protocol: {role_identity.lar.protocol}",
+            f"enabled: {str(role_identity.lar.enabled).lower()}",
+            "persona:",
+            role_identity.persona or "-",
+        ]
+        if role_identity.instructions:
+            lines.extend(("instructions:", role_identity.instructions))
+        if profile is not None:
+            lines.extend(
+                (
+                    "profile:",
+                    f"tools: {', '.join(profile.tools) or '-'}",
+                    f"capabilities: {', '.join(profile.capabilities) or '-'}",
+                    "context_limit: "
+                    + (str(profile.context_limit) if profile.context_limit is not None else "-"),
+                    f"architecture: {profile.architecture or '-'}",
+                    f"workspace_scope: {profile.workspace_scope or '-'}",
+                )
+            )
+    else:
+        lines = [
+            "HELLEN CONTEXT v1",
+            f"session: {session.id}",
+            f"role: {role.address}",
+            f"role_rev: {session.role_rev if session.role_rev is not None else '-'}",
+            f"cwd: {session.cwd}",
+            f"project: {session.project or '-'}",
+            f"model: {_text(role, 'model') or '-'}",
+            f"tools: {_tools(role) or '-'}",
+            f"max_depth: {_number(role, 'max_depth') or '-'}",
+            f"context_mode: {mode.value}",
+            f"raw_tail: {raw_tail}",
+            "persona:",
+            _text(role, "persona") or "-",
+        ]
     if pins:
         lines.append("pins:")
         lines.extend(f"- {pin.text}" for pin in pins)

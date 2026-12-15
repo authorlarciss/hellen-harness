@@ -1,6 +1,7 @@
 """Контракт alpha для внешнего использования."""
 
 from hellen_agent.alpha.public import AgentError as AgentError
+from hellen_agent.alpha.public import AgentRole as AgentRole
 from hellen_agent.alpha.public import Approval as Approval
 from hellen_agent.alpha.public import ApprovalRequiredError as ApprovalRequiredError
 from hellen_agent.alpha.public import ApprovalStatus as ApprovalStatus
@@ -9,6 +10,8 @@ from hellen_agent.alpha.public import ChatRequest as ChatRequest
 from hellen_agent.alpha.public import ChatResult as ChatResult
 from hellen_agent.alpha.public import ContextSettings as ContextSettings
 from hellen_agent.alpha.public import ErrorCode as ErrorCode
+from hellen_agent.alpha.public import LarSettings as LarSettings
+from hellen_agent.alpha.public import ModelBinding as ModelBinding
 from hellen_agent.alpha.public import PolicyDecision as PolicyDecision
 from hellen_agent.alpha.public import PolicyDeniedError as PolicyDeniedError
 from hellen_agent.alpha.public import PolicySpec as PolicySpec
@@ -18,6 +21,7 @@ from hellen_agent.alpha.public import RoleNotFoundError as RoleNotFoundError
 from hellen_agent.alpha.public import RoleSpec as RoleSpec
 from hellen_agent.alpha.public import RoleStoreError as RoleStoreError
 from hellen_agent.alpha.public import SessionNotFoundError as SessionNotFoundError
+from hellen_agent.alpha.public import SessionProfile as SessionProfile
 from hellen_agent.alpha.public import StreamChunk as StreamChunk
 from hellen_agent.alpha.public import StreamEvent as StreamEvent
 from hellen_agent.alpha.public import StreamKind as StreamKind
@@ -28,6 +32,10 @@ __all__ = [
     "Approval",
     "ApprovalStatus",
     "AgentError",
+    "AgentRole",
+    "LarSettings",
+    "ModelBinding",
+    "SessionProfile",
     "ApprovalRequiredError",
     "BudgetExceededError",
     "ChatRequest",
