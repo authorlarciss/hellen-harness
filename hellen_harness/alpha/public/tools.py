@@ -315,10 +315,35 @@ class ITool(Protocol):
     ) -> ToolResult: ...
 
 
+@dataclass(frozen=True, slots=True)
+class EchoTool:
+    """Встроенный echo-инструмент для тестов tool loop."""
+
+    manifest: ToolManifest = field(
+        default_factory=lambda: ToolManifest(
+            name="echo",
+            description="Echo input text",
+            input_schema={
+                "type": "object",
+                "properties": {"text": {"type": "string"}},
+                "required": ["text"],
+            },
+            risk=ToolRisk.READ,
+        )
+    )
+
+    async def call(self, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
+        text = arguments.get("text")
+        if not isinstance(text, str):
+            raise ValueError("echo tool requires string 'text' argument")
+        return ToolResult(ok=True, output=f"echo: {text}")
+
+
 #: Алиас для внешнего кода.
 ToolPlugin = ITool
 
 __all__ = [
+    "EchoTool",
     "ITool",
     "SCOPE_RE",
     "TOOL_CONTRACT",

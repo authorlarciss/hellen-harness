@@ -11,6 +11,7 @@ from hellen_harness.alpha.public.models import ModelNotExecutableError as ModelN
 from hellen_harness.alpha.public.models import ModelNotFoundError as ModelNotFoundError
 from hellen_harness.alpha.public.models import ModelProfile as ModelProfile
 from hellen_harness.alpha.public.tools import TOOL_ENTRY_GROUP as TOOL_ENTRY_GROUP
+from hellen_harness.alpha.public.tools import EchoTool as EchoTool
 from hellen_harness.beta.public import APPROVAL_AXES as APPROVAL_AXES
 from hellen_harness.beta.public import CONTEXT_AXES as CONTEXT_AXES
 from hellen_harness.beta.public import KIND_APPROVAL as KIND_APPROVAL
@@ -57,6 +58,7 @@ from hellen_harness.beta.public.models import ModelRegistry as ModelRegistry
 from hellen_harness.beta.public.models import ModelRegistryState as ModelRegistryState
 from hellen_harness.beta.public.models import RejectedModelPlugin as RejectedModelPlugin
 from hellen_harness.beta.public.models import discover_models as discover_models
+from hellen_harness.beta.public.tool_loop import ToolLoop as ToolLoop
 from hellen_harness.beta.public.tools import EntryPointLike as EntryPointLike
 from hellen_harness.beta.public.tools import RejectedToolPlugin as RejectedToolPlugin
 from hellen_harness.beta.public.tools import ToolApprovalGate as ToolApprovalGate
@@ -72,6 +74,8 @@ from hellen_harness.beta.public.tools import ToolRegistryState as ToolRegistrySt
 from hellen_harness.beta.public.tools import discover_tools as discover_tools
 
 __all__ = [
+    "EchoTool",
+    "ToolLoop",
     "EchoModelProvider",
     "IModelProvider",
     "MODEL_CONTRACT",

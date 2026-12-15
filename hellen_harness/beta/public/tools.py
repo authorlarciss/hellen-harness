@@ -135,6 +135,19 @@ def _handler_from_plugin(plugin: Any) -> ToolHandler | None:
     return handler
 
 
+def _manifest_from_spec(spec: ToolSpec) -> ToolManifest:
+    return ToolManifest(
+        name=spec.name,
+        description=spec.description,
+        input_schema=spec.input_schema,
+        risk=spec.risk,
+        requires_approval=spec.requires_approval,
+        scopes=spec.scopes,
+        timeout_s=spec.timeout_s,
+        idempotent=spec.idempotent,
+    )
+
+
 def _manifest_from_mapping(data: Mapping[str, Any]) -> ToolManifest:
     allowed = {
         "name",
@@ -159,17 +172,7 @@ def _resolve_plugin(
     if isinstance(loaded, ToolManifest):
         return loaded, None
     if isinstance(loaded, ToolSpec):
-        single = ToolManifest(
-            name=loaded.name,
-            description=loaded.description,
-            input_schema=loaded.input_schema,
-            risk=loaded.risk,
-            requires_approval=loaded.requires_approval,
-            scopes=loaded.scopes,
-            timeout_s=loaded.timeout_s,
-            idempotent=loaded.idempotent,
-        )
-        return single, None
+        return _manifest_from_spec(loaded), None
     if isinstance(loaded, Mapping):
         try:
             return _manifest_from_mapping(loaded), None
@@ -178,9 +181,14 @@ def _resolve_plugin(
     manifest_attr = getattr(loaded, "manifest", None)
     if manifest_attr is not None:
         manifest_obj: Any = manifest_attr() if callable(manifest_attr) else manifest_attr
+        if isinstance(manifest_obj, ToolSpec):
+            return _manifest_from_spec(manifest_obj), _handler_from_plugin(loaded)
         if isinstance(manifest_obj, ToolManifest):
             return manifest_obj, _handler_from_plugin(loaded)
-        return RejectedToolPlugin(plugin_name, "manifest property must return ToolManifest")
+        return RejectedToolPlugin(
+            plugin_name,
+            "manifest property must return ToolManifest or ToolSpec",
+        )
     if callable(loaded):
         try:
             produced = loaded()

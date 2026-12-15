@@ -24,6 +24,7 @@ from hellen_harness.alpha.public import ChatRequest as ChatRequest
 from hellen_harness.alpha.public import ChatResult as ChatResult
 from hellen_harness.alpha.public import ContextSettings as ContextSettings
 from hellen_harness.alpha.public import EchoModelProvider as EchoModelProvider
+from hellen_harness.alpha.public import EchoTool as EchoTool
 from hellen_harness.alpha.public import ErrorCode as ErrorCode
 from hellen_harness.alpha.public import IModelProvider as IModelProvider
 from hellen_harness.alpha.public import ITool as ITool
@@ -55,6 +56,10 @@ from hellen_harness.alpha.public import ToolAuditDecision as ToolAuditDecision
 from hellen_harness.alpha.public import ToolAuditEvent as ToolAuditEvent
 from hellen_harness.alpha.public import ToolCall as ToolCall
 from hellen_harness.alpha.public import ToolContext as ToolContext
+from hellen_harness.alpha.public import ToolLoopError as ToolLoopError
+from hellen_harness.alpha.public import ToolLoopLimitError as ToolLoopLimitError
+from hellen_harness.alpha.public import ToolLoopResult as ToolLoopResult
+from hellen_harness.alpha.public import ToolLoopTimeoutError as ToolLoopTimeoutError
 from hellen_harness.alpha.public import ToolManifest as ToolManifest
 from hellen_harness.alpha.public import ToolNotExecutableError as ToolNotExecutableError
 from hellen_harness.alpha.public import ToolNotFoundError as ToolNotFoundError
@@ -63,6 +68,7 @@ from hellen_harness.alpha.public import ToolPolicyDecision as ToolPolicyDecision
 from hellen_harness.alpha.public import ToolResult as ToolResult
 from hellen_harness.alpha.public import ToolRisk as ToolRisk
 from hellen_harness.alpha.public import ToolSpec as ToolSpec
+from hellen_harness.alpha.public import ToolStep as ToolStep
 from hellen_harness.alpha.public import agent_archive_manifest as agent_archive_manifest
 from hellen_harness.alpha.public.model import ATTACHMENT as ATTACHMENT
 from hellen_harness.alpha.public.model import BUILTIN_KINDS as BUILTIN_KINDS
@@ -115,6 +121,12 @@ from hellen_harness.alpha.public.model import summary_address as summary_address
 from hellen_harness.alpha.public.model import turn_address as turn_address
 
 __all__ = [
+    "EchoTool",
+    "ToolLoopError",
+    "ToolLoopLimitError",
+    "ToolLoopResult",
+    "ToolLoopTimeoutError",
+    "ToolStep",
     "EchoModelProvider",
     "IModelProvider",
     "MODEL_CONTRACT",

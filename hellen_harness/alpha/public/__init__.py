@@ -47,9 +47,15 @@ from hellen_harness.alpha.public.policy import PolicySpec as PolicySpec
 from hellen_harness.alpha.public.roles import RoleSpec as RoleSpec
 from hellen_harness.alpha.public.stream import StreamEvent as StreamEvent
 from hellen_harness.alpha.public.stream import StreamKind as StreamKind
+from hellen_harness.alpha.public.tool_loop import ToolLoopError as ToolLoopError
+from hellen_harness.alpha.public.tool_loop import ToolLoopLimitError as ToolLoopLimitError
+from hellen_harness.alpha.public.tool_loop import ToolLoopResult as ToolLoopResult
+from hellen_harness.alpha.public.tool_loop import ToolLoopTimeoutError as ToolLoopTimeoutError
+from hellen_harness.alpha.public.tool_loop import ToolStep as ToolStep
 from hellen_harness.alpha.public.tools import TOOL_CONTRACT as TOOL_CONTRACT
 from hellen_harness.alpha.public.tools import TOOL_CONTRACT_RANGE as TOOL_CONTRACT_RANGE
 from hellen_harness.alpha.public.tools import TOOL_ENTRY_GROUP as TOOL_ENTRY_GROUP
+from hellen_harness.alpha.public.tools import EchoTool as EchoTool
 from hellen_harness.alpha.public.tools import ITool as ITool
 from hellen_harness.alpha.public.tools import ToolAuditDecision as ToolAuditDecision
 from hellen_harness.alpha.public.tools import ToolAuditEvent as ToolAuditEvent
@@ -102,6 +108,12 @@ __all__ = [
     "ResponderError",
     "RoleStoreError",
     "SessionNotFoundError",
+    "EchoTool",
+    "ToolLoopError",
+    "ToolLoopLimitError",
+    "ToolLoopResult",
+    "ToolLoopTimeoutError",
+    "ToolStep",
     "EchoModelProvider",
     "IModelProvider",
     "MODEL_CONTRACT",
