@@ -13,6 +13,7 @@ from hellen_storage.psi.contracts.delta import StorageResolver
 from hellen_harness.alpha.public.archive_type import manifest
 from hellen_harness.alpha.public.models import EchoModelProvider
 from hellen_harness.alpha.public.tools import EchoTool
+from hellen_harness.beta.public.approval_gate import HarnessApprovalGate
 from hellen_harness.beta.public.approvals import ApprovalRepository
 from hellen_harness.beta.public.archive_log import ArchiveSessionLog
 from hellen_harness.beta.public.archive_sessions import ArchiveSessionStore
@@ -118,7 +119,10 @@ async def build_runtime(
                         WorkspaceTool(),
                     ],
                 )
-            dispatcher = ToolDispatcher(tool_registry)
+            dispatcher = ToolDispatcher(
+                tool_registry,
+                approval_gate=HarnessApprovalGate(approvals, policy),
+            )
         if model_provider is None:
             if model_registry is not None:
                 selected = next(

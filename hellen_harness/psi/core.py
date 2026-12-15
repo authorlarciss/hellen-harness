@@ -138,8 +138,9 @@ class AgentRuntime:
         text: str,
         *,
         actor: Actor = Actor.USER,
+        approval_id: str | None = None,
     ) -> ChatResult:
-        return await self.sessions.send(session_id, text, actor=actor)
+        return await self.sessions.send(session_id, text, actor=actor, approval_id=approval_id)
 
     async def edit(
         self,

@@ -12,7 +12,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from hellen_alphabet.psi.contracts.alpha import Actor
 
-from hellen_harness.alpha.public.model import SessionId
+from hellen_harness.alpha.public.model import ContextMode, SessionId
 
 #: Версия tool ABI и диапазон, который понимает harness.
 TOOL_CONTRACT = "1"
@@ -233,6 +233,9 @@ class ToolContext:
     scopes: frozenset[str] = frozenset()
     session_id: SessionId | None = None
     cwd: str | None = None
+    role: str | None = None
+    project: str | None = None
+    context_mode: ContextMode = ContextMode.DYNAMIC
     approval_id: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
@@ -245,6 +248,12 @@ class ToolContext:
             raise ValueError("tool context session_id must be non-empty or None")
         if self.cwd is not None and not self.cwd.strip():
             raise ValueError("tool context cwd must be non-empty or None")
+        if self.role is not None and not self.role.strip():
+            raise ValueError("tool context role must be non-empty or None")
+        if self.project is not None and not self.project.strip():
+            raise ValueError("tool context project must be non-empty or None")
+        if not isinstance(self.context_mode, ContextMode):
+            object.__setattr__(self, "context_mode", ContextMode(self.context_mode))
         if self.approval_id is not None and not self.approval_id.strip():
             raise ValueError("tool context approval_id must be non-empty or None")
         if not isinstance(self.metadata, Mapping):

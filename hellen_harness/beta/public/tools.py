@@ -496,7 +496,52 @@ class ToolDispatcher:
         requires_approval = spec.requires_approval or decision.requires_approval is True
         if requires_approval:
             gate = approval_gate if approval_gate is not None else self._approval_gate
-            approved = False if gate is None else await self._gate(gate, spec, call, ctx)
+            if gate is None:
+                await self._emit(
+                    ToolAuditEvent(
+                        call_id=call.id,
+                        tool=call.name,
+                        actor=ctx.actor,
+                        decision=ToolAuditDecision.APPROVAL_REQUIRED,
+                        reason="approval required",
+                        input_hash=input_hash,
+                        at=self._clock(),
+                    )
+                )
+                raise ApprovalRequiredError(
+                    f"tool {call.name!r} requires approval",
+                    approval_id=ctx.approval_id,
+                )
+            try:
+                approved = await self._gate(gate, spec, call, ctx)
+            except ApprovalRequiredError as error:
+                await self._emit(
+                    ToolAuditEvent(
+                        call_id=call.id,
+                        tool=call.name,
+                        actor=ctx.actor,
+                        decision=ToolAuditDecision.APPROVAL_REQUIRED,
+                        reason=str(error),
+                        input_hash=input_hash,
+                        error=str(error),
+                        at=self._clock(),
+                    )
+                )
+                raise
+            except PolicyDeniedError as error:
+                await self._emit(
+                    ToolAuditEvent(
+                        call_id=call.id,
+                        tool=call.name,
+                        actor=ctx.actor,
+                        decision=ToolAuditDecision.DENIED,
+                        reason=str(error),
+                        input_hash=input_hash,
+                        error=str(error),
+                        at=self._clock(),
+                    )
+                )
+                raise
             if not approved:
                 await self._emit(
                     ToolAuditEvent(

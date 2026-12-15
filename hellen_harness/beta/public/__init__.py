@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from hellen_harness.beta.public.approval_gate import HarnessApprovalGate as HarnessApprovalGate
 from hellen_harness.beta.public.approvals import APPROVAL_AXES as APPROVAL_AXES
 from hellen_harness.beta.public.approvals import KIND_APPROVAL as KIND_APPROVAL
 from hellen_harness.beta.public.approvals import ApprovalRepository as ApprovalRepository
@@ -60,6 +61,7 @@ from hellen_harness.beta.public.usage import USAGE_AXES as USAGE_AXES
 from hellen_harness.beta.public.usage import UsageRepository as UsageRepository
 
 __all__ = [
+    "HarnessApprovalGate",
     "ArchiveTool",
     "WorkspaceTool",
     "ToolLoop",

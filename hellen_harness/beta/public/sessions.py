@@ -349,6 +349,7 @@ class SessionService:
         text: str,
         *,
         actor: Actor = Actor.USER,
+        approval_id: str | None = None,
     ) -> ChatResult:
         """Один запрос/ответ без SSE; для обычного HTTP."""
         try:
@@ -436,6 +437,10 @@ class SessionService:
                         scopes=_role_scopes(role),
                         session_id=session_id,
                         cwd=session.cwd,
+                        role=session.role,
+                        project=session.project,
+                        context_mode=session.context_mode,
+                        approval_id=approval_id,
                     ),
                 )
                 reply = tool_loop_result.reply
