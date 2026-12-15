@@ -110,6 +110,7 @@ class IAgentRuntime(Protocol):
         budget: Budget | None = None,
         actor: Actor = Actor.USER,
         approval_id: str | None = None,
+        parent_session: SessionId | None = None,
     ) -> Session: ...
 
     async def list_sessions(self) -> tuple[Session, ...]: ...

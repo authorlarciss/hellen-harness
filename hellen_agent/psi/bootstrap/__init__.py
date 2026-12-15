@@ -12,6 +12,7 @@ from hellen_ledger.psi.bootstrap import build_ledger
 from hellen_agent.beta.public.approvals import ApprovalRepository
 from hellen_agent.beta.public.context_config import ContextConfigRepository
 from hellen_agent.beta.public.line_state import LineStateRepository
+from hellen_agent.beta.public.orchestration import AgentOrchestrator
 from hellen_agent.beta.public.policy import PolicyEngine
 from hellen_agent.beta.public.range_summaries import RangeSummaryService
 from hellen_agent.beta.public.roles import RoleRepository
@@ -63,6 +64,7 @@ async def build_runtime(
         responder or resolver.make_echo_responder(),
         clock=clock,
     )
+    orchestrator = AgentOrchestrator(sessions, roles)
     range_summaries = RangeSummaryService(
         resolver.make_session_log(ledger),
         roles,
@@ -81,6 +83,7 @@ async def build_runtime(
         line_state=line_state,
         sessions=sessions,
         range_summary_service=range_summaries,
+        orchestrator=orchestrator,
     )
 
 

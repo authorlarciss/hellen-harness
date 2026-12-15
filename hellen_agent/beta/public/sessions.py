@@ -116,6 +116,7 @@ class SessionService:
         budget: Budget | None = None,
         actor: Actor = Actor.USER,
         approval_id: str | None = None,
+        parent_session: SessionId | None = None,
     ) -> Session:
         role = await self._roles.get_role(role_id)
         if role is None:
@@ -167,6 +168,7 @@ class SessionService:
             budget=decision.budget,
             role_rev=role.rev,
             created_at=self._clock(),
+            parent_session=parent_session,
         )
         created = await self._log.create_session(session)
         if approval_used and approval_id is not None:

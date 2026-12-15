@@ -1,7 +1,11 @@
 """Контракт alpha для внешнего использования."""
 
 from hellen_agent.alpha.public import AgentError as AgentError
+from hellen_agent.alpha.public import AgentHandle as AgentHandle
+from hellen_agent.alpha.public import AgentKind as AgentKind
+from hellen_agent.alpha.public import AgentResult as AgentResult
 from hellen_agent.alpha.public import AgentRole as AgentRole
+from hellen_agent.alpha.public import AgentStatus as AgentStatus
 from hellen_agent.alpha.public import Approval as Approval
 from hellen_agent.alpha.public import ApprovalRequiredError as ApprovalRequiredError
 from hellen_agent.alpha.public import ApprovalStatus as ApprovalStatus
@@ -17,6 +21,9 @@ from hellen_agent.alpha.public import PolicyDeniedError as PolicyDeniedError
 from hellen_agent.alpha.public import PolicySpec as PolicySpec
 from hellen_agent.alpha.public import ResponderError as ResponderError
 from hellen_agent.alpha.public import ResponderReply as ResponderReply
+from hellen_agent.alpha.public import ReviewFinding as ReviewFinding
+from hellen_agent.alpha.public import ReviewReport as ReviewReport
+from hellen_agent.alpha.public import ReviewRequest as ReviewRequest
 from hellen_agent.alpha.public import RoleNotFoundError as RoleNotFoundError
 from hellen_agent.alpha.public import RoleSpec as RoleSpec
 from hellen_agent.alpha.public import RoleStoreError as RoleStoreError
@@ -33,6 +40,13 @@ __all__ = [
     "ApprovalStatus",
     "AgentError",
     "AgentRole",
+    "AgentHandle",
+    "AgentKind",
+    "AgentResult",
+    "AgentStatus",
+    "ReviewFinding",
+    "ReviewReport",
+    "ReviewRequest",
     "LarSettings",
     "ModelBinding",
     "SessionProfile",

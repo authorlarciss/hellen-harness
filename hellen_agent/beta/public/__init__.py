@@ -16,6 +16,7 @@ from hellen_agent.beta.public.line_state import KIND_LINE as KIND_LINE
 from hellen_agent.beta.public.line_state import LINE_AXES as LINE_AXES
 from hellen_agent.beta.public.line_state import LineStateRepository as LineStateRepository
 from hellen_agent.beta.public.locks import SessionLeaseKeeper as SessionLeaseKeeper
+from hellen_agent.beta.public.orchestration import AgentOrchestrator as AgentOrchestrator
 from hellen_agent.beta.public.policy import PolicyEngine as PolicyEngine
 from hellen_agent.beta.public.roles import KIND_POLICY as KIND_POLICY
 from hellen_agent.beta.public.roles import KIND_ROLE as KIND_ROLE
@@ -54,6 +55,7 @@ __all__ = [
     "PolicyEngine",
     "RoleRepository",
     "SessionLeaseKeeper",
+    "AgentOrchestrator",
     "SessionService",
     "KIND_USAGE",
     "USAGE_AXES",

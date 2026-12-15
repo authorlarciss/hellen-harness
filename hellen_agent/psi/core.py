@@ -21,17 +21,24 @@ from hellen_ledger.psi.contracts.alpha import (
 from hellen_agent.beta.public.approvals import ApprovalRepository
 from hellen_agent.beta.public.context_config import ContextConfigRepository
 from hellen_agent.beta.public.line_state import LineStateRepository
+from hellen_agent.beta.public.orchestration import AgentOrchestrator
 from hellen_agent.beta.public.policy import PolicyEngine
 from hellen_agent.beta.public.range_summaries import RangeSummaryService
 from hellen_agent.beta.public.roles import RoleRepository
 from hellen_agent.beta.public.sessions import SessionService
 from hellen_agent.beta.public.usage import UsageRepository
 from hellen_agent.psi.contracts.alpha import (
+    AgentHandle,
+    AgentResult,
+    AgentStatus,
     Approval,
     ChatResult,
     ContextSettings,
     PolicySpec,
+    ReviewReport,
+    ReviewRequest,
     RoleSpec,
+    SessionProfile,
     StreamEvent,
 )
 
@@ -48,6 +55,7 @@ class AgentRuntime:
     line_state: LineStateRepository
     sessions: SessionService
     range_summary_service: RangeSummaryService
+    orchestrator: AgentOrchestrator
 
     async def put_role(self, spec: RoleSpec) -> Entity:
         return await self.roles.put_role(spec)
@@ -68,6 +76,7 @@ class AgentRuntime:
         budget: Budget | None = None,
         actor: Actor = Actor.USER,
         approval_id: str | None = None,
+        parent_session: SessionId | None = None,
     ) -> Session:
         return await self.sessions.create_session(
             role_id,
@@ -77,6 +86,7 @@ class AgentRuntime:
             budget=budget,
             actor=actor,
             approval_id=approval_id,
+            parent_session=parent_session,
         )
 
     async def context_settings(self, session_id: SessionId) -> ContextSettings:
@@ -174,6 +184,51 @@ class AgentRuntime:
 
     async def list_sessions(self) -> tuple[Session, ...]:
         return await self.sessions.sessions()
+
+    async def spawn_agent(
+        self,
+        parent_session_id: SessionId,
+        role_id: str,
+        task: str,
+        *,
+        profile: SessionProfile | None = None,
+    ) -> AgentResult:
+        return await self.orchestrator.spawn(
+            parent_session_id,
+            role_id,
+            task,
+            profile=profile,
+        )
+
+    async def start_agent(
+        self,
+        parent_session_id: SessionId,
+        role_id: str,
+        task: str,
+        *,
+        profile: SessionProfile | None = None,
+    ) -> AgentHandle:
+        return await self.orchestrator.start(
+            parent_session_id,
+            role_id,
+            task,
+            profile=profile,
+        )
+
+    async def send_agent(self, handle_id: str, message: str) -> AgentResult:
+        return await self.orchestrator.send(handle_id, message)
+
+    def agent_status(self, handle_id: str) -> AgentStatus:
+        return self.orchestrator.status(handle_id)
+
+    async def wait_agent(self, handle_id: str, timeout_s: float = 30.0) -> AgentResult | None:
+        return await self.orchestrator.wait(handle_id, timeout_s=timeout_s)
+
+    async def stop_agent(self, handle_id: str) -> AgentStatus:
+        return await self.orchestrator.stop(handle_id)
+
+    async def review_agent(self, request: ReviewRequest) -> ReviewReport:
+        return await self.orchestrator.review(request)
 
 
 __all__ = ["AgentRuntime"]
