@@ -1,4 +1,4 @@
-"""Сборка рантайма: ledger + модель ролей + сервисы."""
+"""Сборка рантайма: archive sessions + модель ролей + сервисы."""
 
 from __future__ import annotations
 
@@ -6,10 +6,14 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
-from hellen_ledger.psi.bootstrap import build_ledger
+from hellen_agora.psi.contracts.beta import ArchiveEngine, ArchiveTypeRegistry
+from hellen_agora.psi.contracts.delta import StorageAdapter
 from hellen_storage.psi.contracts.delta import StorageResolver
 
+from hellen_harness.alpha.public.archive_type import manifest
 from hellen_harness.beta.public.approvals import ApprovalRepository
+from hellen_harness.beta.public.archive_log import ArchiveSessionLog
+from hellen_harness.beta.public.archive_sessions import ArchiveSessionStore
 from hellen_harness.beta.public.context_config import ContextConfigRepository
 from hellen_harness.beta.public.line_state import LineStateRepository
 from hellen_harness.beta.public.orchestration import AgentOrchestrator
@@ -36,8 +40,18 @@ async def build_runtime(
     clock: Callable[[], datetime] = _clock,
 ) -> AgentRuntime:
     """Собрать рантайм; схема ролей дополняется при первом запуске."""
-    ledger = build_ledger(ledger_root)
-    storage = StorageResolver().make_json_storage(model_root)
+    resolver_storage = StorageResolver()
+    storage = resolver_storage.make_json_storage(model_root)
+    session_storage = resolver_storage.make_json_storage(ledger_root)
+    archive_registry = ArchiveTypeRegistry(builtins=[manifest()])
+    archive_engine = ArchiveEngine(archive_registry, StorageAdapter(session_storage))
+    archive_store = ArchiveSessionStore(archive_engine, clock=clock)
+    await archive_store.ensure_schema()
+    session_log = ArchiveSessionLog(
+        archive_store,
+        clock=clock,
+        dyn_path=Path(ledger_root) / "dyn.json",
+    )
     roles = RoleRepository(storage, clock=clock)
     await roles.ensure_schema()
     approvals = ApprovalRepository(storage, clock=clock)
@@ -53,7 +67,7 @@ async def build_runtime(
     policy = PolicyEngine(roles)
     resolver = AgentResolver()
     sessions = SessionService(
-        resolver.make_session_log(ledger),
+        session_log,
         roles,
         policy,
         approvals,
@@ -66,7 +80,7 @@ async def build_runtime(
     )
     orchestrator = AgentOrchestrator(sessions, roles)
     range_summaries = RangeSummaryService(
-        resolver.make_session_log(ledger),
+        session_log,
         roles,
         context,
         line_state,

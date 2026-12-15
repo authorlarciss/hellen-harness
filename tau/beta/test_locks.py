@@ -8,16 +8,20 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from hellen_ledger.psi.bootstrap import build_ledger
+from hellen_agora.delta.public import StorageAdapter
+from hellen_agora.psi.contracts.beta import ArchiveEngine, ArchiveTypeRegistry
 from hellen_ledger.psi.contracts.alpha import (
     ClientId,
     Session,
     SessionBusyError,
     SessionId,
 )
+from hellen_storage.psi.contracts.delta import StorageResolver
 
+from hellen_harness.alpha.public.archive_type import manifest
+from hellen_harness.beta.public.archive_log import ArchiveSessionLog
+from hellen_harness.beta.public.archive_sessions import ArchiveSessionStore
 from hellen_harness.beta.public.locks import SessionLeaseKeeper
-from hellen_harness.delta.public import AgentResolver
 from hellen_harness.psi.bootstrap import build_runtime
 from hellen_harness.psi.contracts.alpha import (
     ChatRequest,
@@ -63,15 +67,21 @@ class StreamingResponder:
 
 async def test_heartbeat_keeps_lease_alive(tmp_path: Path) -> None:
     clock = MutableClock(datetime(2026, 1, 1, tzinfo=UTC))
-    ledger = build_ledger(tmp_path / "ledger")
+    registry = ArchiveTypeRegistry(builtins=[manifest()])
+    engine = ArchiveEngine(
+        registry,
+        StorageAdapter(StorageResolver().make_memory_storage()),
+    )
+    store = ArchiveSessionStore(engine, clock=clock)
+    await store.ensure_schema()
+    log = ArchiveSessionLog(store, clock=clock)
     session = Session(
         id=SessionId("s-beat"),
         role="role-dev",
         cwd="/work",
         created_at=clock(),
     )
-    await ledger.create_session(session)
-    log = AgentResolver().make_session_log(ledger)
+    await log.create_session(session)
     keeper = SessionLeaseKeeper(
         log,
         session.id,

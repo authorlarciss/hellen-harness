@@ -4,18 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from hellen_ledger.psi.core import Ledger
-
-from hellen_harness.delta.public.interfaces import IResponder, ISessionLog
+from hellen_harness.delta.public.interfaces import IResponder
 
 
 class AgentResolver:
     """Собрать адаптеры, не раскрывая `_internal` наружу."""
-
-    def make_session_log(self, ledger: Ledger) -> ISessionLog:
-        from hellen_harness.delta._internal.ledger_log import LedgerSessionLog
-
-        return LedgerSessionLog(ledger)
 
     def make_echo_responder(self) -> IResponder:
         from hellen_harness.delta._internal.responder import EchoResponder
