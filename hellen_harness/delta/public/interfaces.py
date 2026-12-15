@@ -180,7 +180,12 @@ class IAgentRuntime(Protocol):
     ) -> ChatResult: ...
 
     def stream(
-        self, session_id: SessionId, text: str, *, actor: Actor = Actor.USER
+        self,
+        session_id: SessionId,
+        text: str,
+        *,
+        actor: Actor = Actor.USER,
+        approval_id: str | None = None,
     ) -> AsyncIterator[StreamEvent]: ...
 
     async def edit(

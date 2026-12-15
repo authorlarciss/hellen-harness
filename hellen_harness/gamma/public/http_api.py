@@ -147,6 +147,20 @@ def _turn_data(turn: Turn) -> dict[str, Any]:
     }
 
 
+def _tool_call_data(call: Any) -> dict[str, Any]:
+    return {"id": call.id, "name": call.name, "arguments": call.arguments}
+
+
+def _tool_result_data(result: Any) -> dict[str, Any]:
+    return {
+        "call_id": result.call_id,
+        "name": result.name,
+        "ok": result.ok,
+        "output": result.output,
+        "error": result.error,
+    }
+
+
 def _approval_data(approval: Approval) -> dict[str, Any]:
     return {
         "id": approval.id,
@@ -454,12 +468,36 @@ class AgentApi:
         if body is None or not isinstance(body.get("text"), str) or not body["text"].strip():
             yield {"type": "error", "code": "bad_request", "message": "text required"}
             return
+        approval_id = body.get("approval_id")
+        if approval_id is not None and (
+            not isinstance(approval_id, str) or not approval_id.strip()
+        ):
+            yield {
+                "type": "error",
+                "code": "bad_request",
+                "message": "approval_id must be a non-empty string or null",
+            }
+            return
         try:
-            async for event in self.runtime.stream(SessionId(session_id), body["text"]):
+            async for event in self.runtime.stream(
+                SessionId(session_id),
+                body["text"],
+                approval_id=approval_id,
+            ):
                 if event.kind is StreamKind.USER and event.turn is not None:
                     yield {"type": "user", "turn": _turn_data(event.turn)}
                 elif event.kind is StreamKind.DELTA:
                     yield {"type": "delta", "text": event.text}
+                elif event.kind is StreamKind.TOOL_CALL and event.tool_call is not None:
+                    yield {"type": "tool_call", "tool_call": _tool_call_data(event.tool_call)}
+                elif event.kind is StreamKind.TOOL_RESULT and event.tool_result is not None:
+                    yield {
+                        "type": "tool_result",
+                        "tool_call": (
+                            None if event.tool_call is None else _tool_call_data(event.tool_call)
+                        ),
+                        "tool_result": _tool_result_data(event.tool_result),
+                    }
                 elif event.kind is StreamKind.DONE and event.turn is not None:
                     yield {
                         "type": "done",
@@ -467,6 +505,17 @@ class AgentApi:
                         "frame_id": event.frame_id,
                         "usage": _usage_data(event.usage),
                     }
+                elif event.kind is StreamKind.ERROR:
+                    payload: dict[str, Any] = {
+                        "type": "error",
+                        "code": event.stop_reason or "error",
+                        "message": event.error or "stream error",
+                    }
+                    if event.approval_id is not None:
+                        payload["approval_id"] = event.approval_id
+                    if event.stop_reason is not None:
+                        payload["stop_reason"] = event.stop_reason
+                    yield payload
         except AgentError as error:
             payload = {
                 "type": "error",

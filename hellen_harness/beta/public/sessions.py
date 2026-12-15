@@ -46,6 +46,7 @@ from hellen_harness.psi.contracts.alpha import (
     ToolContext,
     ToolLoopResult,
     ToolStep,
+    ToolStreamKind,
     Turn,
     TurnAuthor,
     TurnId,
@@ -489,6 +490,8 @@ class SessionService:
         text: str,
         *,
         actor: Actor = Actor.USER,
+        approval_id: str | None = None,
+        tool_loop: ToolLoop | None = None,
     ) -> AsyncIterator[StreamEvent]:
         """Поток: user-turn → delta* → agent-turn; lease держится до конца."""
         try:
@@ -556,33 +559,90 @@ class SessionService:
                 history_ids=tuple(str(turn.id) for turn in turns),
                 prompt=prompt,
             )
+            effective_loop = tool_loop if tool_loop is not None else self._tool_loop
             request = ChatRequest(
                 session=session,
                 user_turn=user_turn,
                 role=role,
                 history=turns,
                 prompt=prompt,
+                tools=(
+                    tuple(effective_loop.dispatcher.registry.tools)
+                    if effective_loop is not None
+                    else ()
+                ),
+                approval_id=approval_id,
             )
             yield StreamEvent(StreamKind.USER, turn=user_turn)
 
-            parts: list[str] = []
-            usage = None
-            if isinstance(self._responder, IStreamingResponder):
-                async for chunk in self._responder.stream(request):
-                    if chunk.usage is not None:
-                        usage = chunk.usage
-                    if chunk.text:
-                        parts.append(chunk.text)
-                        yield StreamEvent(StreamKind.DELTA, text=chunk.text)
+            if effective_loop is not None:
+                context = ToolContext(
+                    actor=actor,
+                    scopes=_role_scopes(role),
+                    session_id=session_id,
+                    cwd=session.cwd,
+                    role=session.role,
+                    project=session.project,
+                    context_mode=session.context_mode,
+                    approval_id=approval_id,
+                )
+                stream = effective_loop.stream(request, context)
+                tool_result: ToolLoopResult | None = None
+                try:
+                    async for tool_event in stream:
+                        if tool_event.kind is ToolStreamKind.DELTA:
+                            yield StreamEvent(StreamKind.DELTA, text=tool_event.text)
+                        elif tool_event.kind is ToolStreamKind.TOOL_CALL:
+                            yield StreamEvent(
+                                StreamKind.TOOL_CALL,
+                                tool_call=tool_event.tool_call,
+                            )
+                        elif tool_event.kind is ToolStreamKind.TOOL_RESULT:
+                            yield StreamEvent(
+                                StreamKind.TOOL_RESULT,
+                                tool_call=tool_event.tool_call,
+                                tool_result=tool_event.tool_result,
+                            )
+                        elif tool_event.kind is ToolStreamKind.ERROR:
+                            # TODO: persist failed ToolStep/approval audit metadata if needed.
+                            yield StreamEvent(
+                                StreamKind.ERROR,
+                                error=tool_event.error or "tool loop failed",
+                                approval_id=tool_event.approval_id,
+                                stop_reason=tool_event.stop_reason,
+                            )
+                            return
+                        elif tool_event.kind is ToolStreamKind.DONE:
+                            tool_result = tool_event.result
+                finally:
+                    close = getattr(stream, "aclose", None)
+                    if callable(close):
+                        await close()
+                if tool_result is None or tool_result.reply is None:
+                    raise ResponderError("tool loop returned no final reply")
+                reply_text = tool_result.text
+                usage = tool_result.usage
+                tool_steps = tool_result.steps
             else:
-                reply = await self._responder.respond(request)
-                parts.append(reply.text)
-                usage = reply.usage
-                yield StreamEvent(StreamKind.DELTA, text=reply.text)
+                parts: list[str] = []
+                usage = None
+                if isinstance(self._responder, IStreamingResponder):
+                    async for chunk in self._responder.stream(request):
+                        if chunk.usage is not None:
+                            usage = chunk.usage
+                        if chunk.text:
+                            parts.append(chunk.text)
+                            yield StreamEvent(StreamKind.DELTA, text=chunk.text)
+                else:
+                    reply = await self._responder.respond(request)
+                    parts.append(reply.text)
+                    usage = reply.usage
+                    yield StreamEvent(StreamKind.DELTA, text=reply.text)
+                reply_text = "".join(parts)
+                if not reply_text.strip():
+                    raise ResponderError("responder returned empty stream")
+                tool_steps = ()
 
-            reply_text = "".join(parts)
-            if not reply_text.strip():
-                raise ResponderError("responder returned empty stream")
             agent_turn = await self._log.append_turn(
                 session_id,
                 author=TurnAuthor.AGENT,
@@ -592,6 +652,14 @@ class SessionService:
                 parent_id=user_turn.id,
                 frame_id=frame,
             )
+            if tool_steps:
+                await self._log.append_steps(
+                    session_id,
+                    agent_turn.id,
+                    tool_steps,
+                    client_id=client_id,
+                    now=self._clock(),
+                )
             if usage is not None:
                 await self._usage.record(session_id, agent_turn.id, usage)
             await self._line_state.set(session_id, agent_turn.id)

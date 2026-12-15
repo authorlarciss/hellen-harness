@@ -1,7 +1,7 @@
 """Model/tool loop: sync run + streaming stream/run_stream.
 
-Не подключён к SessionService.stream/runtime: sync send использует run(),
-streaming API доступен отдельно; TODO wiring в stream-turn после стабилизации.
+Sync send использует run(); SessionService.send_stream использует stream().
+TODO: runtime/UI stream wiring остаётся отдельным слоем.
 """
 
 from __future__ import annotations

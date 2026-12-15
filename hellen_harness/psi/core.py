@@ -167,9 +167,23 @@ class AgentRuntime:
         text: str,
         *,
         actor: Actor = Actor.USER,
+        approval_id: str | None = None,
+        tool_loop: ToolLoop | None = None,
     ) -> AsyncIterator[StreamEvent]:
-        async for event in self.sessions.send_stream(session_id, text, actor=actor):
-            yield event
+        inner = self.sessions.send_stream(
+            session_id,
+            text,
+            actor=actor,
+            approval_id=approval_id,
+            tool_loop=tool_loop,
+        )
+        try:
+            async for event in inner:
+                yield event
+        finally:
+            close = getattr(inner, "aclose", None)
+            if callable(close):
+                await close()
 
     async def write_summary(
         self,
