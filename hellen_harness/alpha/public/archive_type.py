@@ -21,6 +21,7 @@ from hellen_axis.psi.contracts.alpha import (
 
 AGENT_OBJECT_KINDS: tuple[str, ...] = (
     "session",
+    "agent",
     "exchange",
     "turn",
     "step",
@@ -67,6 +68,40 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
     AxisDefinition(name="session_budget_minutes", kind=AxisKind.MEASURABLE),
     AxisDefinition(name="session_created_at", kind=AxisKind.DATE, sortable=True),
     AxisDefinition(name="session_updated_at", kind=AxisKind.DATE, sortable=True),
+    # Agent checkpoint (long-lived/checkpoint metadata)
+    AxisDefinition(name="agent_id", kind=AxisKind.TEXT, searchable=True, sortable=True),
+    AxisDefinition(
+        name="agent_session",
+        kind=AxisKind.REFERENCE,
+        target=Kind("hellen.agent.session"),
+    ),
+    AxisDefinition(
+        name="agent_parent",
+        kind=AxisKind.REFERENCE,
+        target=Kind("hellen.agent.session"),
+    ),
+    AxisDefinition(name="agent_role", kind=AxisKind.TEXT),
+    AxisDefinition(
+        name="agent_mode",
+        kind=AxisKind.CATEGORICAL,
+        strict=True,
+        values=("subagent", "long_lived", "reviewer"),
+    ),
+    AxisDefinition(name="agent_profile", kind=AxisKind.TEXT),
+    AxisDefinition(name="agent_project", kind=AxisKind.TEXT),
+    AxisDefinition(name="agent_cwd", kind=AxisKind.TEXT),
+    AxisDefinition(
+        name="agent_status",
+        kind=AxisKind.CATEGORICAL,
+        strict=True,
+        values=("starting", "running", "waiting", "done", "failed", "stopped"),
+    ),
+    AxisDefinition(name="agent_result", kind=AxisKind.TEXT),
+    AxisDefinition(name="agent_report", kind=AxisKind.TEXT),
+    AxisDefinition(name="agent_inbox", kind=AxisKind.TEXT),
+    AxisDefinition(name="agent_timeout_sec", kind=AxisKind.MEASURABLE),
+    AxisDefinition(name="agent_created_at", kind=AxisKind.DATE, sortable=True),
+    AxisDefinition(name="agent_updated_at", kind=AxisKind.DATE, sortable=True),
     # Exchange
     AxisDefinition(
         name="exchange_session",
@@ -315,6 +350,7 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
 
 AGENT_KIND_POLICIES: tuple[KindPolicy, ...] = (
     KindPolicy(kind=Kind("session"), mutation=MutationMode.MUTABLE, delete=DeleteMode.TOMBSTONE),
+    KindPolicy(kind=Kind("agent"), mutation=MutationMode.MUTABLE, delete=DeleteMode.TOMBSTONE),
     KindPolicy(
         kind=Kind("exchange"),
         mutation=MutationMode.APPEND_ONLY,

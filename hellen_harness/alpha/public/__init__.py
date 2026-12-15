@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from hellen_harness.alpha.public.agents import AgentCheckpoint as AgentCheckpoint
+from hellen_harness.alpha.public.agents import AgentRecordData as AgentRecordData
 from hellen_harness.alpha.public.approvals import Approval as Approval
 from hellen_harness.alpha.public.approvals import ApprovalStatus as ApprovalStatus
 from hellen_harness.alpha.public.archive_type import AGENT_ARCHIVE_TYPE as AGENT_ARCHIVE_TYPE
@@ -74,6 +76,8 @@ from hellen_harness.alpha.public.tools import ToolSpec as ToolSpec
 from hellen_harness.alpha.public.usage import TokenUsage as TokenUsage
 
 __all__ = [
+    "AgentCheckpoint",
+    "AgentRecordData",
     "ToolStreamEvent",
     "ToolStreamKind",
     "ContextSettings",

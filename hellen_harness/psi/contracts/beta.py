@@ -38,6 +38,8 @@ from hellen_harness.beta.public import SummaryRepository as SummaryRepository
 from hellen_harness.beta.public import UsageRepository as UsageRepository
 from hellen_harness.beta.public import assemble_prompt as assemble_prompt
 from hellen_harness.beta.public import assemble_range_prompt as assemble_range_prompt
+from hellen_harness.beta.public.agent_store import AgentStore as AgentStore
+from hellen_harness.beta.public.agent_store import AgentStoreError as AgentStoreError
 from hellen_harness.beta.public.approval_gate import HarnessApprovalGate as HarnessApprovalGate
 from hellen_harness.beta.public.builtin_tools import ArchiveTool as ArchiveTool
 from hellen_harness.beta.public.builtin_tools import WorkspaceTool as WorkspaceTool
@@ -77,6 +79,8 @@ from hellen_harness.beta.public.tools import ToolRegistryState as ToolRegistrySt
 from hellen_harness.beta.public.tools import discover_tools as discover_tools
 
 __all__ = [
+    "AgentStore",
+    "AgentStoreError",
     "HarnessApprovalGate",
     "ArchiveTool",
     "WorkspaceTool",

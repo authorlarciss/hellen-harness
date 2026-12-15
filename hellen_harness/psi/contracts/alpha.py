@@ -10,9 +10,11 @@ from hellen_harness.alpha.public import MODEL_ENTRY_GROUP as MODEL_ENTRY_GROUP
 from hellen_harness.alpha.public import TOOL_CONTRACT as TOOL_CONTRACT
 from hellen_harness.alpha.public import TOOL_CONTRACT_RANGE as TOOL_CONTRACT_RANGE
 from hellen_harness.alpha.public import TOOL_ENTRY_GROUP as TOOL_ENTRY_GROUP
+from hellen_harness.alpha.public import AgentCheckpoint as AgentCheckpoint
 from hellen_harness.alpha.public import AgentError as AgentError
 from hellen_harness.alpha.public import AgentHandle as AgentHandle
 from hellen_harness.alpha.public import AgentKind as AgentKind
+from hellen_harness.alpha.public import AgentRecordData as AgentRecordData
 from hellen_harness.alpha.public import AgentResult as AgentResult
 from hellen_harness.alpha.public import AgentRole as AgentRole
 from hellen_harness.alpha.public import AgentStatus as AgentStatus
@@ -123,6 +125,8 @@ from hellen_harness.alpha.public.model import summary_address as summary_address
 from hellen_harness.alpha.public.model import turn_address as turn_address
 
 __all__ = [
+    "AgentCheckpoint",
+    "AgentRecordData",
     "ToolStreamEvent",
     "ToolStreamKind",
     "EchoTool",

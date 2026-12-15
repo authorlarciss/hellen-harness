@@ -42,6 +42,7 @@ from hellen_harness.alpha.public.archive_type import (
 
 EXPECTED_KINDS = (
     "hellen.agent.session",
+    "hellen.agent.agent",
     "hellen.agent.exchange",
     "hellen.agent.turn",
     "hellen.agent.step",
@@ -74,6 +75,7 @@ def test_agent_archive_manifest_shape() -> None:
 
     expected_prefixes = {
         "session": "session_",
+        "agent": "agent_",
         "exchange": "exchange_",
         "turn": "turn_",
         "step": "step_",
@@ -89,6 +91,7 @@ def test_agent_archive_manifest_shape() -> None:
         assert any(axis_id.startswith(prefix) for axis_id in item.axis_ids), kind
 
     policies = {str(policy.kind): policy for policy in item.canonical_kind_policies}
+    assert policies["hellen.agent.agent"].mutation is MutationMode.MUTABLE
     assert policies["hellen.agent.turn"].mutation is MutationMode.APPEND_ONLY
     assert policies["hellen.agent.turn"].delete is DeleteMode.FORBID
     assert policies["hellen.agent.tool_effect"].mutation is MutationMode.APPEND_ONLY
