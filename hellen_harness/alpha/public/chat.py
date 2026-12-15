@@ -59,14 +59,18 @@ class ResponderReply:
 
 @dataclass(frozen=True, slots=True)
 class StreamChunk:
-    """Кусок потока; usage может прийти отдельным финальным чанком."""
+    """Кусок потока: delta-текст, usage и/или tool_calls."""
 
     text: str = ""
     usage: TokenUsage | None = None
+    tool_calls: tuple[ToolCall, ...] = ()
 
     def __post_init__(self) -> None:
-        if not self.text and self.usage is None:
-            raise ValueError("stream chunk needs text or usage")
+        object.__setattr__(self, "tool_calls", tuple(self.tool_calls))
+        if any(not isinstance(call, ToolCall) for call in self.tool_calls):
+            raise ValueError("stream chunk tool_calls must contain ToolCall")
+        if not self.text and self.usage is None and not self.tool_calls:
+            raise ValueError("stream chunk needs text, usage or tool_calls")
 
 
 @dataclass(frozen=True, slots=True)

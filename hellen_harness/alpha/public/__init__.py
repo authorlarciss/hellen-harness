@@ -52,6 +52,8 @@ from hellen_harness.alpha.public.tool_loop import ToolLoopLimitError as ToolLoop
 from hellen_harness.alpha.public.tool_loop import ToolLoopResult as ToolLoopResult
 from hellen_harness.alpha.public.tool_loop import ToolLoopTimeoutError as ToolLoopTimeoutError
 from hellen_harness.alpha.public.tool_loop import ToolStep as ToolStep
+from hellen_harness.alpha.public.tool_loop import ToolStreamEvent as ToolStreamEvent
+from hellen_harness.alpha.public.tool_loop import ToolStreamKind as ToolStreamKind
 from hellen_harness.alpha.public.tools import TOOL_CONTRACT as TOOL_CONTRACT
 from hellen_harness.alpha.public.tools import TOOL_CONTRACT_RANGE as TOOL_CONTRACT_RANGE
 from hellen_harness.alpha.public.tools import TOOL_ENTRY_GROUP as TOOL_ENTRY_GROUP
@@ -72,6 +74,8 @@ from hellen_harness.alpha.public.tools import ToolSpec as ToolSpec
 from hellen_harness.alpha.public.usage import TokenUsage as TokenUsage
 
 __all__ = [
+    "ToolStreamEvent",
+    "ToolStreamKind",
     "ContextSettings",
     "Approval",
     "AGENT_ARCHIVE_TYPE",

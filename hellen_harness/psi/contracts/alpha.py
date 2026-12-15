@@ -69,6 +69,8 @@ from hellen_harness.alpha.public import ToolResult as ToolResult
 from hellen_harness.alpha.public import ToolRisk as ToolRisk
 from hellen_harness.alpha.public import ToolSpec as ToolSpec
 from hellen_harness.alpha.public import ToolStep as ToolStep
+from hellen_harness.alpha.public import ToolStreamEvent as ToolStreamEvent
+from hellen_harness.alpha.public import ToolStreamKind as ToolStreamKind
 from hellen_harness.alpha.public import agent_archive_manifest as agent_archive_manifest
 from hellen_harness.alpha.public.model import ATTACHMENT as ATTACHMENT
 from hellen_harness.alpha.public.model import BUILTIN_KINDS as BUILTIN_KINDS
@@ -121,6 +123,8 @@ from hellen_harness.alpha.public.model import summary_address as summary_address
 from hellen_harness.alpha.public.model import turn_address as turn_address
 
 __all__ = [
+    "ToolStreamEvent",
+    "ToolStreamKind",
     "EchoTool",
     "ToolLoopError",
     "ToolLoopLimitError",

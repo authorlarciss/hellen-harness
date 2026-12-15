@@ -1,8 +1,7 @@
-"""Минимальный model/tool loop поверх IModelProvider и ToolDispatcher.
+"""Model/tool loop: sync run + streaming stream/run_stream.
 
-Не подключён к SessionService/stream/runtime: это отдельный сервис для
-последующего wiring. TODO: встроить в агентный turn-цикл после того, как
-ToolStep/ToolLoopResult получат архивное представление.
+Не подключён к SessionService.stream/runtime: sync send использует run(),
+streaming API доступен отдельно; TODO wiring в stream-turn после стабилизации.
 """
 
 from __future__ import annotations
@@ -10,20 +9,28 @@ from __future__ import annotations
 import asyncio
 import inspect
 import math
+from collections.abc import AsyncIterator
 from dataclasses import replace
 
 from hellen_harness.beta.public.tools import ToolDispatcher, ToolRegistry
 from hellen_harness.psi.contracts.alpha import (
+    ApprovalRequiredError,
     ChatRequest,
     IModelProvider,
+    PolicyDeniedError,
     ResponderReply,
+    StreamChunk,
     TokenUsage,
+    ToolCall,
     ToolContext,
+    ToolLoopError,
     ToolLoopLimitError,
     ToolLoopResult,
     ToolLoopTimeoutError,
     ToolResult,
     ToolStep,
+    ToolStreamEvent,
+    ToolStreamKind,
 )
 
 
@@ -59,6 +66,18 @@ async def _maybe_await(value: object) -> object:
     if inspect.isawaitable(value):
         return await value
     return value
+
+
+def _stream_stop_reason(error: Exception) -> str:
+    if isinstance(error, ApprovalRequiredError):
+        return "approval_required"
+    if isinstance(error, PolicyDeniedError):
+        return "policy_denied"
+    if isinstance(error, ToolLoopTimeoutError):
+        return "timeout"
+    if isinstance(error, ToolLoopLimitError):
+        return "limit"
+    return "error"
 
 
 class ToolLoop:
@@ -115,6 +134,265 @@ class ToolLoop:
         timeout_s: float | None = None,
     ) -> ToolLoopResult:
         return await self.run(request, context, timeout_s=timeout_s)
+
+    async def stream(
+        self,
+        request: ChatRequest,
+        context: ToolContext | None = None,
+        *,
+        timeout_s: float | None = None,
+    ) -> AsyncIterator[ToolStreamEvent]:
+        """Streaming loop: delta* → tool calls/results → done/error.
+
+        Ожидаемые ошибки цикла (policy/approval/limit/timeout/model) отдаются
+        событием ERROR с `result`, не исключением; sync `run` сохраняет raise.
+        """
+        effective_timeout = self._timeout_s if timeout_s is None else _validate_timeout(timeout_s)
+        state: dict[str, object] = {"steps": [], "usage": None, "iteration": 0}
+        try:
+            async with asyncio.timeout(effective_timeout):
+                async for event in self._stream_impl(request, context or ToolContext(), state):
+                    yield event
+        except TimeoutError:
+            result = self._error_result(
+                state,
+                stop_reason="timeout",
+                error=f"tool loop timed out after {effective_timeout}s",
+            )
+            raw_iteration = state.get("iteration", 0)
+            timed_out_iteration = raw_iteration if isinstance(raw_iteration, int) else 0
+            yield ToolStreamEvent(
+                kind=ToolStreamKind.ERROR,
+                iteration=max(1, timed_out_iteration),
+                error=result.error,
+                stop_reason=result.stop_reason,
+                result=result,
+            )
+
+    async def run_stream(
+        self,
+        request: ChatRequest,
+        context: ToolContext | None = None,
+        *,
+        timeout_s: float | None = None,
+    ) -> ToolLoopResult:
+        """Собрать streaming events в итоговый ToolLoopResult."""
+        final: ToolLoopResult | None = None
+        async for event in self.stream(request, context, timeout_s=timeout_s):
+            if event.result is not None:
+                final = event.result
+        if final is None:
+            raise ToolLoopError("tool stream ended without result")
+        return final
+
+    async def _stream_impl(
+        self,
+        request: ChatRequest,
+        context: ToolContext,
+        state: dict[str, object],
+    ) -> AsyncIterator[ToolStreamEvent]:
+        available_tools = request.tools or self._dispatcher.registry.tools
+        results: list[ToolResult] = list(request.tool_results)
+        current = replace(
+            request,
+            tools=tuple(available_tools),
+            tool_results=tuple(results),
+        )
+        steps: list[ToolStep] = []
+        usage: TokenUsage | None = None
+
+        for iteration in range(1, self._max_iterations + 1):
+            state["iteration"] = iteration
+            parts: list[str] = []
+            calls: list[ToolCall] = []
+            turn_usage: TokenUsage | None = None
+            try:
+                async for chunk in self._stream_chunks(current):
+                    if chunk.usage is not None:
+                        turn_usage = _add_usage(turn_usage, chunk.usage)
+                    if chunk.text:
+                        parts.append(chunk.text)
+                        yield ToolStreamEvent(
+                            kind=ToolStreamKind.DELTA,
+                            iteration=iteration,
+                            text=chunk.text,
+                            usage=chunk.usage,
+                        )
+                    for call in chunk.tool_calls:
+                        calls.append(call)
+                        yield ToolStreamEvent(
+                            kind=ToolStreamKind.TOOL_CALL,
+                            iteration=iteration,
+                            tool_call=call,
+                        )
+            except Exception as error:
+                usage = _add_usage(usage, turn_usage)
+                state["usage"] = usage
+                result = self._error_result(
+                    state,
+                    stop_reason=_stream_stop_reason(error),
+                    error=str(error),
+                    approval_id=getattr(error, "approval_id", None),
+                    usage=usage,
+                    iteration=iteration,
+                )
+                yield ToolStreamEvent(
+                    kind=ToolStreamKind.ERROR,
+                    iteration=iteration,
+                    error=result.error,
+                    approval_id=result.approval_id,
+                    stop_reason=result.stop_reason,
+                    result=result,
+                )
+                return
+
+            usage = _add_usage(usage, turn_usage)
+            state["usage"] = usage
+            if not calls:
+                text = "".join(parts)
+                if not text.strip():
+                    result = self._error_result(
+                        state,
+                        stop_reason="error",
+                        error="model stream returned no text",
+                        usage=usage,
+                        iteration=iteration,
+                    )
+                    yield ToolStreamEvent(
+                        kind=ToolStreamKind.ERROR,
+                        iteration=iteration,
+                        error=result.error,
+                        stop_reason=result.stop_reason,
+                        result=result,
+                    )
+                    return
+                reply = ResponderReply(text=text, usage=usage)
+                result = ToolLoopResult(
+                    reply=reply,
+                    steps=tuple(steps),
+                    iterations=iteration,
+                    usage=usage,
+                    stop_reason="final",
+                )
+                yield ToolStreamEvent(
+                    kind=ToolStreamKind.DONE,
+                    iteration=iteration,
+                    text=text,
+                    usage=usage,
+                    result=result,
+                )
+                return
+
+            if iteration >= self._max_iterations:
+                result = self._error_result(
+                    state,
+                    stop_reason="limit",
+                    error=f"tool loop exceeded max_iterations={self._max_iterations}",
+                    usage=usage,
+                    iteration=iteration,
+                )
+                yield ToolStreamEvent(
+                    kind=ToolStreamKind.ERROR,
+                    iteration=iteration,
+                    error=result.error,
+                    stop_reason=result.stop_reason,
+                    result=result,
+                )
+                return
+
+            for call in calls:
+                try:
+                    tool_result = await self._dispatcher.execute(call, context)
+                except Exception as error:
+                    result = self._error_result(
+                        state,
+                        stop_reason=_stream_stop_reason(error),
+                        error=str(error),
+                        approval_id=getattr(error, "approval_id", None),
+                        usage=usage,
+                        iteration=iteration,
+                    )
+                    yield ToolStreamEvent(
+                        kind=ToolStreamKind.ERROR,
+                        iteration=iteration,
+                        error=result.error,
+                        approval_id=result.approval_id,
+                        stop_reason=result.stop_reason,
+                        result=result,
+                    )
+                    return
+                steps.append(
+                    ToolStep(
+                        iteration=iteration,
+                        tool_call=call,
+                        tool_result=tool_result,
+                        model_text="".join(parts),
+                    )
+                )
+                state["steps"] = list(steps)
+                results.append(tool_result)
+                yield ToolStreamEvent(
+                    kind=ToolStreamKind.TOOL_RESULT,
+                    iteration=iteration,
+                    tool_call=call,
+                    tool_result=tool_result,
+                )
+            current = replace(current, tool_results=tuple(results))
+
+        result = self._error_result(
+            state,
+            stop_reason="limit",
+            error=f"tool loop exceeded max_iterations={self._max_iterations}",
+            usage=usage,
+            iteration=self._max_iterations,
+        )
+        yield ToolStreamEvent(
+            kind=ToolStreamKind.ERROR,
+            iteration=self._max_iterations,
+            error=result.error,
+            stop_reason=result.stop_reason,
+            result=result,
+        )
+
+    async def _stream_chunks(self, request: ChatRequest) -> AsyncIterator[StreamChunk]:
+        method = getattr(self._model, "stream", None)
+        if callable(method):
+            raw = method(request)
+            if inspect.isawaitable(raw):
+                raw = await raw
+            async for chunk in raw:
+                if not isinstance(chunk, StreamChunk):
+                    raise TypeError("model provider stream must yield StreamChunk")
+                yield chunk
+            return
+        reply = await self._complete(request)
+        yield StreamChunk(text=reply.text, usage=reply.usage, tool_calls=reply.tool_calls)
+
+    def _error_result(
+        self,
+        state: dict[str, object],
+        *,
+        stop_reason: str,
+        error: str | None,
+        approval_id: str | None = None,
+        usage: TokenUsage | None = None,
+        iteration: int | None = None,
+    ) -> ToolLoopResult:
+        raw_steps = state.get("steps", [])
+        steps = raw_steps if isinstance(raw_steps, list) else []
+        raw_usage = usage if usage is not None else state.get("usage")
+        raw_iteration = state.get("iteration", 1)
+        state_iteration = raw_iteration if isinstance(raw_iteration, int) else 1
+        iterations = iteration if iteration is not None else state_iteration
+        return ToolLoopResult(
+            reply=None,
+            steps=tuple(steps),
+            iterations=max(1, iterations),
+            usage=raw_usage if isinstance(raw_usage, TokenUsage) else None,
+            stop_reason=stop_reason,
+            error=error,
+            approval_id=approval_id,
+        )
 
     async def _run(self, request: ChatRequest, context: ToolContext) -> ToolLoopResult:
         available_tools = request.tools or self._dispatcher.registry.tools

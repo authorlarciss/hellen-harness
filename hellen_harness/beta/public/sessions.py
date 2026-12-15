@@ -444,6 +444,8 @@ class SessionService:
                         approval_id=approval_id,
                     ),
                 )
+                if tool_loop_result.reply is None:
+                    raise ResponderError("tool loop returned no final reply")
                 reply = tool_loop_result.reply
                 usage = tool_loop_result.usage
                 tool_steps = tool_loop_result.steps

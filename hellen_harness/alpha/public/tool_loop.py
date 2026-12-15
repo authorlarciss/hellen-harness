@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import StrEnum
 
 from hellen_harness.alpha.public.chat import ResponderReply
 from hellen_harness.alpha.public.tools import ToolCall, ToolResult
@@ -51,19 +52,20 @@ class ToolStep:
 
 @dataclass(frozen=True, slots=True)
 class ToolLoopResult:
-    """Итог model/tool loop после финального ответа модели."""
+    """Итог model/tool loop после финального ответа или ошибки."""
 
-    reply: ResponderReply
+    reply: ResponderReply | None = None
     steps: tuple[ToolStep, ...] = ()
     iterations: int = 1
     usage: TokenUsage | None = None
     stop_reason: str = "final"
     error: str | None = None
+    approval_id: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "steps", tuple(self.steps))
-        if not isinstance(self.reply, ResponderReply):
-            raise ValueError("tool loop result requires ResponderReply")
+        if self.reply is not None and not isinstance(self.reply, ResponderReply):
+            raise ValueError("tool loop result reply must be ResponderReply or None")
         if isinstance(self.iterations, bool) or not isinstance(self.iterations, int):
             raise ValueError("tool loop iterations must be an integer")
         if self.iterations < 1:
@@ -73,10 +75,10 @@ class ToolLoopResult:
 
     @property
     def text(self) -> str:
-        return self.reply.text
+        return self.reply.text if self.reply is not None else ""
 
     @property
-    def final_reply(self) -> ResponderReply:
+    def final_reply(self) -> ResponderReply | None:
         return self.reply
 
     @property
@@ -88,10 +90,58 @@ class ToolLoopResult:
         return tuple(step.tool_result for step in self.steps)
 
 
+class ToolStreamKind(StrEnum):
+    """Тип события streaming model/tool loop."""
+
+    DELTA = "delta"
+    TOOL_CALL = "tool_call"
+    TOOL_RESULT = "tool_result"
+    DONE = "done"
+    ERROR = "error"
+
+
+@dataclass(frozen=True, slots=True)
+class ToolStreamEvent:
+    """Одно событие streaming ToolLoop."""
+
+    kind: ToolStreamKind
+    iteration: int = 0
+    text: str = ""
+    tool_call: ToolCall | None = None
+    tool_result: ToolResult | None = None
+    usage: TokenUsage | None = None
+    result: ToolLoopResult | None = None
+    error: str | None = None
+    approval_id: str | None = None
+    stop_reason: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.kind, ToolStreamKind):
+            object.__setattr__(self, "kind", ToolStreamKind(self.kind))
+        if self.iteration < 0:
+            raise ValueError("tool stream iteration must be non-negative")
+        if self.kind is ToolStreamKind.DELTA and not self.text:
+            raise ValueError("delta event requires text")
+        if self.kind is ToolStreamKind.TOOL_CALL and self.tool_call is None:
+            raise ValueError("tool_call event requires tool_call")
+        if self.kind is ToolStreamKind.TOOL_RESULT and self.tool_result is None:
+            raise ValueError("tool_result event requires tool_result")
+        if self.kind is ToolStreamKind.ERROR and not self.error:
+            raise ValueError("error event requires error")
+        if self.kind is ToolStreamKind.DONE and self.result is None:
+            raise ValueError("done event requires result")
+
+    @property
+    def type(self) -> str:
+        return self.kind.value
+
+
 __all__ = [
     "ToolLoopError",
     "ToolLoopLimitError",
     "ToolLoopResult",
     "ToolLoopTimeoutError",
     "ToolStep",
+    "ToolStreamEvent",
+    "ToolStreamKind",
 ]
