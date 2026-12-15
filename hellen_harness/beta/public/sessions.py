@@ -97,6 +97,10 @@ class SessionService:
         self._heartbeat_interval_s = heartbeat_interval_s
         self._tool_loop = tool_loop
 
+    @property
+    def tool_loop(self) -> ToolLoop | None:
+        return self._tool_loop
+
     def _lease_keeper(self, session_id: SessionId, client_id: ClientId) -> SessionLeaseKeeper:
         return SessionLeaseKeeper(
             self._log,

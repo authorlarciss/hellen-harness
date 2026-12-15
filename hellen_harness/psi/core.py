@@ -11,11 +11,14 @@ from hellen_axis.psi.contracts.alpha import Entity
 from hellen_harness.beta.public.approvals import ApprovalRepository
 from hellen_harness.beta.public.context_config import ContextConfigRepository
 from hellen_harness.beta.public.line_state import LineStateRepository
+from hellen_harness.beta.public.models import ModelRegistry
 from hellen_harness.beta.public.orchestration import AgentOrchestrator
 from hellen_harness.beta.public.policy import PolicyEngine
 from hellen_harness.beta.public.range_summaries import RangeSummaryService
 from hellen_harness.beta.public.roles import RoleRepository
 from hellen_harness.beta.public.sessions import SessionService
+from hellen_harness.beta.public.tool_loop import ToolLoop
+from hellen_harness.beta.public.tools import ToolRegistry
 from hellen_harness.beta.public.usage import UsageRepository
 from hellen_harness.psi.contracts.alpha import (
     AgentHandle,
@@ -55,6 +58,9 @@ class AgentRuntime:
     sessions: SessionService
     range_summary_service: RangeSummaryService
     orchestrator: AgentOrchestrator
+    model_registry: ModelRegistry | None = None
+    tool_registry: ToolRegistry | None = None
+    tool_loop: ToolLoop | None = None
 
     async def put_role(self, spec: RoleSpec) -> Entity:
         return await self.roles.put_role(spec)

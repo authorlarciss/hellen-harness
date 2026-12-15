@@ -11,12 +11,14 @@ from hellen_agora.psi.contracts.delta import StorageAdapter
 from hellen_storage.psi.contracts.delta import StorageResolver
 
 from hellen_harness.alpha.public.archive_type import manifest
+from hellen_harness.alpha.public.models import EchoModelProvider
 from hellen_harness.alpha.public.tools import EchoTool
 from hellen_harness.beta.public.approvals import ApprovalRepository
 from hellen_harness.beta.public.archive_log import ArchiveSessionLog
 from hellen_harness.beta.public.archive_sessions import ArchiveSessionStore
 from hellen_harness.beta.public.context_config import ContextConfigRepository
 from hellen_harness.beta.public.line_state import LineStateRepository
+from hellen_harness.beta.public.models import ModelRegistry
 from hellen_harness.beta.public.orchestration import AgentOrchestrator
 from hellen_harness.beta.public.policy import PolicyEngine
 from hellen_harness.beta.public.range_summaries import RangeSummaryService
@@ -46,6 +48,9 @@ async def build_runtime(
     model_provider: IModelProvider | None = None,
     tool_dispatcher: ToolDispatcher | ToolRegistry | None = None,
     tool_loop: ToolLoop | None = None,
+    discover_plugins: bool = False,
+    model_registry: ModelRegistry | None = None,
+    tool_registry: ToolRegistry | None = None,
     clock: Callable[[], datetime] = _clock,
 ) -> AgentRuntime:
     """Собрать рантайм; схема ролей дополняется при первом запуске."""
@@ -72,12 +77,61 @@ async def build_runtime(
     await summaries.ensure_schema()
     policy = PolicyEngine(roles)
     resolver = AgentResolver()
-    if tool_loop is None and model_provider is not None:
-        dispatcher: ToolDispatcher | ToolRegistry = (
-            tool_dispatcher
-            if tool_dispatcher is not None
-            else ToolDispatcher(ToolRegistry(builtins=[EchoTool()]))
+    plugin_mode = (
+        discover_plugins
+        or model_provider is not None
+        or model_registry is not None
+        or tool_dispatcher is not None
+        or tool_registry is not None
+        or tool_loop is not None
+    )
+    if model_registry is None and plugin_mode:
+        model_registry = ModelRegistry(
+            entry_points_iter=None if discover_plugins else [],
+            builtins=[EchoModelProvider()],
         )
+    if plugin_mode and tool_loop is None:
+        if isinstance(tool_dispatcher, ToolDispatcher):
+            dispatcher = tool_dispatcher
+            if tool_registry is None:
+                tool_registry = dispatcher.registry
+        else:
+            if tool_registry is None:
+                if isinstance(tool_dispatcher, ToolRegistry) and len(tool_dispatcher) > 0:
+                    tool_registry = tool_dispatcher
+                else:
+                    tool_registry = ToolRegistry(
+                        entry_points_iter=None if discover_plugins else [],
+                        builtins=[EchoTool()],
+                    )
+            elif len(tool_registry) == 0:
+                tool_registry = ToolRegistry(
+                    entry_points_iter=None if discover_plugins else [],
+                    builtins=[EchoTool()],
+                )
+            dispatcher = ToolDispatcher(tool_registry)
+        if model_provider is None:
+            if model_registry is not None:
+                selected = next(
+                    (
+                        item.provider
+                        for item in model_registry.available
+                        if item.provider is not None and item.manifest.provider_id != "echo"
+                    ),
+                    None,
+                )
+                if selected is None and model_registry is not None:
+                    selected = next(
+                        (
+                            item.provider
+                            for item in model_registry.available
+                            if item.provider is not None
+                        ),
+                        None,
+                    )
+                model_provider = selected
+            if model_provider is None:
+                model_provider = EchoModelProvider()
         tool_loop = ToolLoop(model_provider, dispatcher)
     sessions = SessionService(
         session_log,
@@ -112,6 +166,9 @@ async def build_runtime(
         sessions=sessions,
         range_summary_service=range_summaries,
         orchestrator=orchestrator,
+        model_registry=model_registry,
+        tool_registry=tool_registry,
+        tool_loop=tool_loop,
     )
 
 

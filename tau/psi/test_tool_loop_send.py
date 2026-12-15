@@ -10,6 +10,8 @@ import pytest
 
 from hellen_harness.psi.bootstrap import build_runtime
 from hellen_harness.psi.contracts.alpha import (
+    MODEL_ENTRY_GROUP,
+    TOOL_ENTRY_GROUP,
     ApprovalRequiredError,
     ChatRequest,
     EchoModelProvider,
@@ -25,7 +27,12 @@ from hellen_harness.psi.contracts.alpha import (
     ToolRisk,
     ToolSpec,
 )
-from hellen_harness.psi.contracts.beta import ToolDispatcher, ToolLoop, ToolRegistry
+from hellen_harness.psi.contracts.beta import (
+    ModelRegistry,
+    ToolDispatcher,
+    ToolLoop,
+    ToolRegistry,
+)
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -215,3 +222,73 @@ async def test_send_steps_persist_after_json_reopen(tmp_path: Path) -> None:
     assert persisted[0].tool_call.arguments == {"text": "hi"}
     assert persisted[0].tool_result.output == "echo: hi"
     assert persisted[0].model_text == ""
+
+
+class FakePoint:
+    def __init__(self, name: str, group: str, loaded: Any) -> None:
+        self.name = name
+        self.group = group
+        self._loaded = loaded
+
+    def load(self) -> Any:
+        return self._loaded
+
+
+async def test_build_runtime_discover_plugins_builtins(tmp_path: Path) -> None:
+    runtime = await _runtime_with_role(tmp_path, discover_plugins=True)
+    assert runtime.tool_loop is not None
+    assert runtime.model_registry is not None
+    assert runtime.tool_registry is not None
+    assert [item.manifest.key for item in runtime.model_registry.available] == ["echo/echo-1"]
+    assert [spec.name for spec in runtime.tool_registry.tools] == ["echo"]
+    session = await runtime.create_session("role-dev", cwd="/work")
+    result = await runtime.send(session.id, "hello")
+    assert result.agent_turn.text == "echo: hello"
+    assert result.tool_loop is not None
+
+
+async def test_build_runtime_uses_discovered_registries(tmp_path: Path) -> None:
+    provider = ScriptedProvider(
+        [
+            ResponderReply(
+                text="",
+                tool_calls=(ToolCall(id="c-reg", name="echo", arguments={"text": "registry"}),),
+            ),
+            ResponderReply(text="registry-final"),
+        ]
+    )
+    model_registry = ModelRegistry(
+        [FakePoint(name="scripted", group=MODEL_ENTRY_GROUP, loaded=provider)],
+        builtins=[],
+    )
+    tool_registry = ToolRegistry(
+        [FakePoint(name="echo-remote", group=TOOL_ENTRY_GROUP, loaded=EchoTool())],
+        builtins=[],
+    )
+    runtime = await _runtime_with_role(
+        tmp_path,
+        responder=FailResponder(),
+        model_registry=model_registry,
+        tool_registry=tool_registry,
+    )
+    assert runtime.tool_registry is tool_registry
+    session = await runtime.create_session("role-dev", cwd="/work")
+    result = await runtime.send(session.id, "hello")
+    assert result.agent_turn.text == "registry-final"
+    assert result.tool_steps[0].tool_call.name == "echo"
+    assert result.tool_steps[0].tool_result.output == "echo: registry"
+    assert provider.requests[0].tools[0].name == "echo"
+    assert await runtime.steps(session.id, turn_id=result.agent_turn.id) == result.tool_steps
+
+
+async def test_build_runtime_falls_back_to_echo_when_registries_empty(tmp_path: Path) -> None:
+    runtime = await _runtime_with_role(
+        tmp_path,
+        model_registry=ModelRegistry(builtins=[]),
+        tool_registry=ToolRegistry(builtins=[]),
+    )
+    assert runtime.tool_loop is not None
+    assert [spec.name for spec in runtime.tool_registry.tools] == ["echo"]
+    session = await runtime.create_session("role-dev", cwd="/work")
+    result = await runtime.send(session.id, "hello")
+    assert result.agent_turn.text == "echo: hello"
