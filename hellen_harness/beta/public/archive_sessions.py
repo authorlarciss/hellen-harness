@@ -1,0 +1,302 @@
+"""ArchiveEngine-backed SessionStore (узкий срез, без замены ledger)."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import UTC, datetime
+
+from hellen_agora.psi.contracts.alpha import (
+    ArchiveActor,
+    ArchiveScope,
+    CommandContext,
+)
+from hellen_agora.psi.contracts.beta import ArchiveEngine
+from hellen_alphabet.psi.contracts.alpha import Actor, Capability, Kind, Provenance
+from hellen_axis.psi.contracts.alpha import (
+    CategoricalValue,
+    DateValue,
+    DomainError,
+    Entity,
+    EntityId,
+    FacetValue,
+    MeasurableValue,
+    ReferenceValue,
+    TextValue,
+)
+from hellen_ledger.psi.contracts.alpha import (
+    Budget,
+    ContextMode,
+    Session,
+    SessionId,
+    Turn,
+    TurnAuthor,
+    TurnId,
+)
+
+SESSION_KIND = Kind("hellen.agent.session")
+TURN_KIND = Kind("hellen.agent.turn")
+_SESSION = "hellen.agent.session"
+_TURN = "hellen.agent.turn"
+_EDITABLE = frozenset({Capability.EDITABLE})
+_USER_CONTEXT = CommandContext(
+    actor=ArchiveActor.USER,
+    scopes=frozenset(
+        {
+            ArchiveScope.READ,
+            ArchiveScope.WRITE,
+            ArchiveScope.APPEND,
+            ArchiveScope.DELETE,
+        }
+    ),
+)
+_AGENT_CONTEXT = CommandContext(
+    actor=ArchiveActor.AGENT,
+    scopes=frozenset({ArchiveScope.READ, ArchiveScope.APPEND}),
+)
+
+
+class ArchiveSessionStoreError(RuntimeError):
+    """Ошибка archive-backed session store."""
+
+
+def _clock() -> datetime:
+    return datetime.now(UTC)
+
+
+def _ms(value: datetime) -> int:
+    return int(value.timestamp() * 1000)
+
+
+def _dt(value: int) -> datetime:
+    return datetime.fromtimestamp(value / 1000, tz=UTC)
+
+
+def _text(entity: Entity, axis: str) -> str | None:
+    values = entity.facets.get(axis, ())
+    if not values:
+        return None
+    value = values[0]
+    return value.value if isinstance(value, TextValue) else None
+
+
+def _categorical(entity: Entity, axis: str) -> str | None:
+    values = entity.facets.get(axis, ())
+    if not values:
+        return None
+    value = values[0]
+    return value.value if isinstance(value, CategoricalValue) else None
+
+
+def _number(entity: Entity, axis: str) -> int | None:
+    values = entity.facets.get(axis, ())
+    if not values:
+        return None
+    value = values[0]
+    return int(value.value) if isinstance(value, MeasurableValue) else None
+
+
+def _date(entity: Entity, axis: str) -> datetime | None:
+    values = entity.facets.get(axis, ())
+    if not values:
+        return None
+    value = values[0]
+    return _dt(value.value) if isinstance(value, DateValue) else None
+
+
+def _reference(entity: Entity, axis: str) -> str | None:
+    values = entity.facets.get(axis, ())
+    if not values:
+        return None
+    value = values[0]
+    return str(value.target) if isinstance(value, ReferenceValue) else None
+
+
+def _facets(entity: Entity) -> dict[str, tuple[FacetValue, ...]]:
+    return entity.facets
+
+
+class ArchiveSessionStore:
+    """Session/Turn поверх ArchiveEngine + hellen-storage.
+
+    Не заменяет SessionService/ledger: это отдельный адаптер для
+    постепенной миграции harness на canonical `hellen.agent.*` axes.
+    """
+
+    def __init__(self, engine: ArchiveEngine, *, clock: Callable[[], datetime] = _clock) -> None:
+        self._engine = engine
+        self._clock = clock
+
+    async def ensure_schema(self) -> tuple[str, ...]:
+        """Sync manifest axes/policies into storage schema."""
+        return tuple(await self._engine.sync_manifests())
+
+    async def create_session(self, session: Session) -> Session:
+        entity = self._session_entity(session)
+        errors = await self._engine.put(entity, _USER_CONTEXT, expected_rev=0)
+        _raise_errors(errors, "session")
+        stored = await self._engine.get(entity.id)
+        if stored is None or stored.kind != SESSION_KIND:
+            raise ArchiveSessionStoreError("session disappeared after write")
+        return self._session_from_entity(stored)
+
+    async def get_session(self, session_id: SessionId) -> Session | None:
+        entity = await self._engine.get(EntityId(str(session_id)))
+        if entity is None or entity.kind != SESSION_KIND or entity.deleted_at is not None:
+            return None
+        return self._session_from_entity(entity)
+
+    async def list_sessions(self) -> tuple[Session, ...]:
+        entities = await self._engine.list()
+        sessions = [
+            self._session_from_entity(entity)
+            for entity in entities
+            if entity.kind == SESSION_KIND and entity.deleted_at is None
+        ]
+        sessions.sort(key=lambda item: (item.created_at, str(item.id)))
+        return tuple(sessions)
+
+    async def append_turn(self, turn: Turn) -> Turn:
+        existing = await self.history(turn.session_id)
+        entity = self._turn_entity(turn, seq=len(existing) + 1)
+        errors = await self._engine.append(entity, _AGENT_CONTEXT)
+        _raise_errors(errors, "turn")
+        stored = await self._engine.get(entity.id)
+        if stored is None or stored.kind != TURN_KIND:
+            raise ArchiveSessionStoreError("turn disappeared after write")
+        return self._turn_from_entity(stored)
+
+    async def history(self, session_id: SessionId) -> tuple[Turn, ...]:
+        entities = await self._engine.list()
+        indexed: list[tuple[int, Turn]] = []
+        for entity in entities:
+            if entity.kind != TURN_KIND:
+                continue
+            if _reference(entity, "hellen.agent.turn_session") != str(session_id):
+                continue
+            indexed.append(
+                (_number(entity, "hellen.agent.turn_seq") or 0, self._turn_from_entity(entity))
+            )
+        indexed.sort(key=lambda item: (item[0], item[1].created_at, str(item[1].id)))
+        return tuple(turn for _, turn in indexed)
+
+    def _session_entity(self, session: Session) -> Entity:
+        facets: dict[str, tuple[FacetValue, ...]] = {
+            "hellen.agent.session_role": (TextValue(value=session.role),),
+            "hellen.agent.session_cwd": (TextValue(value=session.cwd),),
+            "hellen.agent.session_context_mode": (
+                CategoricalValue(value=session.context_mode.value),
+            ),
+            "hellen.agent.session_created_at": (DateValue(value=_ms(session.created_at)),),
+            "hellen.agent.session_updated_at": (DateValue(value=_ms(self._clock())),),
+        }
+        if session.project:
+            facets["hellen.agent.session_project"] = (TextValue(value=session.project),)
+        if session.parent_session is not None:
+            facets["hellen.agent.session_parent"] = (
+                ReferenceValue(target=EntityId(str(session.parent_session))),
+            )
+        if session.role_rev is not None:
+            facets["hellen.agent.session_role_rev"] = (
+                MeasurableValue(value=float(session.role_rev)),
+            )
+        if session.budget is not None:
+            for axis, value in (
+                ("hellen.agent.session_budget_turns", session.budget.turns),
+                ("hellen.agent.session_budget_tokens_in", session.budget.tokens_in),
+                ("hellen.agent.session_budget_minutes", session.budget.minutes),
+            ):
+                if value is not None:
+                    facets[axis] = (MeasurableValue(value=float(value)),)
+        return Entity(
+            id=EntityId(str(session.id)),
+            kind=SESSION_KIND,
+            provenance=Provenance(actor=Actor.USER, source="harness", at=session.created_at),
+            capabilities=_EDITABLE,
+            facets=facets,
+        )
+
+    def _session_from_entity(self, entity: Entity) -> Session:
+        role = _text(entity, "hellen.agent.session_role")
+        cwd = _text(entity, "hellen.agent.session_cwd")
+        created_at = _date(entity, "hellen.agent.session_created_at")
+        if role is None or cwd is None or created_at is None:
+            raise ArchiveSessionStoreError(f"session {entity.id!r}: missing required axes")
+        mode = (
+            _categorical(entity, "hellen.agent.session_context_mode") or ContextMode.DYNAMIC.value
+        )
+        budget_values = {
+            "turns": _number(entity, "hellen.agent.session_budget_turns"),
+            "tokens_in": _number(entity, "hellen.agent.session_budget_tokens_in"),
+            "minutes": _number(entity, "hellen.agent.session_budget_minutes"),
+        }
+        budget = (
+            Budget(**budget_values)
+            if any(value is not None for value in budget_values.values())
+            else None
+        )
+        parent_text = _reference(entity, "hellen.agent.session_parent")
+        return Session(
+            id=SessionId(str(entity.id)),
+            role=role,
+            cwd=cwd,
+            project=_text(entity, "hellen.agent.session_project"),
+            context_mode=ContextMode(mode),
+            parent_session=SessionId(parent_text) if parent_text is not None else None,
+            role_rev=_number(entity, "hellen.agent.session_role_rev"),
+            budget=budget,
+            created_at=created_at,
+        )
+
+    def _turn_entity(self, turn: Turn, *, seq: int) -> Entity:
+        author = turn.author.value
+        facets: dict[str, tuple[FacetValue, ...]] = {
+            "hellen.agent.turn_session": (ReferenceValue(target=EntityId(str(turn.session_id))),),
+            "hellen.agent.turn_author": (CategoricalValue(value=author),),
+            "hellen.agent.turn_text": (TextValue(value=turn.text),),
+            "hellen.agent.turn_seq": (MeasurableValue(value=float(seq)),),
+            "hellen.agent.turn_branch": (TextValue(value=str(turn.branch)),),
+            "hellen.agent.turn_created_at": (DateValue(value=_ms(turn.created_at)),),
+        }
+        if turn.parent_id is not None:
+            facets["hellen.agent.turn_parent"] = (
+                ReferenceValue(target=EntityId(str(turn.parent_id))),
+            )
+        if turn.frame_id is not None:
+            facets["hellen.agent.turn_frame_id"] = (TextValue(value=turn.frame_id),)
+        actor = Actor.USER if turn.author is TurnAuthor.USER else Actor.AGENT
+        return Entity(
+            id=EntityId(str(turn.id)),
+            kind=TURN_KIND,
+            provenance=Provenance(actor=actor, source="harness", at=turn.created_at),
+            capabilities=_EDITABLE,
+            facets=facets,
+        )
+
+    def _turn_from_entity(self, entity: Entity) -> Turn:
+        session_text = _reference(entity, "hellen.agent.turn_session")
+        author = _categorical(entity, "hellen.agent.turn_author")
+        text = _text(entity, "hellen.agent.turn_text")
+        created_at = _date(entity, "hellen.agent.turn_created_at")
+        if session_text is None or author is None or text is None or created_at is None:
+            raise ArchiveSessionStoreError(f"turn {entity.id!r}: missing required axes")
+        branch_text = _text(entity, "hellen.agent.turn_branch") or "0"
+        parent_text = _reference(entity, "hellen.agent.turn_parent")
+        return Turn(
+            id=TurnId(str(entity.id)),
+            session_id=SessionId(session_text),
+            author=TurnAuthor(author),
+            text=text,
+            created_at=created_at,
+            parent_id=TurnId(parent_text) if parent_text is not None else None,
+            branch=int(branch_text),
+            frame_id=_text(entity, "hellen.agent.turn_frame_id"),
+        )
+
+
+def _raise_errors(errors: list[DomainError], what: str) -> None:
+    if errors:
+        codes = ", ".join(str(getattr(error, "code", error)) for error in errors)
+        raise ArchiveSessionStoreError(f"{what} rejected: {codes}")
+
+
+__all__ = ["ArchiveSessionStore", "ArchiveSessionStoreError"]

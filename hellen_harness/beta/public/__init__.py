@@ -5,6 +5,10 @@ from __future__ import annotations
 from hellen_harness.beta.public.approvals import APPROVAL_AXES as APPROVAL_AXES
 from hellen_harness.beta.public.approvals import KIND_APPROVAL as KIND_APPROVAL
 from hellen_harness.beta.public.approvals import ApprovalRepository as ApprovalRepository
+from hellen_harness.beta.public.archive_sessions import ArchiveSessionStore as ArchiveSessionStore
+from hellen_harness.beta.public.archive_sessions import (
+    ArchiveSessionStoreError as ArchiveSessionStoreError,
+)
 from hellen_harness.beta.public.context import assemble_prompt as assemble_prompt
 from hellen_harness.beta.public.context import assemble_range_prompt as assemble_range_prompt
 from hellen_harness.beta.public.context_config import CONTEXT_AXES as CONTEXT_AXES
@@ -47,6 +51,8 @@ __all__ = [
     "APPROVAL_AXES",
     "KIND_APPROVAL",
     "ApprovalRepository",
+    "ArchiveSessionStore",
+    "ArchiveSessionStoreError",
     "KIND_POLICY",
     "KIND_ROLE",
     "POLICY_AXES",

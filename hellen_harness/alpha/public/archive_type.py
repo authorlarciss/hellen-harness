@@ -61,6 +61,10 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
         kind=AxisKind.REFERENCE,
         target=Kind("hellen.agent.model_profile"),
     ),
+    AxisDefinition(name="session_role_rev", kind=AxisKind.MEASURABLE),
+    AxisDefinition(name="session_budget_turns", kind=AxisKind.MEASURABLE),
+    AxisDefinition(name="session_budget_tokens_in", kind=AxisKind.MEASURABLE),
+    AxisDefinition(name="session_budget_minutes", kind=AxisKind.MEASURABLE),
     AxisDefinition(name="session_created_at", kind=AxisKind.DATE, sortable=True),
     AxisDefinition(name="session_updated_at", kind=AxisKind.DATE, sortable=True),
     # Exchange
@@ -102,6 +106,7 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
     AxisDefinition(name="turn_text", kind=AxisKind.TEXT, searchable=True),
     AxisDefinition(name="turn_seq", kind=AxisKind.MEASURABLE, sortable=True),
     AxisDefinition(name="turn_branch", kind=AxisKind.TEXT),
+    AxisDefinition(name="turn_frame_id", kind=AxisKind.TEXT),
     AxisDefinition(name="turn_created_at", kind=AxisKind.DATE, sortable=True),
     # Step
     AxisDefinition(
