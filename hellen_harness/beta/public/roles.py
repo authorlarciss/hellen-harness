@@ -21,7 +21,7 @@ from hellen_axis.psi.contracts.alpha import (
     StorageSchema,
     TextValue,
 )
-from hellen_axis.psi.contracts.delta import IStorageEngine
+from hellen_storage.psi.contracts.alpha import IStorageEngine
 
 from hellen_harness.psi.contracts.alpha import PolicySpec, RoleSpec, RoleStoreError
 

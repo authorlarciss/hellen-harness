@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import pytest
 from hellen_alphabet.psi.contracts.alpha import Actor
-from hellen_axis.psi.contracts.delta import DeltaResolver
 from hellen_ledger.psi.contracts.alpha import ContextMode
+from hellen_storage.psi.contracts.delta import StorageResolver
 
 from hellen_harness.beta.public.approvals import ApprovalRepository
 from hellen_harness.psi.contracts.alpha import ApprovalStatus, PolicyDeniedError
 
 
 async def repository() -> ApprovalRepository:
-    approvals = ApprovalRepository(DeltaResolver().make_memory_storage())
+    approvals = ApprovalRepository(StorageResolver().make_memory_storage())
     await approvals.ensure_schema()
     return approvals
 

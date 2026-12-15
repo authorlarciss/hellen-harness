@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-from hellen_axis.psi.contracts.delta import DeltaResolver
 from hellen_ledger.psi.contracts.alpha import SessionId, TurnId
+from hellen_storage.psi.contracts.delta import StorageResolver
 
 from hellen_harness.beta.public.usage import UsageRepository
 from hellen_harness.psi.contracts.alpha import TokenUsage
 
 
 async def test_usage_records_and_sums_per_session() -> None:
-    usage = UsageRepository(DeltaResolver().make_memory_storage())
+    usage = UsageRepository(StorageResolver().make_memory_storage())
     await usage.ensure_schema()
     session = SessionId("s-1")
     await usage.record(session, TurnId("t-1"), TokenUsage(2, 3, 5))

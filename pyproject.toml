@@ -14,6 +14,7 @@ dependencies = [
     "hellen-alphabet>=0.1,<0.2",
     "hellen-axis>=0.1,<0.2",
     "hellen-ledger>=0.1,<0.2",
+    "hellen-storage>=0.1,<0.2",
 ]
 
 [project.optional-dependencies]
@@ -30,6 +31,7 @@ dev = [
 hellen-alphabet = { path = "../hellen-alphabet", editable = true }
 hellen-axis = { path = "../hellen-axis", editable = true }
 hellen-ledger = { path = "../hellen-ledger", editable = true }
+hellen-storage = { path = "../hellen-storage", editable = true }
 
 [tool.setuptools.dynamic]
 version = { attr = "hellen_harness.mu.public.__version__" }
@@ -64,7 +66,7 @@ known-first-party = ["hellen_harness"]
 [tool.mypy]
 python_version = "3.13"
 strict = true
-mypy_path = [".", "../hellen-alphabet", "../hellen-axis", "../hellen-ledger"]
+mypy_path = [".", "../hellen-alphabet", "../hellen-axis", "../hellen-ledger", "../hellen-storage"]
 show_error_codes = true
 pretty = true
 

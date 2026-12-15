@@ -8,7 +8,6 @@ from typing import Any
 
 from hellen_alphabet.psi.contracts.alpha import Actor
 from hellen_axis.psi.contracts.alpha import Entity
-from hellen_axis.psi.contracts.iota import facet_to_data
 from hellen_ledger.psi.contracts.alpha import (
     Budget,
     ContextMode,
@@ -19,6 +18,7 @@ from hellen_ledger.psi.contracts.alpha import (
     Turn,
     TurnId,
 )
+from hellen_storage.psi.contracts.iota import facet_to_data
 
 from hellen_harness.psi.contracts.alpha import (
     AgentError,

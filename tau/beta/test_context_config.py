@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-from hellen_axis.psi.contracts.delta import DeltaResolver
 from hellen_ledger.psi.contracts.alpha import ContextMode, SessionId
+from hellen_storage.psi.contracts.delta import StorageResolver
 
 from hellen_harness.beta.public.context_config import ContextConfigRepository
 from hellen_harness.psi.contracts.alpha import ContextSettings
 
 
 async def test_context_settings_roundtrip() -> None:
-    repo = ContextConfigRepository(DeltaResolver().make_memory_storage())
+    repo = ContextConfigRepository(StorageResolver().make_memory_storage())
     await repo.ensure_schema()
     session = SessionId("s-1")
     default = await repo.get(session, ContextMode.DYNAMIC)

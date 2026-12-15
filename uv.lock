@@ -254,39 +254,6 @@ wheels = [
 ]
 
 [[package]]
-name = "hellen-harness"
-source = { editable = "." }
-dependencies = [
-    { name = "hellen-alphabet" },
-    { name = "hellen-axis" },
-    { name = "hellen-ledger" },
-]
-
-[package.optional-dependencies]
-dev = [
-    { name = "import-linter" },
-    { name = "mypy" },
-    { name = "pytest" },
-    { name = "pytest-asyncio" },
-    { name = "pytest-cov" },
-    { name = "ruff" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "hellen-alphabet", editable = "../hellen-alphabet" },
-    { name = "hellen-axis", editable = "../hellen-axis" },
-    { name = "hellen-ledger", editable = "../hellen-ledger" },
-    { name = "import-linter", marker = "extra == 'dev'", specifier = ">=2.0" },
-    { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.10" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
-    { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.24" },
-    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
-]
-provides-extras = ["dev"]
-
-[[package]]
 name = "hellen-alphabet"
 source = { editable = "../hellen-alphabet" }
 
@@ -321,6 +288,41 @@ requires-dist = [
 provides-extras = ["dev"]
 
 [[package]]
+name = "hellen-harness"
+source = { editable = "." }
+dependencies = [
+    { name = "hellen-alphabet" },
+    { name = "hellen-axis" },
+    { name = "hellen-ledger" },
+    { name = "hellen-storage" },
+]
+
+[package.optional-dependencies]
+dev = [
+    { name = "import-linter" },
+    { name = "mypy" },
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+    { name = "pytest-cov" },
+    { name = "ruff" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "hellen-alphabet", editable = "../hellen-alphabet" },
+    { name = "hellen-axis", editable = "../hellen-axis" },
+    { name = "hellen-ledger", editable = "../hellen-ledger" },
+    { name = "hellen-storage", editable = "../hellen-storage" },
+    { name = "import-linter", marker = "extra == 'dev'", specifier = ">=2.0" },
+    { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.10" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
+    { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.24" },
+    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0" },
+    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
+]
+provides-extras = ["dev"]
+
+[[package]]
 name = "hellen-ledger"
 source = { editable = "../hellen-ledger" }
 dependencies = [
@@ -330,6 +332,27 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "hellen-alphabet", editable = "../hellen-alphabet" },
+    { name = "import-linter", marker = "extra == 'dev'", specifier = ">=2.0" },
+    { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.10" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
+    { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.24" },
+    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0" },
+    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
+]
+provides-extras = ["dev"]
+
+[[package]]
+name = "hellen-storage"
+source = { editable = "../hellen-storage" }
+dependencies = [
+    { name = "hellen-alphabet" },
+    { name = "hellen-axis" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "hellen-alphabet", editable = "../hellen-alphabet" },
+    { name = "hellen-axis", editable = "../hellen-axis" },
     { name = "import-linter", marker = "extra == 'dev'", specifier = ">=2.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.10" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },

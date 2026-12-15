@@ -6,8 +6,8 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
-from hellen_axis.psi.contracts.delta import DeltaResolver
 from hellen_ledger.psi.bootstrap import build_ledger
+from hellen_storage.psi.contracts.delta import StorageResolver
 
 from hellen_harness.beta.public.approvals import ApprovalRepository
 from hellen_harness.beta.public.context_config import ContextConfigRepository
@@ -37,7 +37,7 @@ async def build_runtime(
 ) -> AgentRuntime:
     """Собрать рантайм; схема ролей дополняется при первом запуске."""
     ledger = build_ledger(ledger_root)
-    storage = DeltaResolver().make_json_storage(model_root)
+    storage = StorageResolver().make_json_storage(model_root)
     roles = RoleRepository(storage, clock=clock)
     await roles.ensure_schema()
     approvals = ApprovalRepository(storage, clock=clock)
