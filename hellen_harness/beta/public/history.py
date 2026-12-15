@@ -1,7 +1,4 @@
-"""Линия сессии и типизированное чтение LogRecord.
-
-Локальные helpers, перенесённые из hellen-ledger для harness.
-"""
+"""Линия сессии и типизированное чтение LogRecord."""
 
 from __future__ import annotations
 

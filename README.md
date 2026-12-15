@@ -75,12 +75,12 @@ optional `approval_id`), `GET /api/v1/agent/sessions/{id}/turns`,
 
 ## Динамический контекст
 
-Статическая история не затирается: каждый турн остаётся в ledger. Агент
+Статическая история не затирается: каждый турн остаётся в archive storage. Агент
 может записать **выжимку турна** (`DynTurn`) — новую запись с `supersedes`,
 а не правку старой. На следующем шаге prompt берёт `[summary]` вместо
-исходного текста этого турна; остальные турны остаются как есть. Fallback-
-выжимка ledger (1:1) для prompt не используется — пока agent-выжимки нет,
-виден исходный турн.
+исходного текста этого турна; остальные турны остаются как есть.
+Fallback-выжимка archive storage (1:1) для prompt не используется — пока
+agent-выжимки нет, виден исходный турн.
 
 ```bash
 python -m hellen_harness.main ... summary write --session <s> --turn <t> --text "кратко"
@@ -129,7 +129,7 @@ Prompt заменяет диапазон на `[range summary]`. Автомат�
   `tokens_in` проверяется перед send/stream и суммируется по сессии;
 - сессия: `role` — адрес `hellen://axis/entity/<id>`, `role_rev` — снимок;
 - чат: user-turn → prompt/`frame_id` → agent-turn; usage пишется в модель;
-  в dynamic-сессии ledger пишет fallback-выжимку;
+  в dynamic-сессии archive storage пишет fallback-выжимку;
 - стриминг: SSE `user` → `delta*` → `done`; lease держится до `done`;
 - lease: запись только держателем, освобождается после цикла;
 - CLI: роли, политики, сессии, чат, история;

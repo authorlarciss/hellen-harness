@@ -3,13 +3,14 @@
 ## Назначение
 
 `hellen-harness` — рантайм: создаёт сессию с ролью/политикой, ведёт чат-цикл
-и пишет турны в летопись. Он не является UI и не является летописью: роль
-берётся из модели, факт — в ledger, клиент — снаружи.
+и пишет турны в archive storage. Он не является UI и не является летописью:
+роль берётся из модели, факт — в archive storage, клиент — снаружи.
 
 Границы:
 
 - модель (`hellen-axis`) хранит `kind=role`/`kind=policy`;
-- летопись (`hellen-ledger`) хранит сессию/турны/lease;
+- archive storage (`hellen.agent` / `ArchiveEngine` + `hellen-storage`) хранит сессию/турны/dyn;
+- lease пока in-memory в `ArchiveSessionLog`;
 - рантайм связывает их, но не импортирует внутренности;
 - responder — сменный порт; первый — `EchoResponder`.
 
@@ -19,11 +20,11 @@
 |---|---|
 | `alpha` | DTO: `RoleSpec`, `PolicySpec`, `PolicyDecision`, `ChatRequest/Result`, ошибки |
 | `beta` | правила: `RoleRepository`, `PolicyEngine`, `ApprovalRepository`, `SessionService` |
-| `delta` | порты `ISessionLog`/`IResponder`, `LedgerSessionLog`, echo/command, резолвер |
+| `delta` | порты `ISessionLog`/`IResponder`, echo/command, резолвер |
 | `epsilon` | независимые сервисы (каркас) |
 | `gamma` | CLI |
 | `iota` | `frame_id` |
-| `mu` | версия и контракты axis/ledger |
+| `mu` | версия и контракты axis/harness |
 | `sigma` | журналирование |
 | `zeta` | эксперименты (каркас) |
 | `psi` | `AgentRuntime`, bootstrap, контракты |
@@ -56,7 +57,7 @@
 1. роль по `id`; нет — `RoleNotFoundError`;
 2. policy-check; deny/approval — ошибка;
 3. `Session(role=<address>, role_rev=<rev>, budget=decision.budget)`;
-4. запись в ledger.
+4. запись в archive storage.
 
 `send`:
 
@@ -70,7 +71,7 @@
 8. release lease в `finally`.
 
 Падение responder'а оставляет user-turn и освобождает lease — это факт,
-а не транзакция. Полная компенсация/эффекты — долг ledger.
+а не транзакция. Полная компенсация/эффекты — долг harness.
 
 ## Approvals
 
@@ -96,7 +97,7 @@ Approval — данные модели, не UI-состояние; список
 `DynTurn` — выжимка одного статического турна. Запись append-only:
 `write_dyn` создаёт новую запись с `supersedes`, старый турн не меняется.
 `assemble_prompt` строит карту `static_turn_id → active dyn` **только для
-author=AGENT**; fallback-выжимки ledger игнорируются, чтобы не подменять
+author=AGENT**; fallback-выжимки archive storage игнорируются, чтобы не подменять
 сырой текст усечённой копией.
 
 Prompt-строка: `user [summary]: ...` вместо `user: ...`; остальные турны
@@ -162,7 +163,7 @@ send/stream считается сумма по сессии; если `session.b
 `assemble_prompt` (beta) строит детерминированный текст: шапка роли
 (адрес/ревизия, cwd/project, model/tools/max_depth, persona), активные пины,
 эффекты (kind/path/undo), история турнов, текущий user-turn. Пины/эффекты
-читаются из тех же ledger records (`active_pins`/`effects_from`).
+читаются из тех же session records (`active_pins`/`effects_from`).
 `frame_id` включает prompt, а не только id.
 
 `IResponder` — сменный порт:
@@ -183,7 +184,7 @@ send/stream считается сумма по сессии; если `session.b
 
 `sha256:` от канонического JSON: версия, сессия, роль, `role_rev`,
 id/текст user-turn, ids истории и **prompt** (включая пины/эффекты). Это
-первый срез: голова/окно/байт-стабильность — долг `hellen-ledger` ADR о
+первый срез: голова/окно/байт-стабильность — долг harness ADR о
 `frame_id`.
 
 ## CLI
@@ -240,7 +241,7 @@ budget_exceeded. `http_server` запускает `asyncio.run` на запро�
 - ACP responder; HTTP SSE и usage уже есть, command — один кусок.
 - Автоматический суммаризатор и окно «свежие сырые + старые выжимки».
 - Range summaries/сжатие диапазона; точный pre-count токенов.
-- Бюджеты токенов (`usage`), полный контекст из ledger, scopes/roles
+- Бюджеты токенов (`usage`), полный контекст из archive storage, scopes/roles
   токена, persistent rate-limit.
 - Approval на каждый send/опасное действие, а не только на создание сессии.
-- Сборка контекста/`frame_id` в ledger, привязки, выжимки диапазона.
+- Сборка контекста/`frame_id` в archive storage, привязки, выжимки диапазона.

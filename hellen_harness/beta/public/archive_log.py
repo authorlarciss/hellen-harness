@@ -2,8 +2,8 @@
 
 Узкий срез миграции: session/turn/read идут через ArchiveSessionStore.
 Lease и dyn пока in-memory; это явно отмечено в docstring и будет
-перенесено в storage/archive type позже. Default SessionService/ledger
-не заменяются.
+перенесено в storage/archive type позже. Default SessionService не
+заменяется.
 """
 
 from __future__ import annotations

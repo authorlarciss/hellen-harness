@@ -53,7 +53,7 @@ domain = "harness"
 primary_role = "psi"
 modules = ["alpha", "beta", "delta", "epsilon", "gamma", "iota", "mu", "sigma", "zeta", "psi"]
 provides = []
-consumes = ["IStorageEngine", "ILedgerStore"]
+consumes = ["IStorageEngine"]
 
 [tool.ruff]
 line-length = 100
@@ -198,7 +198,3 @@ forbidden_modules = [
     "hellen_harness.zeta"
 ]
 allow_indirect_imports = true
-
-[[tool.mypy.overrides]]
-module = ["hellen_bridge.*"]
-ignore_missing_imports = true

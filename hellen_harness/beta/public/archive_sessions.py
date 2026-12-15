@@ -1,4 +1,4 @@
-"""ArchiveEngine-backed SessionStore (узкий срез, без замены ledger)."""
+"""ArchiveEngine-backed SessionStore (узкий срез, без замены SessionService)."""
 
 from __future__ import annotations
 
@@ -127,7 +127,7 @@ def _facets(entity: Entity) -> dict[str, tuple[FacetValue, ...]]:
 class ArchiveSessionStore:
     """Session/Turn поверх ArchiveEngine + hellen-storage.
 
-    Не заменяет SessionService/ledger: это отдельный адаптер для
+    Не заменяет SessionService: это отдельный адаптер для
     постепенной миграции harness на canonical `hellen.agent.*` axes.
     """
 
