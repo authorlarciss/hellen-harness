@@ -6,30 +6,26 @@ import math
 from collections.abc import Callable
 from datetime import UTC, datetime
 
-from hellen_ledger.psi.contracts.alpha import (
-    Session,
-    SessionId,
-    Snapshot,
-    Summary,
-    SummaryId,
-    TurnId,
-    UnknownSessionError,
-)
-from hellen_ledger.psi.contracts.beta import active_pins, effects_from, line, turns_from
-from hellen_ledger.psi.contracts.iota import new_summary_id
-
 from hellen_harness.beta.public.context import assemble_range_prompt
 from hellen_harness.beta.public.context_config import ContextConfigRepository
+from hellen_harness.beta.public.history import active_pins, effects_from, line, turns_from
 from hellen_harness.beta.public.line_state import LineStateRepository
 from hellen_harness.beta.public.roles import RoleRepository
 from hellen_harness.beta.public.summaries import SummaryRepository
 from hellen_harness.psi.contracts.alpha import (
     ChatRequest,
     RoleNotFoundError,
+    Session,
+    SessionId,
     SessionNotFoundError,
+    Snapshot,
+    Summary,
+    SummaryId,
+    TurnId,
+    UnknownSessionError,
 )
 from hellen_harness.psi.contracts.delta import IResponder, ISessionLog
-from hellen_harness.psi.contracts.iota import frame_id, line_hash
+from hellen_harness.psi.contracts.iota import frame_id, line_hash, new_summary_id
 
 
 def _clock() -> datetime:

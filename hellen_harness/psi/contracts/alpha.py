@@ -1,5 +1,7 @@
 """Контракт alpha для внешнего использования."""
 
+from __future__ import annotations
+
 from hellen_harness.alpha.public import AGENT_ARCHIVE_TYPE as AGENT_ARCHIVE_TYPE
 from hellen_harness.alpha.public import AGENT_OBJECT_KINDS as AGENT_OBJECT_KINDS
 from hellen_harness.alpha.public import AgentError as AgentError
@@ -36,42 +38,140 @@ from hellen_harness.alpha.public import StreamEvent as StreamEvent
 from hellen_harness.alpha.public import StreamKind as StreamKind
 from hellen_harness.alpha.public import TokenUsage as TokenUsage
 from hellen_harness.alpha.public import agent_archive_manifest as agent_archive_manifest
+from hellen_harness.alpha.public.model import ATTACHMENT as ATTACHMENT
+from hellen_harness.alpha.public.model import BUILTIN_KINDS as BUILTIN_KINDS
+from hellen_harness.alpha.public.model import DYN as DYN
+from hellen_harness.alpha.public.model import EFFECT as EFFECT
+from hellen_harness.alpha.public.model import ERROR as ERROR
+from hellen_harness.alpha.public.model import EVENT as EVENT
+from hellen_harness.alpha.public.model import LEASE as LEASE
+from hellen_harness.alpha.public.model import LEDGER_AUTHORITY as LEDGER_AUTHORITY
+from hellen_harness.alpha.public.model import PIN as PIN
+from hellen_harness.alpha.public.model import SCHEMA_VERSION as SCHEMA_VERSION
+from hellen_harness.alpha.public.model import SESSION_CREATED as SESSION_CREATED
+from hellen_harness.alpha.public.model import TURN_AGENT as TURN_AGENT
+from hellen_harness.alpha.public.model import TURN_KINDS as TURN_KINDS
+from hellen_harness.alpha.public.model import TURN_USER as TURN_USER
+from hellen_harness.alpha.public.model import Budget as Budget
+from hellen_harness.alpha.public.model import ClientId as ClientId
+from hellen_harness.alpha.public.model import ContextMode as ContextMode
+from hellen_harness.alpha.public.model import DynAuthor as DynAuthor
+from hellen_harness.alpha.public.model import DynId as DynId
+from hellen_harness.alpha.public.model import DynTurn as DynTurn
+from hellen_harness.alpha.public.model import Effect as Effect
+from hellen_harness.alpha.public.model import EffectId as EffectId
+from hellen_harness.alpha.public.model import EffectKind as EffectKind
+from hellen_harness.alpha.public.model import Lease as Lease
+from hellen_harness.alpha.public.model import LeaseEvent as LeaseEvent
+from hellen_harness.alpha.public.model import LeaseMismatchError as LeaseMismatchError
+from hellen_harness.alpha.public.model import LogRecord as LogRecord
+from hellen_harness.alpha.public.model import Pin as Pin
+from hellen_harness.alpha.public.model import PinAuthor as PinAuthor
+from hellen_harness.alpha.public.model import PinId as PinId
+from hellen_harness.alpha.public.model import RecordDecodeError as RecordDecodeError
+from hellen_harness.alpha.public.model import SchemaTooNewError as SchemaTooNewError
+from hellen_harness.alpha.public.model import Session as Session
+from hellen_harness.alpha.public.model import SessionBusyError as SessionBusyError
+from hellen_harness.alpha.public.model import SessionExistsError as SessionExistsError
+from hellen_harness.alpha.public.model import SessionId as SessionId
+from hellen_harness.alpha.public.model import Snapshot as Snapshot
+from hellen_harness.alpha.public.model import StoreNotInitializedError as StoreNotInitializedError
+from hellen_harness.alpha.public.model import Summary as Summary
+from hellen_harness.alpha.public.model import SummaryId as SummaryId
+from hellen_harness.alpha.public.model import Turn as Turn
+from hellen_harness.alpha.public.model import TurnAuthor as TurnAuthor
+from hellen_harness.alpha.public.model import TurnId as TurnId
+from hellen_harness.alpha.public.model import UnknownSessionError as UnknownSessionError
+from hellen_harness.alpha.public.model import UnknownSummaryError as UnknownSummaryError
+from hellen_harness.alpha.public.model import is_builtin as is_builtin
+from hellen_harness.alpha.public.model import session_address as session_address
+from hellen_harness.alpha.public.model import summary_address as summary_address
+from hellen_harness.alpha.public.model import turn_address as turn_address
 
 __all__ = [
-    "ContextSettings",
-    "Approval",
-    "ApprovalStatus",
-    "AgentError",
+    "SessionId",
+    "TurnId",
+    "DynId",
+    "PinId",
+    "EffectId",
+    "SummaryId",
+    "ClientId",
+    "SchemaTooNewError",
+    "RecordDecodeError",
+    "StoreNotInitializedError",
+    "SessionExistsError",
+    "UnknownSessionError",
+    "SessionBusyError",
+    "LeaseMismatchError",
+    "UnknownSummaryError",
+    "SESSION_CREATED",
+    "TURN_USER",
+    "TURN_AGENT",
+    "EVENT",
+    "DYN",
+    "PIN",
+    "EFFECT",
+    "ATTACHMENT",
+    "LEASE",
+    "ERROR",
+    "BUILTIN_KINDS",
+    "TURN_KINDS",
+    "is_builtin",
+    "ContextMode",
+    "Budget",
+    "LEDGER_AUTHORITY",
+    "session_address",
+    "turn_address",
+    "summary_address",
+    "Session",
+    "Turn",
+    "TurnAuthor",
+    "DynAuthor",
+    "DynTurn",
+    "Lease",
+    "LeaseEvent",
+    "Pin",
+    "PinAuthor",
+    "Effect",
+    "EffectKind",
+    "Snapshot",
+    "Summary",
+    "SCHEMA_VERSION",
+    "LogRecord",
     "AGENT_ARCHIVE_TYPE",
     "AGENT_OBJECT_KINDS",
-    "agent_archive_manifest",
-    "AgentRole",
+    "AgentError",
     "AgentHandle",
     "AgentKind",
     "AgentResult",
+    "AgentRole",
     "AgentStatus",
-    "ReviewFinding",
-    "ReviewReport",
-    "ReviewRequest",
-    "LarSettings",
-    "ModelBinding",
-    "SessionProfile",
+    "Approval",
     "ApprovalRequiredError",
+    "ApprovalStatus",
     "BudgetExceededError",
     "ChatRequest",
     "ChatResult",
+    "ContextSettings",
     "ErrorCode",
+    "LarSettings",
+    "ModelBinding",
     "PolicyDecision",
     "PolicyDeniedError",
     "PolicySpec",
-    "RoleNotFoundError",
+    "ResponderError",
     "ResponderReply",
+    "ReviewFinding",
+    "ReviewReport",
+    "ReviewRequest",
+    "RoleNotFoundError",
     "RoleSpec",
+    "RoleStoreError",
+    "SessionNotFoundError",
+    "SessionProfile",
     "StreamChunk",
     "StreamEvent",
     "StreamKind",
     "TokenUsage",
-    "ResponderError",
-    "RoleStoreError",
-    "SessionNotFoundError",
+    "agent_archive_manifest",
 ]

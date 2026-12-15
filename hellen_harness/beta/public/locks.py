@@ -8,8 +8,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from types import TracebackType
 
-from hellen_ledger.psi.contracts.alpha import ClientId, Lease, SessionId
-
+from hellen_harness.psi.contracts.alpha import ClientId, Lease, SessionId
 from hellen_harness.psi.contracts.delta import ISessionLog
 
 

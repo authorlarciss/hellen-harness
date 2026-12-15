@@ -1,0 +1,499 @@
+"""DTO и идентификаторы сессионной модели harness.
+
+Локальная копия публичных DTO/поведения, ранее импортировавшихся из
+hellen-ledger. Пакет hellen-ledger остаётся отдельным legacy-проектом.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Any, NewType
+
+from hellen_alphabet.psi.contracts.alpha import Address, Kind
+
+# ------------------------------------------------------------------ ids
+SessionId = NewType("SessionId", str)
+TurnId = NewType("TurnId", str)
+DynId = NewType("DynId", str)
+PinId = NewType("PinId", str)
+EffectId = NewType("EffectId", str)
+SummaryId = NewType("SummaryId", str)
+ClientId = NewType("ClientId", str)
+
+
+# --------------------------------------------------------------- errors
+class SchemaTooNewError(ValueError):
+    """Запись/хранилище из будущей версии схемы."""
+
+
+class RecordDecodeError(ValueError):
+    """Известный вид записи имеет плохой payload."""
+
+
+class StoreNotInitializedError(RuntimeError):
+    """Хранилище ещё не создано."""
+
+
+class SessionExistsError(RuntimeError):
+    """Сессия с таким id уже есть."""
+
+
+class UnknownSessionError(LookupError):
+    """Сессии нет."""
+
+
+class SessionBusyError(RuntimeError):
+    """Сессию уже держит другой клиент."""
+
+    def __init__(self, holder: str, since: str) -> None:
+        self.holder = holder
+        self.since = since
+        super().__init__(f"session is busy: {holder} since {since}")
+
+
+class LeaseMismatchError(RuntimeError):
+    """Операция требует lease, а его нет или он чужой."""
+
+
+class UnknownSummaryError(LookupError):
+    """Выжимки нет."""
+
+
+# --------------------------------------------------------------- kinds
+SESSION_CREATED = Kind("session_created")
+TURN_USER = Kind("turn_user")
+TURN_AGENT = Kind("turn_agent")
+EVENT = Kind("event")
+DYN = Kind("dyn")
+PIN = Kind("pin")
+EFFECT = Kind("effect")
+ATTACHMENT = Kind("attachment")
+LEASE = Kind("lease")
+ERROR = Kind("error")
+BUILTIN_KINDS: tuple[Kind, ...] = (
+    SESSION_CREATED,
+    TURN_USER,
+    TURN_AGENT,
+    EVENT,
+    DYN,
+    PIN,
+    EFFECT,
+    ATTACHMENT,
+    LEASE,
+    ERROR,
+)
+TURN_KINDS: frozenset[Kind] = frozenset({TURN_USER, TURN_AGENT})
+
+
+def is_builtin(kind: Kind) -> bool:
+    return kind in BUILTIN_KINDS
+
+
+# ------------------------------------------------------------- context
+class ContextMode(StrEnum):
+    DYNAMIC = "dynamic"
+    STATIC = "static"
+
+
+@dataclass(frozen=True, slots=True)
+class Budget:
+    turns: int | None = None
+    tokens_in: int | None = None
+    minutes: int | None = None
+
+    def __post_init__(self) -> None:
+        for name, value in (
+            ("turns", self.turns),
+            ("tokens_in", self.tokens_in),
+            ("minutes", self.minutes),
+        ):
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int) or value < 1
+            ):
+                raise ValueError(f"budget.{name} must be a positive integer or None")
+
+
+# ------------------------------------------------------------ addresses
+LEDGER_AUTHORITY = "ledger"
+
+
+def session_address(session_id: SessionId) -> Address:
+    return Address(authority=LEDGER_AUTHORITY, type="session", id=str(session_id))
+
+
+def turn_address(turn_id: TurnId) -> Address:
+    return Address(authority=LEDGER_AUTHORITY, type="turn", id=str(turn_id))
+
+
+def summary_address(summary_id: SummaryId) -> Address:
+    return Address(authority=LEDGER_AUTHORITY, type="summary", id=str(summary_id))
+
+
+# -------------------------------------------------------------- session
+@dataclass(frozen=True, slots=True)
+class Session:
+    id: SessionId
+    role: str
+    cwd: str
+    created_at: datetime
+    project: str | None = None
+    context_mode: ContextMode = ContextMode.DYNAMIC
+    parent_session: SessionId | None = None
+    budget: Budget | None = None
+    role_rev: int | None = None
+
+    def __post_init__(self) -> None:
+        if not str(self.id):
+            raise ValueError("session id must be non-empty")
+        if not self.role.strip():
+            raise ValueError("session role must be non-empty")
+        if not self.cwd.strip():
+            raise ValueError("session cwd must be non-empty")
+        if self.created_at.tzinfo is None or self.created_at.utcoffset() is None:
+            raise ValueError("session created_at must be timezone-aware")
+        object.__setattr__(self, "created_at", self.created_at.astimezone(UTC))
+        if not isinstance(self.context_mode, ContextMode):
+            object.__setattr__(self, "context_mode", ContextMode(self.context_mode))
+        if self.context_mode is ContextMode.STATIC and self.parent_session is not None:
+            raise ValueError("static session cannot inherit another session")
+        if self.role_rev is not None and (
+            isinstance(self.role_rev, bool)
+            or not isinstance(self.role_rev, int)
+            or self.role_rev < 0
+        ):
+            raise ValueError("session role_rev must be a non-negative integer or None")
+
+    @property
+    def address(self) -> Address:
+        return session_address(self.id)
+
+
+# ----------------------------------------------------------------- turn
+class TurnAuthor(StrEnum):
+    USER = "user"
+    AGENT = "agent"
+
+
+@dataclass(frozen=True, slots=True)
+class Turn:
+    id: TurnId
+    session_id: SessionId
+    author: TurnAuthor
+    text: str
+    created_at: datetime
+    parent_id: TurnId | None = None
+    branch: int = 0
+    frame_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if not str(self.id):
+            raise ValueError("turn id must be non-empty")
+        if not str(self.session_id):
+            raise ValueError("turn session_id must be non-empty")
+        if not self.text.strip():
+            raise ValueError("turn text must be non-empty")
+        if self.created_at.tzinfo is None or self.created_at.utcoffset() is None:
+            raise ValueError("turn created_at must be timezone-aware")
+        object.__setattr__(self, "created_at", self.created_at.astimezone(UTC))
+        if not isinstance(self.author, TurnAuthor):
+            object.__setattr__(self, "author", TurnAuthor(self.author))
+        if self.parent_id == self.id:
+            raise ValueError("turn cannot be its own parent")
+        if isinstance(self.branch, bool) or not isinstance(self.branch, int) or self.branch < 0:
+            raise ValueError("turn branch must be a non-negative integer")
+        if self.author is TurnAuthor.AGENT and self.frame_id is None:
+            raise ValueError("agent turn requires frame_id")
+        if self.author is TurnAuthor.USER and self.frame_id is not None:
+            raise ValueError("user turn cannot carry frame_id")
+
+    @property
+    def address(self) -> Address:
+        return turn_address(self.id)
+
+
+# ------------------------------------------------------------------ dyn
+class DynAuthor(StrEnum):
+    AGENT = "agent"
+    FALLBACK = "fallback"
+
+
+@dataclass(frozen=True, slots=True)
+class DynTurn:
+    id: DynId
+    session_id: SessionId
+    static_turn_id: TurnId
+    covers_from: int
+    covers_to: int
+    text: str
+    author: DynAuthor
+    created_at: datetime
+    supersedes: DynId | None = None
+    dyn_parent: DynId | None = None
+
+    def __post_init__(self) -> None:
+        for name, value in (
+            ("id", self.id),
+            ("session_id", self.session_id),
+            ("static_turn_id", self.static_turn_id),
+        ):
+            if not str(value):
+                raise ValueError(f"dyn {name} must be non-empty")
+        if not self.text.strip():
+            raise ValueError("dyn text must be non-empty")
+        if self.created_at.tzinfo is None or self.created_at.utcoffset() is None:
+            raise ValueError("dyn created_at must be timezone-aware")
+        object.__setattr__(self, "created_at", self.created_at.astimezone(UTC))
+        if not isinstance(self.author, DynAuthor):
+            object.__setattr__(self, "author", DynAuthor(self.author))
+        for name, position in (
+            ("covers_from", self.covers_from),
+            ("covers_to", self.covers_to),
+        ):
+            if isinstance(position, bool) or not isinstance(position, int) or position < 0:
+                raise ValueError(f"dyn {name} must be a non-negative integer")
+        if self.covers_to < self.covers_from:
+            raise ValueError("dyn covers_to must be >= covers_from")
+        if self.supersedes == self.id:
+            raise ValueError("dyn turn cannot supersede itself")
+
+
+# ---------------------------------------------------------------- lease
+class LeaseEvent(StrEnum):
+    ACQUIRED = "acquired"
+    HEARTBEAT = "heartbeat"
+    RELEASED = "released"
+    TAKEN_OVER = "taken_over"
+
+
+@dataclass(frozen=True, slots=True)
+class Lease:
+    client_id: ClientId
+    host: str
+    pid: int
+    acquired_at: datetime
+    heartbeat_at: datetime
+    ttl_seconds: int
+
+    def __post_init__(self) -> None:
+        if not str(self.client_id):
+            raise ValueError("lease client_id must be non-empty")
+        if not self.host.strip():
+            raise ValueError("lease host must be non-empty")
+        for name, number in (("pid", self.pid), ("ttl_seconds", self.ttl_seconds)):
+            if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
+                raise ValueError(f"lease {name} must be a positive integer")
+        for name, moment in (
+            ("acquired_at", self.acquired_at),
+            ("heartbeat_at", self.heartbeat_at),
+        ):
+            if moment.tzinfo is None or moment.utcoffset() is None:
+                raise ValueError(f"lease {name} must be timezone-aware")
+        acquired = self.acquired_at.astimezone(UTC)
+        heartbeat = self.heartbeat_at.astimezone(UTC)
+        if heartbeat < acquired:
+            raise ValueError("lease heartbeat cannot precede acquisition")
+        object.__setattr__(self, "acquired_at", acquired)
+        object.__setattr__(self, "heartbeat_at", heartbeat)
+
+    def expired(self, now: datetime) -> bool:
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+        elapsed = (now.astimezone(UTC) - self.heartbeat_at).total_seconds()
+        return elapsed > self.ttl_seconds
+
+
+# ------------------------------------------------------------------ pin
+class PinAuthor(StrEnum):
+    USER = "user"
+    AGENT = "agent"
+
+
+@dataclass(frozen=True, slots=True)
+class Pin:
+    id: PinId
+    session_id: SessionId
+    text: str
+    created_at: datetime
+    author: PinAuthor = PinAuthor.USER
+    supersedes: PinId | None = None
+
+    def __post_init__(self) -> None:
+        if not str(self.id) or not str(self.session_id):
+            raise ValueError("pin id and session_id must be non-empty")
+        if not self.text.strip():
+            raise ValueError("pin text must be non-empty")
+        if self.created_at.tzinfo is None or self.created_at.utcoffset() is None:
+            raise ValueError("pin created_at must be timezone-aware")
+        object.__setattr__(self, "created_at", self.created_at.astimezone(UTC))
+        if not isinstance(self.author, PinAuthor):
+            object.__setattr__(self, "author", PinAuthor(self.author))
+        if self.supersedes == self.id:
+            raise ValueError("pin cannot supersede itself")
+
+
+# --------------------------------------------------------------- effect
+class EffectKind(StrEnum):
+    WRITE = "write"
+    DELETE = "delete"
+    EXEC = "exec"
+
+
+@dataclass(frozen=True, slots=True)
+class Effect:
+    id: EffectId
+    session_id: SessionId
+    kind: EffectKind
+    path: str
+    created_at: datetime
+    hash: str | None = None
+    undo_ref: str | None = None
+    irreversible: bool = False
+
+    def __post_init__(self) -> None:
+        if not str(self.id) or not str(self.session_id):
+            raise ValueError("effect id and session_id must be non-empty")
+        if not self.path.strip():
+            raise ValueError("effect path must be non-empty")
+        if self.created_at.tzinfo is None or self.created_at.utcoffset() is None:
+            raise ValueError("effect created_at must be timezone-aware")
+        object.__setattr__(self, "created_at", self.created_at.astimezone(UTC))
+        if not isinstance(self.kind, EffectKind):
+            object.__setattr__(self, "kind", EffectKind(self.kind))
+        if self.irreversible and self.undo_ref is not None:
+            raise ValueError("irreversible effect cannot carry undo_ref")
+        if self.kind is EffectKind.WRITE and self.undo_ref is None and not self.irreversible:
+            raise ValueError("write effect requires undo_ref or irreversible=True")
+
+
+# -------------------------------------------------------------- summary
+@dataclass(frozen=True, slots=True)
+class Snapshot:
+    line_hash: str
+    context_mode: ContextMode
+    tip: TurnId | None = None
+    frame_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.line_hash.strip():
+            raise ValueError("snapshot line_hash must be non-empty")
+        if not isinstance(self.context_mode, ContextMode):
+            object.__setattr__(self, "context_mode", ContextMode(self.context_mode))
+
+
+@dataclass(frozen=True, slots=True)
+class Summary:
+    id: SummaryId
+    text: str
+    turns: tuple[TurnId, ...]
+    snapshot: Snapshot
+    source_session: SessionId
+    created_at: datetime
+    ratio: float | None = None
+    orphaned: bool = False
+
+    def __post_init__(self) -> None:
+        if not str(self.id) or not str(self.source_session):
+            raise ValueError("summary id and source_session must be non-empty")
+        if not self.text.strip():
+            raise ValueError("summary text must be non-empty")
+        if not self.turns:
+            raise ValueError("summary turns must be non-empty")
+        if len(set(self.turns)) != len(self.turns):
+            raise ValueError("summary turns must be unique")
+        if self.created_at.tzinfo is None or self.created_at.utcoffset() is None:
+            raise ValueError("summary created_at must be timezone-aware")
+        object.__setattr__(self, "created_at", self.created_at.astimezone(UTC))
+        if self.ratio is not None and not 0 < self.ratio <= 1:
+            raise ValueError("summary ratio must be in (0, 1]")
+        object.__setattr__(self, "turns", tuple(self.turns))
+
+    @property
+    def address(self) -> Address:
+        return summary_address(self.id)
+
+
+# ------------------------------------------------------------- log record
+SCHEMA_VERSION = 1
+
+
+@dataclass(frozen=True, slots=True)
+class LogRecord:
+    seq: int
+    at: datetime
+    kind: Kind
+    payload: dict[str, Any] = field(default_factory=dict)
+    schema_version: int = SCHEMA_VERSION
+
+    def __post_init__(self) -> None:
+        if isinstance(self.schema_version, bool) or not isinstance(self.schema_version, int):
+            raise ValueError("record schema_version must be an integer")
+        if self.schema_version < 1:
+            raise ValueError("record schema_version must be positive")
+        if self.schema_version > SCHEMA_VERSION:
+            raise SchemaTooNewError(
+                f"record schema {self.schema_version} is newer than {SCHEMA_VERSION}"
+            )
+        if isinstance(self.seq, bool) or not isinstance(self.seq, int) or self.seq < 1:
+            raise ValueError("record seq must be a positive integer")
+        if self.at.tzinfo is None or self.at.utcoffset() is None:
+            raise ValueError("record at must be timezone-aware")
+        object.__setattr__(self, "at", self.at.astimezone(UTC))
+        if not isinstance(self.kind, Kind):
+            object.__setattr__(self, "kind", Kind(self.kind))
+        if not isinstance(self.payload, dict):
+            raise TypeError("record payload must be an object")
+        object.__setattr__(self, "payload", dict(self.payload))
+
+
+__all__ = [
+    "ATTACHMENT",
+    "BUILTIN_KINDS",
+    "Budget",
+    "ClientId",
+    "ContextMode",
+    "DYN",
+    "DynAuthor",
+    "DynId",
+    "DynTurn",
+    "EFFECT",
+    "ERROR",
+    "EVENT",
+    "Effect",
+    "EffectId",
+    "EffectKind",
+    "LEASE",
+    "LEDGER_AUTHORITY",
+    "Lease",
+    "LeaseEvent",
+    "LeaseMismatchError",
+    "LogRecord",
+    "PIN",
+    "Pin",
+    "PinAuthor",
+    "PinId",
+    "SCHEMA_VERSION",
+    "SESSION_CREATED",
+    "SchemaTooNewError",
+    "Session",
+    "SessionBusyError",
+    "SessionExistsError",
+    "SessionId",
+    "Snapshot",
+    "StoreNotInitializedError",
+    "Summary",
+    "SummaryId",
+    "TURN_AGENT",
+    "TURN_KINDS",
+    "TURN_USER",
+    "Turn",
+    "TurnAuthor",
+    "TurnId",
+    "UnknownSessionError",
+    "UnknownSummaryError",
+    "is_builtin",
+    "session_address",
+    "summary_address",
+    "turn_address",
+]

@@ -14,7 +14,6 @@ dependencies = [
     "hellen-agora>=0.1,<0.2",
     "hellen-alphabet>=0.1,<0.2",
     "hellen-axis>=0.1,<0.2",
-    "hellen-ledger>=0.1,<0.2",
     "hellen-storage>=0.1,<0.2",
 ]
 
@@ -35,7 +34,6 @@ dev = [
 hellen-agora = { path = "../hellen-agora", editable = true }
 hellen-alphabet = { path = "../hellen-alphabet", editable = true }
 hellen-axis = { path = "../hellen-axis", editable = true }
-hellen-ledger = { path = "../hellen-ledger", editable = true }
 hellen-storage = { path = "../hellen-storage", editable = true }
 
 [tool.setuptools.dynamic]
@@ -71,7 +69,7 @@ known-first-party = ["hellen_harness"]
 [tool.mypy]
 python_version = "3.13"
 strict = true
-mypy_path = [".", "../hellen-agora", "../hellen-alphabet", "../hellen-axis", "../hellen-bridge", "../hellen-ledger", "../hellen-storage"]
+mypy_path = [".", "../hellen-agora", "../hellen-alphabet", "../hellen-axis", "../hellen-storage"]
 show_error_codes = true
 pretty = true
 
@@ -200,3 +198,7 @@ forbidden_modules = [
     "hellen_harness.zeta"
 ]
 allow_indirect_imports = true
+
+[[tool.mypy.overrides]]
+module = ["hellen_bridge.*"]
+ignore_missing_imports = true

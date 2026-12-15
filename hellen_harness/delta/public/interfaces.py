@@ -8,29 +8,27 @@ from typing import Protocol, runtime_checkable
 
 from hellen_alphabet.psi.contracts.alpha import Actor
 from hellen_axis.psi.contracts.alpha import Entity
-from hellen_ledger.psi.contracts.alpha import (
+
+from hellen_harness.psi.contracts.alpha import (
+    Approval,
     Budget,
+    ChatRequest,
+    ChatResult,
     ClientId,
     ContextMode,
+    ContextSettings,
     DynTurn,
     Lease,
     LogRecord,
+    ResponderReply,
     Session,
     SessionId,
+    StreamChunk,
+    StreamEvent,
     Summary,
     Turn,
     TurnAuthor,
     TurnId,
-)
-
-from hellen_harness.psi.contracts.alpha import (
-    Approval,
-    ChatRequest,
-    ChatResult,
-    ContextSettings,
-    ResponderReply,
-    StreamChunk,
-    StreamEvent,
 )
 
 

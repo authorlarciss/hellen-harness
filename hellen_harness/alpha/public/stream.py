@@ -5,8 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
-from hellen_ledger.psi.contracts.alpha import Turn, TurnAuthor
-
+from hellen_harness.alpha.public.model import Turn, TurnAuthor
 from hellen_harness.alpha.public.usage import TokenUsage
 
 

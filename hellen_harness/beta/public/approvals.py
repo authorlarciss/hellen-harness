@@ -22,13 +22,13 @@ from hellen_axis.psi.contracts.alpha import (
     StorageSchema,
     TextValue,
 )
-from hellen_ledger.psi.contracts.alpha import ContextMode
 from hellen_storage.psi.contracts.alpha import IStorageEngine
 
 from hellen_harness.psi.contracts.alpha import (
     Approval,
     ApprovalRequiredError,
     ApprovalStatus,
+    ContextMode,
     PolicyDeniedError,
     RoleStoreError,
 )

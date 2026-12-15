@@ -6,7 +6,9 @@ from datetime import UTC, datetime
 
 from hellen_alphabet.psi.contracts.alpha import Actor, Kind, Provenance
 from hellen_axis.psi.contracts.alpha import CategoricalValue, Entity, EntityId, TextValue
-from hellen_ledger.psi.contracts.alpha import (
+
+from hellen_harness.beta.public.context import assemble_prompt
+from hellen_harness.psi.contracts.alpha import (
     DynAuthor,
     DynId,
     DynTurn,
@@ -21,8 +23,6 @@ from hellen_ledger.psi.contracts.alpha import (
     TurnAuthor,
     TurnId,
 )
-
-from hellen_harness.beta.public.context import assemble_prompt
 from hellen_harness.psi.contracts.iota import frame_id
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)

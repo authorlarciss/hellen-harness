@@ -344,7 +344,6 @@ dependencies = [
     { name = "hellen-agora" },
     { name = "hellen-alphabet" },
     { name = "hellen-axis" },
-    { name = "hellen-ledger" },
     { name = "hellen-storage" },
 ]
 
@@ -363,7 +362,6 @@ requires-dist = [
     { name = "hellen-agora", editable = "../hellen-agora" },
     { name = "hellen-alphabet", editable = "../hellen-alphabet" },
     { name = "hellen-axis", editable = "../hellen-axis" },
-    { name = "hellen-ledger", editable = "../hellen-ledger" },
     { name = "hellen-storage", editable = "../hellen-storage" },
     { name = "import-linter", marker = "extra == 'dev'", specifier = ">=2.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.10" },

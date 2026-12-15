@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from hellen_ledger.psi.contracts.alpha import ContextMode
+from hellen_harness.alpha.public.model import ContextMode
 
 
 @dataclass(frozen=True, slots=True)

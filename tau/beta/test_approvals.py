@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import pytest
 from hellen_alphabet.psi.contracts.alpha import Actor
-from hellen_ledger.psi.contracts.alpha import ContextMode
 from hellen_storage.psi.contracts.delta import StorageResolver
 
 from hellen_harness.beta.public.approvals import ApprovalRepository
-from hellen_harness.psi.contracts.alpha import ApprovalStatus, PolicyDeniedError
+from hellen_harness.psi.contracts.alpha import ApprovalStatus, ContextMode, PolicyDeniedError
 
 
 async def repository() -> ApprovalRepository:

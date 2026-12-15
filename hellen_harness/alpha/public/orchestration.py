@@ -5,9 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from hellen_ledger.psi.contracts.alpha import SessionId
-
 from hellen_harness.alpha.public.identity import SessionProfile
+from hellen_harness.alpha.public.model import SessionId
 from hellen_harness.alpha.public.usage import TokenUsage
 
 

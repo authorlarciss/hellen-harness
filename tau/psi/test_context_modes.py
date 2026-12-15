@@ -5,11 +5,10 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from pathlib import Path
 
-from hellen_ledger.psi.contracts.alpha import ContextMode
-
 from hellen_harness.psi.bootstrap import build_runtime
 from hellen_harness.psi.contracts.alpha import (
     ChatRequest,
+    ContextMode,
     ContextSettings,
     ResponderReply,
     RoleSpec,

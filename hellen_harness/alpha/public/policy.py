@@ -5,7 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from hellen_alphabet.psi.contracts.alpha import Actor
-from hellen_ledger.psi.contracts.alpha import Budget
+
+from hellen_harness.alpha.public.model import Budget
 
 
 @dataclass(frozen=True, slots=True)

@@ -5,14 +5,13 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from pathlib import Path
 
-from hellen_ledger.psi.contracts.alpha import Summary
-
 from hellen_harness.psi.bootstrap import build_runtime
 from hellen_harness.psi.contracts.alpha import (
     ChatRequest,
     ResponderReply,
     RoleSpec,
     StreamChunk,
+    Summary,
 )
 
 

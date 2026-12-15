@@ -7,7 +7,8 @@ from datetime import UTC, datetime
 from enum import StrEnum
 
 from hellen_alphabet.psi.contracts.alpha import Actor
-from hellen_ledger.psi.contracts.alpha import ContextMode
+
+from hellen_harness.alpha.public.model import ContextMode
 
 
 class ApprovalStatus(StrEnum):

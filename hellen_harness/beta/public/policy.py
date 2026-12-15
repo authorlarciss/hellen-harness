@@ -4,10 +4,9 @@ from __future__ import annotations
 
 from hellen_alphabet.psi.contracts.alpha import Actor
 from hellen_axis.psi.contracts.alpha import CategoricalValue, Entity, MeasurableValue
-from hellen_ledger.psi.contracts.alpha import Budget
 
 from hellen_harness.beta.public.roles import RoleRepository
-from hellen_harness.psi.contracts.alpha import PolicyDecision
+from hellen_harness.psi.contracts.alpha import Budget, PolicyDecision
 
 
 def _categorical(entity: Entity, axis: str) -> str | None:

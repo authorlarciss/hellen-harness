@@ -5,8 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from hellen_axis.psi.contracts.alpha import Entity
-from hellen_ledger.psi.contracts.alpha import Session, Turn
 
+from hellen_harness.alpha.public.model import Session, Turn
 from hellen_harness.alpha.public.usage import TokenUsage
 
 

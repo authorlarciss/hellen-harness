@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 
-from hellen_ledger.psi.contracts.alpha import Turn
+from hellen_harness.psi.contracts.alpha import Turn
 
 
 def line_hash(turns: tuple[Turn, ...]) -> str:

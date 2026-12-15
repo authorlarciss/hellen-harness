@@ -12,7 +12,6 @@ from dataclasses import dataclass, field, replace
 
 from hellen_alphabet.psi.contracts.alpha import Actor, Address
 from hellen_axis.psi.contracts.alpha import Entity
-from hellen_ledger.psi.contracts.alpha import ContextMode, SessionId
 
 from hellen_harness.beta.public.identity import profile_from_entity
 from hellen_harness.beta.public.roles import RoleRepository
@@ -22,10 +21,12 @@ from hellen_harness.psi.contracts.alpha import (
     AgentKind,
     AgentResult,
     AgentStatus,
+    ContextMode,
     PolicyDeniedError,
     ReviewReport,
     ReviewRequest,
     RoleNotFoundError,
+    SessionId,
     SessionProfile,
 )
 

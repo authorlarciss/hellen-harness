@@ -26,6 +26,20 @@ from hellen_harness.beta.public import SummaryRepository as SummaryRepository
 from hellen_harness.beta.public import UsageRepository as UsageRepository
 from hellen_harness.beta.public import assemble_prompt as assemble_prompt
 from hellen_harness.beta.public import assemble_range_prompt as assemble_range_prompt
+from hellen_harness.beta.public.history import FALLBACK_LIMIT as FALLBACK_LIMIT
+from hellen_harness.beta.public.history import active_pins as active_pins
+from hellen_harness.beta.public.history import dyn_from as dyn_from
+from hellen_harness.beta.public.history import dyns_from as dyns_from
+from hellen_harness.beta.public.history import effect_from as effect_from
+from hellen_harness.beta.public.history import effects_from as effects_from
+from hellen_harness.beta.public.history import line as line
+from hellen_harness.beta.public.history import mechanical_excerpt as mechanical_excerpt
+from hellen_harness.beta.public.history import next_branch as next_branch
+from hellen_harness.beta.public.history import pin_from as pin_from
+from hellen_harness.beta.public.history import pins_from as pins_from
+from hellen_harness.beta.public.history import position as position
+from hellen_harness.beta.public.history import turn_from as turn_from
+from hellen_harness.beta.public.history import turns_from as turns_from
 
 __all__ = [
     "KIND_SUMMARY",
@@ -54,4 +68,18 @@ __all__ = [
     "KIND_USAGE",
     "USAGE_AXES",
     "UsageRepository",
+    "active_pins",
+    "dyns_from",
+    "effects_from",
+    "line",
+    "next_branch",
+    "pins_from",
+    "turns_from",
+    "mechanical_excerpt",
+    "position",
+    "turn_from",
+    "dyn_from",
+    "pin_from",
+    "effect_from",
+    "FALLBACK_LIMIT",
 ]

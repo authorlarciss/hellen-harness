@@ -7,18 +7,19 @@
 from __future__ import annotations
 
 from hellen_axis.psi.contracts.alpha import CategoricalValue, Entity, MeasurableValue, TextValue
-from hellen_ledger.psi.contracts.alpha import (
+
+from hellen_harness.psi.contracts.alpha import (
+    AgentRole,
     ContextMode,
     DynAuthor,
     DynTurn,
     Effect,
     Pin,
     Session,
+    SessionProfile,
     Summary,
     Turn,
 )
-
-from hellen_harness.psi.contracts.alpha import AgentRole, SessionProfile
 from hellen_harness.psi.contracts.iota import line_hash
 
 

@@ -12,7 +12,9 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
 
-from hellen_ledger.psi.contracts.alpha import (
+from hellen_harness.beta.public.archive_sessions import ArchiveSessionStore
+from hellen_harness.beta.public.history import next_branch
+from hellen_harness.psi.contracts.alpha import (
     SESSION_CREATED,
     TURN_AGENT,
     TURN_USER,
@@ -30,10 +32,7 @@ from hellen_ledger.psi.contracts.alpha import (
     TurnId,
     UnknownSessionError,
 )
-from hellen_ledger.psi.contracts.beta import next_branch
-from hellen_ledger.psi.contracts.iota import new_dyn_id, new_turn_id
-
-from hellen_harness.beta.public.archive_sessions import ArchiveSessionStore
+from hellen_harness.psi.contracts.iota import new_dyn_id, new_turn_id
 
 
 #: TODO: lease пока in-memory; dyn уже хранится в ArchiveEngine/storage.

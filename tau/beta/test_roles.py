@@ -5,12 +5,11 @@ from __future__ import annotations
 import pytest
 from hellen_alphabet.psi.contracts.alpha import Actor
 from hellen_axis.psi.contracts.alpha import AxisKind
-from hellen_ledger.psi.contracts.alpha import Budget
 from hellen_storage.psi.contracts.delta import StorageResolver
 
 from hellen_harness.beta.public.policy import PolicyEngine
 from hellen_harness.beta.public.roles import RoleRepository
-from hellen_harness.psi.contracts.alpha import PolicySpec, RoleSpec
+from hellen_harness.psi.contracts.alpha import Budget, PolicySpec, RoleSpec
 
 
 async def repository() -> RoleRepository:

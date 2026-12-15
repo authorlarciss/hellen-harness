@@ -23,7 +23,8 @@ from hellen_axis.psi.contracts.alpha import (
     ReferenceValue,
     TextValue,
 )
-from hellen_ledger.psi.contracts.alpha import (
+
+from hellen_harness.psi.contracts.alpha import (
     Budget,
     ContextMode,
     DynAuthor,
