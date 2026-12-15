@@ -19,6 +19,7 @@ from hellen_harness.beta.public.locks import SessionLeaseKeeper
 from hellen_harness.beta.public.policy import PolicyEngine
 from hellen_harness.beta.public.roles import RoleRepository
 from hellen_harness.beta.public.summaries import SummaryRepository
+from hellen_harness.beta.public.tool_loop import ToolLoop
 from hellen_harness.beta.public.usage import UsageRepository
 from hellen_harness.psi.contracts.alpha import (
     ApprovalRequiredError,
@@ -42,6 +43,8 @@ from hellen_harness.psi.contracts.alpha import (
     StreamEvent,
     StreamKind,
     Summary,
+    ToolContext,
+    ToolLoopResult,
     Turn,
     TurnAuthor,
     TurnId,
@@ -75,6 +78,7 @@ class SessionService:
         pid: int | None = None,
         lease_ttl: int = 900,
         heartbeat_interval_s: float = 60.0,
+        tool_loop: ToolLoop | None = None,
     ) -> None:
         self._log = log
         self._roles = roles
@@ -90,6 +94,7 @@ class SessionService:
         self._pid = pid if pid is not None else os.getpid()
         self._lease_ttl = lease_ttl
         self._heartbeat_interval_s = heartbeat_interval_s
+        self._tool_loop = tool_loop
 
     def _lease_keeper(self, session_id: SessionId, client_id: ClientId) -> SessionLeaseKeeper:
         return SessionLeaseKeeper(
@@ -411,8 +416,30 @@ class SessionService:
                 role=role,
                 history=turns,
                 prompt=prompt,
+                tools=(
+                    tuple(self._tool_loop.dispatcher.registry.tools)
+                    if self._tool_loop is not None
+                    else ()
+                ),
             )
-            reply = await self._responder.respond(request)
+            tool_loop_result: ToolLoopResult | None = None
+            if self._tool_loop is not None:
+                # TODO: persist ToolStep/ToolCall into archive storage later.
+                tool_loop_result = await self._tool_loop.run(
+                    request,
+                    ToolContext(
+                        actor=actor,
+                        session_id=session_id,
+                        cwd=session.cwd,
+                    ),
+                )
+                reply = tool_loop_result.reply
+                usage = tool_loop_result.usage
+                tool_steps = tool_loop_result.steps
+            else:
+                reply = await self._responder.respond(request)
+                usage = reply.usage
+                tool_steps = ()
             agent_turn = await self._log.append_turn(
                 session_id,
                 author=TurnAuthor.AGENT,
@@ -422,15 +449,17 @@ class SessionService:
                 parent_id=user_turn.id,
                 frame_id=frame,
             )
-            if reply.usage is not None:
-                await self._usage.record(session_id, agent_turn.id, reply.usage)
+            if usage is not None:
+                await self._usage.record(session_id, agent_turn.id, usage)
             await self._line_state.set(session_id, agent_turn.id)
 
         return ChatResult(
             user_turn=user_turn,
             agent_turn=agent_turn,
             frame_id=frame,
-            usage=reply.usage,
+            usage=usage,
+            tool_steps=tool_steps,
+            tool_loop=tool_loop_result,
         )
 
     async def send_stream(

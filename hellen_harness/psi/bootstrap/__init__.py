@@ -11,6 +11,7 @@ from hellen_agora.psi.contracts.delta import StorageAdapter
 from hellen_storage.psi.contracts.delta import StorageResolver
 
 from hellen_harness.alpha.public.archive_type import manifest
+from hellen_harness.alpha.public.tools import EchoTool
 from hellen_harness.beta.public.approvals import ApprovalRepository
 from hellen_harness.beta.public.archive_log import ArchiveSessionLog
 from hellen_harness.beta.public.archive_sessions import ArchiveSessionStore
@@ -22,8 +23,11 @@ from hellen_harness.beta.public.range_summaries import RangeSummaryService
 from hellen_harness.beta.public.roles import RoleRepository
 from hellen_harness.beta.public.sessions import SessionService
 from hellen_harness.beta.public.summaries import SummaryRepository
+from hellen_harness.beta.public.tool_loop import ToolLoop
+from hellen_harness.beta.public.tools import ToolDispatcher, ToolRegistry
 from hellen_harness.beta.public.usage import UsageRepository
 from hellen_harness.delta.public import AgentResolver, IResponder, ISessionLeaseBackend
+from hellen_harness.psi.contracts.alpha import IModelProvider
 from hellen_harness.psi.contracts.gamma import main as _cli_main
 from hellen_harness.psi.core import AgentRuntime
 
@@ -39,6 +43,9 @@ async def build_runtime(
     responder: IResponder | None = None,
     lease_backend: ISessionLeaseBackend | None = None,
     archive_engine: ArchiveEngine | None = None,
+    model_provider: IModelProvider | None = None,
+    tool_dispatcher: ToolDispatcher | ToolRegistry | None = None,
+    tool_loop: ToolLoop | None = None,
     clock: Callable[[], datetime] = _clock,
 ) -> AgentRuntime:
     """Собрать рантайм; схема ролей дополняется при первом запуске."""
@@ -65,6 +72,13 @@ async def build_runtime(
     await summaries.ensure_schema()
     policy = PolicyEngine(roles)
     resolver = AgentResolver()
+    if tool_loop is None and model_provider is not None:
+        dispatcher: ToolDispatcher | ToolRegistry = (
+            tool_dispatcher
+            if tool_dispatcher is not None
+            else ToolDispatcher(ToolRegistry(builtins=[EchoTool()]))
+        )
+        tool_loop = ToolLoop(model_provider, dispatcher)
     sessions = SessionService(
         session_log,
         roles,
@@ -76,6 +90,7 @@ async def build_runtime(
         summaries,
         responder or resolver.make_echo_responder(),
         clock=clock,
+        tool_loop=tool_loop,
     )
     orchestrator = AgentOrchestrator(sessions, roles)
     range_summaries = RangeSummaryService(

@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from hellen_axis.psi.contracts.alpha import Entity
 
 from hellen_harness.alpha.public.model import Session, Turn
 from hellen_harness.alpha.public.tools import ToolCall, ToolResult, ToolSpec
 from hellen_harness.alpha.public.usage import TokenUsage
+
+if TYPE_CHECKING:
+    from hellen_harness.alpha.public.tool_loop import ToolLoopResult, ToolStep
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,10 +74,21 @@ class ChatResult:
     agent_turn: Turn
     frame_id: str
     usage: TokenUsage | None = None
+    tool_steps: tuple[ToolStep, ...] = ()
+    tool_loop: ToolLoopResult | None = None
 
     def __post_init__(self) -> None:
         if not self.frame_id.strip():
             raise ValueError("chat result frame_id must be non-empty")
+        object.__setattr__(self, "tool_steps", tuple(self.tool_steps))
+
+    @property
+    def tool_calls(self) -> tuple[ToolCall, ...]:
+        return tuple(step.tool_call for step in self.tool_steps)
+
+    @property
+    def tool_results(self) -> tuple[ToolResult, ...]:
+        return tuple(step.tool_result for step in self.tool_steps)
 
 
 __all__ = ["ChatRequest", "ChatResult", "ResponderReply", "StreamChunk"]
