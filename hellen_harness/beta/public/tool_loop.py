@@ -8,14 +8,20 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import math
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import replace
+from typing import Any
+
+from hellen_storage.psi.contracts.alpha import BlobRef
 
 from hellen_harness.beta.public.tools import ToolDispatcher, ToolRegistry
 from hellen_harness.psi.contracts.alpha import (
     ApprovalRequiredError,
+    BlobRefBlock,
     ChatRequest,
+    ContentBlock,
     IModelProvider,
     PolicyDeniedError,
     ResponderReply,
@@ -48,6 +54,59 @@ def _validate_timeout(value: float | None) -> float | None:
     if not math.isfinite(value) or value <= 0:
         raise ValueError("timeout_s must be a positive finite number or None")
     return float(value)
+
+
+def _image_block_from_result(result: ToolResult) -> BlobRefBlock | None:
+    """Извлечь image BlobRefBlock из JSON output tool result, если он валиден."""
+    if not result.ok:
+        return None
+    raw: Any = result.output
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except json.JSONDecodeError:
+            return None
+    if not isinstance(raw, Mapping):
+        return None
+    nested = raw.get("blob_ref")
+    candidate: Mapping[str, Any] = nested if isinstance(nested, Mapping) else raw
+    sha256 = candidate.get("sha256", raw.get("sha256"))
+    media_type = candidate.get("media_type", raw.get("media_type"))
+    size = candidate.get("size", raw.get("size"))
+    uri = candidate.get("uri", raw.get("uri"))
+    if not isinstance(sha256, str) or not isinstance(media_type, str):
+        return None
+    if not media_type.lower().startswith("image/"):
+        return None
+    if isinstance(size, bool) or not isinstance(size, int):
+        return None
+    if uri is not None:
+        if not isinstance(uri, str) or not uri.startswith("blob://"):
+            return None
+        if uri[len("blob://") :] != sha256:
+            return None
+    try:
+        ref = BlobRef(sha256=sha256, media_type=media_type, size=size)
+    except (TypeError, ValueError):
+        return None
+    return BlobRefBlock(blob_ref=ref)
+
+
+def _append_image_block(blocks: list[ContentBlock], result: ToolResult) -> None:
+    block = _image_block_from_result(result)
+    if block is None:
+        return
+    key = (block.sha256, block.media_type, block.size)
+    for existing in blocks:
+        if isinstance(existing, BlobRefBlock):
+            existing_key = (
+                existing.sha256,
+                existing.media_type,
+                existing.size,
+            )
+            if existing_key == key:
+                return
+    blocks.append(block)
 
 
 def _add_usage(left: TokenUsage | None, right: TokenUsage | None) -> TokenUsage | None:
@@ -200,6 +259,7 @@ class ToolLoop:
         )
         steps: list[ToolStep] = []
         all_calls: list[ToolCall] = list(request.tool_calls)
+        result_blocks: list[ContentBlock] = list(current.blocks)
         usage: TokenUsage | None = None
 
         for iteration in range(1, self._max_iterations + 1):
@@ -333,6 +393,7 @@ class ToolLoop:
                 all_calls.append(call)
                 state["steps"] = list(steps)
                 results.append(tool_result)
+                _append_image_block(result_blocks, tool_result)
                 yield ToolStreamEvent(
                     kind=ToolStreamKind.TOOL_RESULT,
                     iteration=iteration,
@@ -341,6 +402,8 @@ class ToolLoop:
                 )
             current = replace(
                 current,
+                content=tuple(result_blocks),
+                blocks=tuple(result_blocks),
                 tool_calls=tuple(all_calls),
                 tool_results=tuple(results),
             )
@@ -410,6 +473,7 @@ class ToolLoop:
         )
         steps: list[ToolStep] = []
         all_calls: list[ToolCall] = list(request.tool_calls)
+        result_blocks: list[ContentBlock] = list(current.blocks)
         usage: TokenUsage | None = None
 
         for iteration in range(1, self._max_iterations + 1):
@@ -438,8 +502,11 @@ class ToolLoop:
                 )
                 all_calls.append(call)
                 results.append(result)
+                _append_image_block(result_blocks, result)
             current = replace(
                 current,
+                content=tuple(result_blocks),
+                blocks=tuple(result_blocks),
                 tool_calls=tuple(all_calls),
                 tool_results=tuple(results),
             )
