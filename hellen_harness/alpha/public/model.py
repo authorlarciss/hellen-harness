@@ -5,10 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any, NewType
+from typing import TYPE_CHECKING, Any, NewType
 
 from hellen_alphabet.psi.contracts.alpha import Address, Kind
 from hellen_storage.psi.contracts.alpha import BlobRef
+
+if TYPE_CHECKING:
+    from hellen_harness.alpha.public.identity import SessionProfile
 
 # ------------------------------------------------------------------ ids
 SessionId = NewType("SessionId", str)
@@ -140,6 +143,7 @@ class Session:
     parent_session: SessionId | None = None
     budget: Budget | None = None
     role_rev: int | None = None
+    profile: SessionProfile | None = None
 
     def __post_init__(self) -> None:
         if not str(self.id):
@@ -161,6 +165,11 @@ class Session:
             or self.role_rev < 0
         ):
             raise ValueError("session role_rev must be a non-negative integer or None")
+        if self.profile is not None:
+            from hellen_harness.alpha.public.identity import SessionProfile
+
+            if not isinstance(self.profile, SessionProfile):
+                raise ValueError("session profile must be SessionProfile or None")
 
     @property
     def address(self) -> Address:

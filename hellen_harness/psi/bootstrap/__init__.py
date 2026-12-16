@@ -22,7 +22,10 @@ from hellen_harness.beta.public.builtin_tools import ArchiveTool, ImageEditTool,
 from hellen_harness.beta.public.context_config import ContextConfigRepository
 from hellen_harness.beta.public.line_state import LineStateRepository
 from hellen_harness.beta.public.models import ModelRegistry
-from hellen_harness.beta.public.orchestration import AgentOrchestrator
+from hellen_harness.beta.public.orchestration import (
+    DEFAULT_MAX_AGENT_DEPTH,
+    AgentOrchestrator,
+)
 from hellen_harness.beta.public.policy import PolicyEngine
 from hellen_harness.beta.public.range_summaries import RangeSummaryService
 from hellen_harness.beta.public.roles import RoleRepository
@@ -57,6 +60,7 @@ async def build_runtime(
     blob_store: IBlobStore | None = None,
     image_backend: ImageBackend | None = None,
     backend: ImageBackend | None = None,
+    max_agent_depth: int | None = DEFAULT_MAX_AGENT_DEPTH,
     clock: Callable[[], datetime] = _clock,
 ) -> AgentRuntime:
     """Собрать рантайм; схема ролей дополняется при первом запуске."""
@@ -171,7 +175,11 @@ async def build_runtime(
         clock=clock,
         tool_loop=tool_loop,
     )
-    orchestrator = AgentOrchestrator(sessions, roles)
+    orchestrator = AgentOrchestrator(
+        sessions,
+        roles,
+        max_agent_depth=max_agent_depth,
+    )
     range_summaries = RangeSummaryService(
         session_log,
         roles,

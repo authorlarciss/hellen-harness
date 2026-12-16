@@ -67,6 +67,7 @@ class SessionProfile:
     context_limit: int | None = None
     architecture: str = ""
     workspace_scope: str | None = None
+    max_depth: int | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "tools", tuple(self.tools))
@@ -81,6 +82,12 @@ class SessionProfile:
             or self.context_limit < 1
         ):
             raise ValueError("context_limit must be a positive integer or None")
+        if self.max_depth is not None and (
+            isinstance(self.max_depth, bool)
+            or not isinstance(self.max_depth, int)
+            or self.max_depth < 0
+        ):
+            raise ValueError("max_depth must be a non-negative integer or None")
 
 
 @dataclass(frozen=True, slots=True)

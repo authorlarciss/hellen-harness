@@ -84,6 +84,7 @@ class AgentRuntime:
         actor: Actor = Actor.USER,
         approval_id: str | None = None,
         parent_session: SessionId | None = None,
+        profile: SessionProfile | None = None,
     ) -> Session:
         return await self.sessions.create_session(
             role_id,
@@ -94,6 +95,7 @@ class AgentRuntime:
             actor=actor,
             approval_id=approval_id,
             parent_session=parent_session,
+            profile=profile,
         )
 
     async def context_settings(self, session_id: SessionId) -> ContextSettings:

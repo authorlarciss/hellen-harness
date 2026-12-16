@@ -16,6 +16,7 @@ from typing import Any
 
 from hellen_storage.psi.contracts.alpha import BlobRef
 
+from hellen_harness.beta.public.profile_tools import filter_tools_for_profile
 from hellen_harness.beta.public.tools import ToolDispatcher, ToolRegistry
 from hellen_harness.psi.contracts.alpha import (
     ApprovalRequiredError,
@@ -34,6 +35,7 @@ from hellen_harness.psi.contracts.alpha import (
     ToolLoopResult,
     ToolLoopTimeoutError,
     ToolResult,
+    ToolSpec,
     ToolStep,
     ToolStreamEvent,
     ToolStreamKind,
@@ -244,13 +246,30 @@ class ToolLoop:
             raise ToolLoopError("tool stream ended without result")
         return final
 
+    def _available_tools(self, request: ChatRequest) -> tuple[ToolSpec, ...]:
+        base = request.tools or self._dispatcher.registry.tools
+        return filter_tools_for_profile(base, request.profile)
+
+    def _ensure_tool_visible(
+        self,
+        request: ChatRequest,
+        available_tools: tuple[ToolSpec, ...],
+        call: ToolCall,
+    ) -> None:
+        profile = request.profile
+        if profile is None or not profile.tools:
+            return
+        allowed = {spec.name for spec in available_tools}
+        if call.name not in allowed:
+            raise PolicyDeniedError(f"tool {call.name!r} is not visible in session profile")
+
     async def _stream_impl(
         self,
         request: ChatRequest,
         context: ToolContext,
         state: dict[str, object],
     ) -> AsyncIterator[ToolStreamEvent]:
-        available_tools = request.tools or self._dispatcher.registry.tools
+        available_tools = self._available_tools(request)
         results: list[ToolResult] = list(request.tool_results)
         current = replace(
             request,
@@ -363,6 +382,7 @@ class ToolLoop:
 
             for call in calls:
                 try:
+                    self._ensure_tool_visible(request, available_tools, call)
                     tool_result = await self._dispatcher.execute(call, context)
                 except Exception as error:
                     result = self._error_result(
@@ -464,7 +484,7 @@ class ToolLoop:
         )
 
     async def _run(self, request: ChatRequest, context: ToolContext) -> ToolLoopResult:
-        available_tools = request.tools or self._dispatcher.registry.tools
+        available_tools = self._available_tools(request)
         results: list[ToolResult] = list(request.tool_results)
         current = replace(
             request,
@@ -491,6 +511,7 @@ class ToolLoop:
                     f"tool loop exceeded max_iterations={self._max_iterations}"
                 )
             for call in reply.tool_calls:
+                self._ensure_tool_visible(request, available_tools, call)
                 result = await self._dispatcher.execute(call, context)
                 steps.append(
                     ToolStep(

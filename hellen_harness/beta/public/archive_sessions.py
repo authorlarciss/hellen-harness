@@ -36,6 +36,7 @@ from hellen_harness.psi.contracts.alpha import (
     DynTurn,
     Session,
     SessionId,
+    SessionProfile,
     ToolCall,
     ToolResult,
     ToolStep,
@@ -380,6 +381,10 @@ class ArchiveSessionStore:
             facets["hellen.agent.session_role_rev"] = (
                 MeasurableValue(value=float(session.role_rev)),
             )
+        if session.profile is not None:
+            facets["hellen.agent.session_profile"] = (
+                TextValue(value=_json(_profile_data(session.profile))),
+            )
         if session.budget is not None:
             for axis, value in (
                 ("hellen.agent.session_budget_turns", session.budget.turns),
@@ -426,6 +431,7 @@ class ArchiveSessionStore:
             role_rev=_number(entity, "hellen.agent.session_role_rev"),
             budget=budget,
             created_at=created_at,
+            profile=_profile_from_text(_text(entity, "hellen.agent.session_profile")),
         )
 
     def _turn_entity(self, turn: Turn, *, seq: int) -> Entity:
@@ -552,6 +558,29 @@ class ArchiveSessionStore:
                 else None
             ),
         )
+
+
+def _profile_data(profile: SessionProfile) -> dict[str, Any]:
+    return {
+        "tools": list(profile.tools),
+        "capabilities": list(profile.capabilities),
+        "context_limit": profile.context_limit,
+        "architecture": profile.architecture,
+        "workspace_scope": profile.workspace_scope,
+        "max_depth": profile.max_depth,
+    }
+
+
+def _profile_from_text(raw: str | None) -> SessionProfile | None:
+    if raw is None or not raw.strip():
+        return None
+    try:
+        data: Any = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError("profile must be an object")
+        return SessionProfile(**data)
+    except (TypeError, ValueError) as error:
+        raise ArchiveSessionStoreError(f"bad session profile: {error}") from error
 
 
 def _attachments_from_text(raw: str | None) -> tuple[BlobRef, ...]:

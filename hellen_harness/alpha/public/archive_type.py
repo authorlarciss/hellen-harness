@@ -68,6 +68,7 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
     AxisDefinition(name="session_budget_minutes", kind=AxisKind.MEASURABLE),
     AxisDefinition(name="session_created_at", kind=AxisKind.DATE, sortable=True),
     AxisDefinition(name="session_updated_at", kind=AxisKind.DATE, sortable=True),
+    AxisDefinition(name="session_profile", kind=AxisKind.TEXT),
     # Agent checkpoint (long-lived/checkpoint metadata)
     AxisDefinition(name="agent_id", kind=AxisKind.TEXT, searchable=True, sortable=True),
     AxisDefinition(

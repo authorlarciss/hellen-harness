@@ -89,6 +89,8 @@ def assemble_prompt(
                     + (str(profile.context_limit) if profile.context_limit is not None else "-"),
                     f"architecture: {profile.architecture or '-'}",
                     f"workspace_scope: {profile.workspace_scope or '-'}",
+                    "max_depth: "
+                    + (str(profile.max_depth) if profile.max_depth is not None else "-"),
                 )
             )
     else:

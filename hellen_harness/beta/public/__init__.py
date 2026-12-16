@@ -35,6 +35,12 @@ from hellen_harness.beta.public.models import RejectedModelPlugin as RejectedMod
 from hellen_harness.beta.public.models import discover_models as discover_models
 from hellen_harness.beta.public.orchestration import AgentOrchestrator as AgentOrchestrator
 from hellen_harness.beta.public.policy import PolicyEngine as PolicyEngine
+from hellen_harness.beta.public.profile_tools import (
+    filter_tools_for_profile as filter_tools_for_profile,
+)
+from hellen_harness.beta.public.profile_tools import (
+    tool_visible_for_profile as tool_visible_for_profile,
+)
 from hellen_harness.beta.public.roles import KIND_POLICY as KIND_POLICY
 from hellen_harness.beta.public.roles import KIND_ROLE as KIND_ROLE
 from hellen_harness.beta.public.roles import POLICY_AXES as POLICY_AXES
@@ -64,6 +70,8 @@ from hellen_harness.beta.public.usage import USAGE_AXES as USAGE_AXES
 from hellen_harness.beta.public.usage import UsageRepository as UsageRepository
 
 __all__ = [
+    "filter_tools_for_profile",
+    "tool_visible_for_profile",
     "ImageEditTool",
     "AgentStore",
     "AgentStoreError",

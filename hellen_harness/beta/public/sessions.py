@@ -15,9 +15,11 @@ from hellen_harness.beta.public.approvals import ApprovalRepository
 from hellen_harness.beta.public.context import assemble_prompt
 from hellen_harness.beta.public.context_config import ContextConfigRepository
 from hellen_harness.beta.public.history import active_pins, effects_from, line, turns_from
+from hellen_harness.beta.public.identity import profile_from_entity
 from hellen_harness.beta.public.line_state import LineStateRepository
 from hellen_harness.beta.public.locks import SessionLeaseKeeper
 from hellen_harness.beta.public.policy import PolicyEngine
+from hellen_harness.beta.public.profile_tools import filter_tools_for_profile
 from hellen_harness.beta.public.roles import RoleRepository
 from hellen_harness.beta.public.summaries import SummaryRepository
 from hellen_harness.beta.public.tool_loop import ToolLoop
@@ -43,6 +45,7 @@ from hellen_harness.psi.contracts.alpha import (
     Session,
     SessionId,
     SessionNotFoundError,
+    SessionProfile,
     StreamEvent,
     StreamKind,
     Summary,
@@ -192,10 +195,14 @@ class SessionService:
         actor: Actor = Actor.USER,
         approval_id: str | None = None,
         parent_session: SessionId | None = None,
+        profile: SessionProfile | None = None,
     ) -> Session:
         role = await self._roles.get_role(role_id)
         if role is None:
             raise RoleNotFoundError(f"role {role_id!r} not found")
+        if profile is not None and not isinstance(profile, SessionProfile):
+            raise ValueError("session profile must be SessionProfile or None")
+        effective_profile = profile if profile is not None else profile_from_entity(role)
         decision = await self._policy.decide(role, actor, budget)
         if not decision.allowed:
             raise PolicyDeniedError(f"role {role_id!r}: {decision.reason}")
@@ -247,6 +254,7 @@ class SessionService:
             role_rev=role.rev,
             created_at=self._clock(),
             parent_session=parent_session,
+            profile=effective_profile,
         )
         created = await self._log.create_session(session)
         if approval_used and approval_id is not None:
@@ -291,6 +299,7 @@ class SessionService:
         request_blocks: tuple[ContentBlock, ...] = (TextBlock(prompt),) + tuple(
             BlobRefBlock(blob_ref=ref) for ref in user_turn.attachments
         )
+        effective_profile = session.profile or profile_from_entity(role)
         request = ChatRequest(
             session=session,
             user_turn=user_turn,
@@ -298,6 +307,7 @@ class SessionService:
             history=history,
             prompt=prompt,
             blocks=request_blocks,
+            profile=effective_profile,
         )
         reply = await self._responder.respond(request)
         agent_turn = await self._log.append_turn(
@@ -440,6 +450,7 @@ class SessionService:
         role = await self._roles.get_role(role_id)
         if role is None:
             raise RoleNotFoundError(f"role {role_id!r} not found")
+        effective_profile = session.profile or profile_from_entity(role)
 
         records = await self._log.read(session_id)
         tip = await self._line_state.get(session_id)
@@ -506,11 +517,15 @@ class SessionService:
                 prompt=prompt,
                 blocks=request_blocks,
                 tools=(
-                    tuple(self._tool_loop.dispatcher.registry.tools)
+                    filter_tools_for_profile(
+                        tuple(self._tool_loop.dispatcher.registry.tools),
+                        effective_profile,
+                    )
                     if self._tool_loop is not None
                     else ()
                 ),
                 approval_id=approval_id,
+                profile=effective_profile,
             )
             tool_loop_result: ToolLoopResult | None = None
             if self._tool_loop is not None:
@@ -588,6 +603,7 @@ class SessionService:
         role = await self._roles.get_role(role_id)
         if role is None:
             raise RoleNotFoundError(f"role {role_id!r} not found")
+        effective_profile = session.profile or profile_from_entity(role)
 
         records = await self._log.read(session_id)
         tip = await self._line_state.get(session_id)
@@ -656,11 +672,15 @@ class SessionService:
                 prompt=prompt,
                 blocks=request_blocks,
                 tools=(
-                    tuple(effective_loop.dispatcher.registry.tools)
+                    filter_tools_for_profile(
+                        tuple(effective_loop.dispatcher.registry.tools),
+                        effective_profile,
+                    )
                     if effective_loop is not None
                     else ()
                 ),
                 approval_id=approval_id,
+                profile=effective_profile,
             )
             yield StreamEvent(StreamKind.USER, turn=user_turn)
 

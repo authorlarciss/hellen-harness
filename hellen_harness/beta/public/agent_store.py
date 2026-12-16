@@ -117,6 +117,7 @@ def _profile_data(profile: SessionProfile | None) -> dict[str, Any] | None:
         "context_limit": profile.context_limit,
         "architecture": profile.architecture,
         "workspace_scope": profile.workspace_scope,
+        "max_depth": profile.max_depth,
     }
 
 

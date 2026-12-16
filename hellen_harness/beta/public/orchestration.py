@@ -26,9 +26,13 @@ from hellen_harness.psi.contracts.alpha import (
     ReviewReport,
     ReviewRequest,
     RoleNotFoundError,
+    Session,
     SessionId,
     SessionProfile,
 )
+
+#: Default absolute depth cap; TODO: move to runtime config/env policy.
+DEFAULT_MAX_AGENT_DEPTH = 4
 
 
 @dataclass(slots=True)
@@ -48,9 +52,22 @@ class AgentOrchestrator:
     и не блокирует parent.
     """
 
-    def __init__(self, sessions: SessionService, roles: RoleRepository) -> None:
+    def __init__(
+        self,
+        sessions: SessionService,
+        roles: RoleRepository,
+        *,
+        max_agent_depth: int | None = DEFAULT_MAX_AGENT_DEPTH,
+    ) -> None:
+        if max_agent_depth is not None and (
+            isinstance(max_agent_depth, bool)
+            or not isinstance(max_agent_depth, int)
+            or max_agent_depth < 0
+        ):
+            raise ValueError("max_agent_depth must be a non-negative integer or None")
         self._sessions = sessions
         self._roles = roles
+        self._max_agent_depth = max_agent_depth
         self._runs: dict[str, _Run] = {}
 
     async def spawn(
@@ -167,9 +184,30 @@ class AgentOrchestrator:
         parent = await self._sessions.session(parent_session_id)
         parent_role = await self._role(_role_id(parent.role))
         child_role = await self._role(role_id)
-        parent_profile = profile_from_entity(parent_role)
+        parent_profile = parent.profile or profile_from_entity(parent_role)
         child_profile = profile or profile_from_entity(child_role)
         child_profile = _narrow_profile(parent_profile, child_profile)
+        if self._max_agent_depth is not None and (
+            child_profile.max_depth is None or child_profile.max_depth > self._max_agent_depth
+        ):
+            child_profile = replace(child_profile, max_depth=self._max_agent_depth)
+        parent_depth = await self._session_depth(parent)
+        child_depth = parent_depth + 1
+        if self._max_agent_depth is not None and child_depth > self._max_agent_depth:
+            raise PolicyDeniedError(
+                f"subagent depth {child_depth} exceeds runtime max_agent_depth "
+                f"{self._max_agent_depth}"
+            )
+        if parent_profile.max_depth is not None and child_depth > parent_profile.max_depth:
+            raise PolicyDeniedError(
+                f"subagent depth {child_depth} exceeds parent profile max_depth "
+                f"{parent_profile.max_depth}"
+            )
+        if child_profile.max_depth is not None and child_depth > child_profile.max_depth:
+            raise PolicyDeniedError(
+                f"subagent depth {child_depth} exceeds child profile max_depth "
+                f"{child_profile.max_depth}"
+            )
         session = await self._sessions.create_session(
             role_id,
             cwd=parent.cwd,
@@ -178,6 +216,7 @@ class AgentOrchestrator:
             budget=parent.budget,
             actor=Actor.AGENT,
             parent_session=parent.id,
+            profile=child_profile,
         )
         handle = AgentHandle(
             agent_id=str(session.id),
@@ -196,6 +235,18 @@ class AgentOrchestrator:
         if role is None:
             raise RoleNotFoundError(f"role {role_id!r} not found")
         return role
+
+    async def _session_depth(self, session: Session) -> int:
+        current = session
+        depth = 0
+        seen: set[SessionId] = {current.id}
+        while current.parent_session is not None:
+            if current.parent_session in seen:
+                raise PolicyDeniedError("subagent session parent cycle detected")
+            seen.add(current.parent_session)
+            current = await self._sessions.session(current.parent_session)
+            depth += 1
+        return depth
 
     def _run(self, handle_id: str) -> _Run:
         run = self._runs.get(handle_id)
@@ -268,10 +319,14 @@ def _narrow_profile(parent: SessionProfile, child: SessionProfile) -> SessionPro
         if workspace_scope is not None and workspace_scope != parent.workspace_scope:
             raise PolicyDeniedError("subagent workspace exceeds parent")
         workspace_scope = parent.workspace_scope
+    max_depth = child.max_depth
+    if parent.max_depth is not None and (max_depth is None or max_depth > parent.max_depth):
+        max_depth = parent.max_depth
     return replace(
         child,
         context_limit=context_limit,
         workspace_scope=workspace_scope,
+        max_depth=max_depth,
     )
 
 

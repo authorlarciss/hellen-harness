@@ -20,7 +20,17 @@ from hellen_harness.alpha.public.tools import ToolCall, ToolResult, ToolSpec
 from hellen_harness.alpha.public.usage import TokenUsage
 
 if TYPE_CHECKING:
+    from hellen_harness.alpha.public.identity import SessionProfile
     from hellen_harness.alpha.public.tool_loop import ToolLoopResult, ToolStep
+
+
+def _validate_profile(profile: object) -> None:
+    if profile is None:
+        return
+    from hellen_harness.alpha.public.identity import SessionProfile
+
+    if not isinstance(profile, SessionProfile):
+        raise ValueError("chat request profile must be SessionProfile or None")
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +48,7 @@ class ChatRequest:
     approval_id: str | None = None
     content: tuple[ContentBlock, ...] = ()
     blocks: tuple[ContentBlock, ...] = ()
+    profile: SessionProfile | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "history", tuple(self.history))
@@ -46,6 +57,7 @@ class ChatRequest:
         object.__setattr__(self, "tool_results", tuple(self.tool_results))
         if self.approval_id is not None and not self.approval_id.strip():
             raise ValueError("chat request approval_id must be non-empty or None")
+        _validate_profile(self.profile)
         content = tuple(self.content)
         blocks = tuple(self.blocks)
         if content and blocks and content != blocks:

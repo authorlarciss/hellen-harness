@@ -66,6 +66,12 @@ from hellen_harness.beta.public.models import ModelRegistry as ModelRegistry
 from hellen_harness.beta.public.models import ModelRegistryState as ModelRegistryState
 from hellen_harness.beta.public.models import RejectedModelPlugin as RejectedModelPlugin
 from hellen_harness.beta.public.models import discover_models as discover_models
+from hellen_harness.beta.public.profile_tools import (
+    filter_tools_for_profile as filter_tools_for_profile,
+)
+from hellen_harness.beta.public.profile_tools import (
+    tool_visible_for_profile as tool_visible_for_profile,
+)
 from hellen_harness.beta.public.tool_loop import ToolLoop as ToolLoop
 from hellen_harness.beta.public.tools import EntryPointLike as EntryPointLike
 from hellen_harness.beta.public.tools import RejectedToolPlugin as RejectedToolPlugin
@@ -84,6 +90,8 @@ from hellen_harness.delta.public import ForgeImageBackend as ForgeImageBackend
 from hellen_harness.delta.public import HttpModelProvider as HttpModelProvider
 
 __all__ = [
+    "filter_tools_for_profile",
+    "tool_visible_for_profile",
     "ForgeImageBackend",
     "ImageBackendError",
     "ImageBackend",

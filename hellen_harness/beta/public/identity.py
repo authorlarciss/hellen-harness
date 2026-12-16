@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from hellen_axis.psi.contracts.alpha import CategoricalValue, Entity, TextValue
+from hellen_axis.psi.contracts.alpha import CategoricalValue, Entity, MeasurableValue, TextValue
 
 from hellen_harness.psi.contracts.alpha import (
     AgentRole,
@@ -25,6 +25,14 @@ def _tools(entity: Entity) -> tuple[str, ...]:
     return tuple(value.value for value in values if isinstance(value, CategoricalValue))
 
 
+def _number(entity: Entity, axis: str) -> int | None:
+    values = entity.facets.get(axis, ())
+    if not values:
+        return None
+    value = values[0]
+    return int(value.value) if isinstance(value, MeasurableValue) else None
+
+
 def role_from_entity(entity: Entity) -> AgentRole:
     """Собрать AgentRole из legacy role entity, не перенося model."""
     return AgentRole(
@@ -38,12 +46,16 @@ def role_from_entity(entity: Entity) -> AgentRole:
 
 def profile_from_entity(entity: Entity) -> SessionProfile:
     """Технический профиль, видимый агенту; model/provider не входит."""
+    raw_max_depth = _number(entity, "max_depth")
+    # Legacy RoleSpec.max_depth=0 means "unset"; positive values are kept.
+    max_depth = raw_max_depth if raw_max_depth is not None and raw_max_depth > 0 else None
     return SessionProfile(
         tools=_tools(entity),
         capabilities=(),
         context_limit=None,
         architecture="",
         workspace_scope=None,
+        max_depth=max_depth,
     )
 
 
