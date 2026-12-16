@@ -143,6 +143,7 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
     AxisDefinition(name="turn_branch", kind=AxisKind.TEXT),
     AxisDefinition(name="turn_frame_id", kind=AxisKind.TEXT),
     AxisDefinition(name="turn_created_at", kind=AxisKind.DATE, sortable=True),
+    AxisDefinition(name="turn_attachments", kind=AxisKind.TEXT),
     # Step
     AxisDefinition(
         name="step_session",

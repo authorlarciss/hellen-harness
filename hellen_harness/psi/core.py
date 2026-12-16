@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 
 from hellen_alphabet.psi.contracts.alpha import Actor
 from hellen_axis.psi.contracts.alpha import Entity
+from hellen_storage.psi.contracts.alpha import BlobRef
 
 from hellen_harness.beta.public.approvals import ApprovalRepository
 from hellen_harness.beta.public.context_config import ContextConfigRepository
@@ -27,6 +28,7 @@ from hellen_harness.psi.contracts.alpha import (
     Approval,
     Budget,
     ChatResult,
+    ContentBlock,
     ContextMode,
     ContextSettings,
     DynTurn,
@@ -177,8 +179,17 @@ class AgentRuntime:
         *,
         actor: Actor = Actor.USER,
         approval_id: str | None = None,
+        blocks: Sequence[ContentBlock] | None = None,
+        attachments: Sequence[BlobRef] | None = None,
     ) -> ChatResult:
-        return await self.sessions.send(session_id, text, actor=actor, approval_id=approval_id)
+        return await self.sessions.send(
+            session_id,
+            text,
+            actor=actor,
+            approval_id=approval_id,
+            blocks=blocks,
+            attachments=attachments,
+        )
 
     async def edit(
         self,
@@ -206,6 +217,8 @@ class AgentRuntime:
         *,
         actor: Actor = Actor.USER,
         approval_id: str | None = None,
+        blocks: Sequence[ContentBlock] | None = None,
+        attachments: Sequence[BlobRef] | None = None,
         tool_loop: ToolLoop | None = None,
     ) -> AsyncIterator[StreamEvent]:
         inner = self.sessions.send_stream(
@@ -213,6 +226,8 @@ class AgentRuntime:
             text,
             actor=actor,
             approval_id=approval_id,
+            blocks=blocks,
+            attachments=attachments,
             tool_loop=tool_loop,
         )
         try:

@@ -8,6 +8,7 @@ from enum import StrEnum
 from typing import Any, NewType
 
 from hellen_alphabet.psi.contracts.alpha import Address, Kind
+from hellen_storage.psi.contracts.alpha import BlobRef
 
 # ------------------------------------------------------------------ ids
 SessionId = NewType("SessionId", str)
@@ -182,6 +183,7 @@ class Turn:
     parent_id: TurnId | None = None
     branch: int = 0
     frame_id: str | None = None
+    attachments: tuple[BlobRef, ...] = ()
 
     def __post_init__(self) -> None:
         if not str(self.id):
@@ -203,6 +205,11 @@ class Turn:
             raise ValueError("agent turn requires frame_id")
         if self.author is TurnAuthor.USER and self.frame_id is not None:
             raise ValueError("user turn cannot carry frame_id")
+        attachments = () if self.attachments is None else tuple(self.attachments)
+        for attachment in attachments:
+            if not isinstance(attachment, BlobRef):
+                raise ValueError("turn attachments must contain BlobRef")
+        object.__setattr__(self, "attachments", attachments)
 
     @property
     def address(self) -> Address:

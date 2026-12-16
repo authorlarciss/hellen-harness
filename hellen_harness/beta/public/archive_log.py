@@ -12,6 +12,8 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
 
+from hellen_storage.psi.contracts.alpha import BlobRef
+
 from hellen_harness.beta.public.archive_sessions import ArchiveSessionStore
 from hellen_harness.beta.public.history import next_branch
 from hellen_harness.psi.contracts.alpha import (
@@ -106,6 +108,14 @@ class ArchiveSessionLog:
                         "parent_id": str(turn.parent_id) if turn.parent_id is not None else None,
                         "branch": turn.branch,
                         "frame_id": turn.frame_id,
+                        "attachments": [
+                            {
+                                "sha256": ref.sha256,
+                                "media_type": ref.media_type,
+                                "size": ref.size,
+                            }
+                            for ref in turn.attachments
+                        ],
                     },
                 )
             )
@@ -180,6 +190,7 @@ class ArchiveSessionLog:
         client_id: ClientId,
         parent_id: TurnId | None = None,
         frame_id: str | None = None,
+        attachments: tuple[BlobRef, ...] = (),
     ) -> Turn:
         self._require_lease(session_id, client_id)
         history = await self._store.history(session_id)
@@ -192,6 +203,7 @@ class ArchiveSessionLog:
             parent_id=parent_id,
             branch=next_branch(history, parent_id),
             frame_id=frame_id,
+            attachments=attachments,
         )
         return await self._store.append_turn(turn)
 

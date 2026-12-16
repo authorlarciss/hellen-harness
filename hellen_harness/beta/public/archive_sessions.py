@@ -26,6 +26,7 @@ from hellen_axis.psi.contracts.alpha import (
     ReferenceValue,
     TextValue,
 )
+from hellen_storage.psi.contracts.alpha import BlobRef
 
 from hellen_harness.psi.contracts.alpha import (
     Budget,
@@ -443,6 +444,21 @@ class ArchiveSessionStore:
             )
         if turn.frame_id is not None:
             facets["hellen.agent.turn_frame_id"] = (TextValue(value=turn.frame_id),)
+        if turn.attachments:
+            facets["hellen.agent.turn_attachments"] = (
+                TextValue(
+                    value=_json(
+                        [
+                            {
+                                "sha256": ref.sha256,
+                                "media_type": ref.media_type,
+                                "size": ref.size,
+                            }
+                            for ref in turn.attachments
+                        ]
+                    )
+                ),
+            )
         actor = Actor.USER if turn.author is TurnAuthor.USER else Actor.AGENT
         return Entity(
             id=EntityId(str(turn.id)),
@@ -470,6 +486,7 @@ class ArchiveSessionStore:
             parent_id=TurnId(parent_text) if parent_text is not None else None,
             branch=int(branch_text),
             frame_id=_text(entity, "hellen.agent.turn_frame_id"),
+            attachments=_attachments_from_text(_text(entity, "hellen.agent.turn_attachments")),
         )
 
     def _dyn_entity(self, dyn: DynTurn) -> Entity:
@@ -535,6 +552,29 @@ class ArchiveSessionStore:
                 else None
             ),
         )
+
+
+def _attachments_from_text(raw: str | None) -> tuple[BlobRef, ...]:
+    if raw is None or not raw.strip():
+        return ()
+    try:
+        data: Any = json.loads(raw)
+        if not isinstance(data, list):
+            raise ValueError("attachments must be a list")
+        refs: list[BlobRef] = []
+        for item in data:
+            if not isinstance(item, dict):
+                raise ValueError("attachment must be an object")
+            refs.append(
+                BlobRef(
+                    sha256=str(item["sha256"]),
+                    media_type=str(item["media_type"]),
+                    size=int(item["size"]),
+                )
+            )
+        return tuple(refs)
+    except (KeyError, TypeError, ValueError) as error:
+        raise ArchiveSessionStoreError(f"bad turn attachments: {error}") from error
 
 
 def _json(value: Any) -> str:

@@ -8,6 +8,7 @@ from typing import Any
 
 from hellen_alphabet.psi.contracts.alpha import Actor
 from hellen_axis.psi.contracts.alpha import Entity
+from hellen_storage.psi.contracts.alpha import BlobRef
 from hellen_storage.psi.contracts.iota import facet_to_data
 
 from hellen_harness.psi.contracts.alpha import (
@@ -29,6 +30,7 @@ from hellen_harness.psi.contracts.alpha import (
     TokenUsage,
     Turn,
     TurnId,
+    blocks_from_data,
 )
 from hellen_harness.psi.contracts.delta import IAgentRuntime
 
@@ -134,6 +136,15 @@ def _usage_data(usage: TokenUsage | None) -> dict[str, int] | None:
     }
 
 
+def _blob_ref_data(ref: BlobRef) -> dict[str, Any]:
+    return {
+        "sha256": ref.sha256,
+        "media_type": ref.media_type,
+        "size": ref.size,
+        "uri": f"blob://{ref.sha256}",
+    }
+
+
 def _turn_data(turn: Turn) -> dict[str, Any]:
     return {
         "id": str(turn.id),
@@ -143,8 +154,39 @@ def _turn_data(turn: Turn) -> dict[str, Any]:
         "parent_id": None if turn.parent_id is None else str(turn.parent_id),
         "branch": turn.branch,
         "frame_id": turn.frame_id,
+        "attachments": [_blob_ref_data(ref) for ref in turn.attachments],
         "created_at": turn.created_at.isoformat(),
     }
+
+
+def _parse_attachments(raw: object) -> tuple[BlobRef, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise ValueError("attachments must be a list")
+    refs: list[BlobRef] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ValueError("attachment must be an object")
+        nested = item.get("blob_ref")
+        data = nested if isinstance(nested, dict) else item
+        sha256 = data.get("sha256")
+        media_type = data.get("media_type")
+        size = data.get("size")
+        if not isinstance(sha256, str) or not isinstance(media_type, str):
+            raise ValueError("attachment sha256/media_type must be strings")
+        if isinstance(size, bool) or not isinstance(size, int):
+            raise ValueError("attachment size must be an integer")
+        refs.append(BlobRef(sha256=sha256, media_type=media_type, size=size))
+    return tuple(refs)
+
+
+def _parse_blocks(raw: object) -> tuple[Any, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise ValueError("blocks must be a list")
+    return tuple(blocks_from_data(raw))
 
 
 def _tool_call_data(call: Any) -> dict[str, Any]:
@@ -482,10 +524,22 @@ class AgentApi:
             }
             return
         try:
+            attachments = _parse_attachments(body.get("attachments"))
+            blocks = _parse_blocks(body.get("blocks"))
+        except (TypeError, ValueError) as error:
+            yield {
+                "type": "error",
+                "code": "bad_request",
+                "message": f"bad attachments/blocks: {error}",
+            }
+            return
+        try:
             async for event in self.runtime.stream(
                 SessionId(session_id),
                 body["text"],
                 approval_id=approval_id,
+                blocks=blocks,
+                attachments=attachments,
             ):
                 if event.kind is StreamKind.USER and event.turn is not None:
                     yield {"type": "user", "turn": _turn_data(event.turn)}
@@ -541,11 +595,18 @@ class AgentApi:
             not isinstance(approval_id, str) or not approval_id.strip()
         ):
             return _error(400, "bad_request", "approval_id must be a non-empty string or null")
+        try:
+            attachments = _parse_attachments(body.get("attachments"))
+            blocks = _parse_blocks(body.get("blocks"))
+        except (TypeError, ValueError) as error:
+            return _error(400, "bad_request", f"bad attachments/blocks: {error}")
         result = await self.runtime.send(
             SessionId(session_id),
             text,
             actor=Actor.USER,
             approval_id=approval_id,
+            blocks=blocks,
+            attachments=attachments,
         )
         return Response(
             200,

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
+
+from hellen_storage.psi.contracts.alpha import BlobRef
 
 from hellen_harness.psi.contracts.alpha import (
     DYN,
@@ -50,11 +52,34 @@ def turn_from(record: LogRecord, session_id: SessionId) -> Turn:
             branch=int(payload.get("branch", 0)),
             frame_id=None if payload.get("frame_id") is None else str(payload["frame_id"]),
             created_at=record.at,
+            attachments=_attachments_from_payload(payload.get("attachments")),
         )
     except (TypeError, ValueError) as error:
         from hellen_harness.psi.contracts.alpha import RecordDecodeError
 
         raise RecordDecodeError(f"bad turn payload: {error}") from error
+
+
+def _attachments_from_payload(raw: object) -> tuple[BlobRef, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, Sequence) or isinstance(raw, str | bytes):
+        raise ValueError("attachments must be a list")
+    refs: list[BlobRef] = []
+    for item in raw:
+        if isinstance(item, BlobRef):
+            refs.append(item)
+            continue
+        if not isinstance(item, Mapping):
+            raise ValueError("attachment must be an object")
+        refs.append(
+            BlobRef(
+                sha256=str(item["sha256"]),
+                media_type=str(item["media_type"]),
+                size=int(item["size"]),
+            )
+        )
+    return tuple(refs)
 
 
 def dyn_from(record: LogRecord, session_id: SessionId) -> DynTurn:

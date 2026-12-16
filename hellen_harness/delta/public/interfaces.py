@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
 from hellen_alphabet.psi.contracts.alpha import Actor
 from hellen_axis.psi.contracts.alpha import Entity
+from hellen_storage.psi.contracts.alpha import BlobRef
 
 from hellen_harness.psi.contracts.alpha import (
     Approval,
@@ -15,6 +16,7 @@ from hellen_harness.psi.contracts.alpha import (
     ChatRequest,
     ChatResult,
     ClientId,
+    ContentBlock,
     ContextMode,
     ContextSettings,
     DynTurn,
@@ -73,6 +75,7 @@ class ISessionLog(Protocol):
         client_id: ClientId,
         parent_id: TurnId | None = None,
         frame_id: str | None = None,
+        attachments: tuple[BlobRef, ...] = (),
     ) -> Turn: ...
 
     async def append_steps(
@@ -177,6 +180,8 @@ class IAgentRuntime(Protocol):
         *,
         actor: Actor = Actor.USER,
         approval_id: str | None = None,
+        blocks: Sequence[ContentBlock] | None = None,
+        attachments: Sequence[BlobRef] | None = None,
     ) -> ChatResult: ...
 
     def stream(
@@ -186,6 +191,8 @@ class IAgentRuntime(Protocol):
         *,
         actor: Actor = Actor.USER,
         approval_id: str | None = None,
+        blocks: Sequence[ContentBlock] | None = None,
+        attachments: Sequence[BlobRef] | None = None,
     ) -> AsyncIterator[StreamEvent]: ...
 
     async def edit(

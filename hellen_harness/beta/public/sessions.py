@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import os
 import socket
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import UTC, datetime
 
 from hellen_alphabet.psi.contracts.alpha import Actor, Address
 from hellen_axis.psi.contracts.alpha import CategoricalValue, Entity
+from hellen_storage.psi.contracts.alpha import BlobRef
 
 from hellen_harness.beta.public.approvals import ApprovalRepository
 from hellen_harness.beta.public.context import assemble_prompt
@@ -24,11 +25,13 @@ from hellen_harness.beta.public.usage import UsageRepository
 from hellen_harness.psi.contracts.alpha import (
     ApprovalRequiredError,
     ApprovalStatus,
+    BlobRefBlock,
     Budget,
     BudgetExceededError,
     ChatRequest,
     ChatResult,
     ClientId,
+    ContentBlock,
     ContextMode,
     ContextSettings,
     DynTurn,
@@ -43,8 +46,11 @@ from hellen_harness.psi.contracts.alpha import (
     StreamEvent,
     StreamKind,
     Summary,
+    TextBlock,
+    ToolCallBlock,
     ToolContext,
     ToolLoopResult,
+    ToolResultBlock,
     ToolStep,
     ToolStreamKind,
     Turn,
@@ -58,6 +64,67 @@ from hellen_harness.psi.contracts.iota import frame_id, new_client_id, new_sessi
 
 def _clock() -> datetime:
     return datetime.now(UTC)
+
+
+_BLOCK_TYPES = (TextBlock, BlobRefBlock, ToolCallBlock, ToolResultBlock)
+
+
+def _normalize_blocks(blocks: Sequence[ContentBlock] | None) -> tuple[ContentBlock, ...]:
+    if blocks is None:
+        return ()
+    if isinstance(blocks, _BLOCK_TYPES):
+        return (blocks,)
+    return tuple(blocks)
+
+
+def _attachment_ref(item: BlobRef | BlobRefBlock) -> BlobRef:
+    if isinstance(item, BlobRefBlock):
+        return item.blob_ref
+    if isinstance(item, BlobRef):
+        return item
+    raise ValueError("attachment must be BlobRef or BlobRefBlock")
+
+
+def _user_attachments(
+    attachments: Sequence[BlobRef] | None,
+    blocks: tuple[ContentBlock, ...],
+) -> tuple[BlobRef, ...]:
+    if attachments is None:
+        raw_attachments: tuple[object, ...] = ()
+    elif isinstance(attachments, (BlobRef, BlobRefBlock)):
+        raw_attachments = (attachments,)
+    else:
+        raw_attachments = tuple(attachments)
+    refs: list[BlobRef] = []
+    seen: set[tuple[str, str, int]] = set()
+    candidates = [*raw_attachments, *(b.blob_ref for b in blocks if isinstance(b, BlobRefBlock))]
+    for candidate in candidates:
+        ref = _attachment_ref(candidate)  # type: ignore[arg-type]
+        key = (ref.sha256, ref.media_type, ref.size)
+        if key in seen:
+            continue
+        seen.add(key)
+        refs.append(ref)
+    return tuple(refs)
+
+
+def _user_blocks(
+    prompt: str,
+    blocks: tuple[ContentBlock, ...],
+    attachments: tuple[BlobRef, ...],
+) -> tuple[ContentBlock, ...]:
+    if blocks:
+        base = blocks
+        if not any(isinstance(block, TextBlock) for block in base) and prompt.strip():
+            base = (TextBlock(prompt),) + base
+        present = {block.blob_ref.sha256 for block in base if isinstance(block, BlobRefBlock)}
+        extra = tuple(
+            BlobRefBlock(blob_ref=ref) for ref in attachments if ref.sha256 not in present
+        )
+        return base + extra
+    if not prompt.strip():
+        return tuple(BlobRefBlock(blob_ref=ref) for ref in attachments)
+    return (TextBlock(prompt),) + tuple(BlobRefBlock(blob_ref=ref) for ref in attachments)
 
 
 class SessionService:
@@ -221,12 +288,16 @@ class SessionService:
             history_ids=tuple(str(turn.id) for turn in history),
             prompt=prompt,
         )
+        request_blocks: tuple[ContentBlock, ...] = (TextBlock(prompt),) + tuple(
+            BlobRefBlock(blob_ref=ref) for ref in user_turn.attachments
+        )
         request = ChatRequest(
             session=session,
             user_turn=user_turn,
             role=role,
             history=history,
             prompt=prompt,
+            blocks=request_blocks,
         )
         reply = await self._responder.respond(request)
         agent_turn = await self._log.append_turn(
@@ -282,6 +353,7 @@ class SessionService:
                 now=now,
                 client_id=client_id,
                 parent_id=target.parent_id,
+                attachments=target.attachments,
             )
             agent_turn, frame = await self._generate(
                 session,
@@ -354,8 +426,12 @@ class SessionService:
         *,
         actor: Actor = Actor.USER,
         approval_id: str | None = None,
+        blocks: Sequence[ContentBlock] | None = None,
+        attachments: Sequence[BlobRef] | None = None,
     ) -> ChatResult:
         """Один запрос/ответ без SSE; для обычного HTTP."""
+        normalized_blocks = _normalize_blocks(blocks)
+        turn_attachments = _user_attachments(attachments, normalized_blocks)
         try:
             session = await self._log.session(session_id)
         except UnknownSessionError as error:
@@ -398,6 +474,7 @@ class SessionService:
                 now=now,
                 client_id=client_id,
                 parent_id=parent,
+                attachments=turn_attachments,
             )
             prompt = assemble_prompt(
                 session,
@@ -420,12 +497,14 @@ class SessionService:
                 history_ids=tuple(str(turn.id) for turn in turns),
                 prompt=prompt,
             )
+            request_blocks = _user_blocks(prompt, normalized_blocks, turn_attachments)
             request = ChatRequest(
                 session=session,
                 user_turn=user_turn,
                 role=role,
                 history=turns,
                 prompt=prompt,
+                blocks=request_blocks,
                 tools=(
                     tuple(self._tool_loop.dispatcher.registry.tools)
                     if self._tool_loop is not None
@@ -494,9 +573,13 @@ class SessionService:
         *,
         actor: Actor = Actor.USER,
         approval_id: str | None = None,
+        blocks: Sequence[ContentBlock] | None = None,
+        attachments: Sequence[BlobRef] | None = None,
         tool_loop: ToolLoop | None = None,
     ) -> AsyncIterator[StreamEvent]:
         """Поток: user-turn → delta* → agent-turn; lease держится до конца."""
+        normalized_blocks = _normalize_blocks(blocks)
+        turn_attachments = _user_attachments(attachments, normalized_blocks)
         try:
             session = await self._log.session(session_id)
         except UnknownSessionError as error:
@@ -540,6 +623,7 @@ class SessionService:
                 now=now,
                 client_id=client_id,
                 parent_id=parent,
+                attachments=turn_attachments,
             )
             prompt = assemble_prompt(
                 session,
@@ -563,12 +647,14 @@ class SessionService:
                 prompt=prompt,
             )
             effective_loop = tool_loop if tool_loop is not None else self._tool_loop
+            request_blocks = _user_blocks(prompt, normalized_blocks, turn_attachments)
             request = ChatRequest(
                 session=session,
                 user_turn=user_turn,
                 role=role,
                 history=turns,
                 prompt=prompt,
+                blocks=request_blocks,
                 tools=(
                     tuple(effective_loop.dispatcher.registry.tools)
                     if effective_loop is not None
