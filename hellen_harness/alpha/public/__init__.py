@@ -13,6 +13,22 @@ from hellen_harness.alpha.public.chat import ChatRequest as ChatRequest
 from hellen_harness.alpha.public.chat import ChatResult as ChatResult
 from hellen_harness.alpha.public.chat import ResponderReply as ResponderReply
 from hellen_harness.alpha.public.chat import StreamChunk as StreamChunk
+from hellen_harness.alpha.public.content_blocks import BlobRefBlock as BlobRefBlock
+from hellen_harness.alpha.public.content_blocks import ContentBlock as ContentBlock
+from hellen_harness.alpha.public.content_blocks import TextBlock as TextBlock
+from hellen_harness.alpha.public.content_blocks import ToolCallBlock as ToolCallBlock
+from hellen_harness.alpha.public.content_blocks import ToolResultBlock as ToolResultBlock
+from hellen_harness.alpha.public.content_blocks import block_from_data as block_from_data
+from hellen_harness.alpha.public.content_blocks import block_to_data as block_to_data
+from hellen_harness.alpha.public.content_blocks import blocks_from_data as blocks_from_data
+from hellen_harness.alpha.public.content_blocks import blocks_from_prompt as blocks_from_prompt
+from hellen_harness.alpha.public.content_blocks import (
+    blocks_from_tool_results as blocks_from_tool_results,
+)
+from hellen_harness.alpha.public.content_blocks import blocks_to_data as blocks_to_data
+from hellen_harness.alpha.public.content_blocks import build_blocks as build_blocks
+from hellen_harness.alpha.public.content_blocks import deserialize_blocks as deserialize_blocks
+from hellen_harness.alpha.public.content_blocks import serialize_blocks as serialize_blocks
 from hellen_harness.alpha.public.context import ContextSettings as ContextSettings
 from hellen_harness.alpha.public.errors import AgentError as AgentError
 from hellen_harness.alpha.public.errors import ApprovalRequiredError as ApprovalRequiredError
@@ -76,6 +92,20 @@ from hellen_harness.alpha.public.tools import ToolSpec as ToolSpec
 from hellen_harness.alpha.public.usage import TokenUsage as TokenUsage
 
 __all__ = [
+    "BlobRefBlock",
+    "ContentBlock",
+    "TextBlock",
+    "ToolCallBlock",
+    "ToolResultBlock",
+    "block_from_data",
+    "block_to_data",
+    "blocks_from_data",
+    "blocks_from_prompt",
+    "blocks_from_tool_results",
+    "blocks_to_data",
+    "build_blocks",
+    "deserialize_blocks",
+    "serialize_blocks",
     "AgentCheckpoint",
     "AgentRecordData",
     "ToolStreamEvent",

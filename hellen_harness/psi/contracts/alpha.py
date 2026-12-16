@@ -21,9 +21,11 @@ from hellen_harness.alpha.public import AgentStatus as AgentStatus
 from hellen_harness.alpha.public import Approval as Approval
 from hellen_harness.alpha.public import ApprovalRequiredError as ApprovalRequiredError
 from hellen_harness.alpha.public import ApprovalStatus as ApprovalStatus
+from hellen_harness.alpha.public import BlobRefBlock as BlobRefBlock
 from hellen_harness.alpha.public import BudgetExceededError as BudgetExceededError
 from hellen_harness.alpha.public import ChatRequest as ChatRequest
 from hellen_harness.alpha.public import ChatResult as ChatResult
+from hellen_harness.alpha.public import ContentBlock as ContentBlock
 from hellen_harness.alpha.public import ContextSettings as ContextSettings
 from hellen_harness.alpha.public import EchoModelProvider as EchoModelProvider
 from hellen_harness.alpha.public import EchoTool as EchoTool
@@ -53,10 +55,12 @@ from hellen_harness.alpha.public import SessionProfile as SessionProfile
 from hellen_harness.alpha.public import StreamChunk as StreamChunk
 from hellen_harness.alpha.public import StreamEvent as StreamEvent
 from hellen_harness.alpha.public import StreamKind as StreamKind
+from hellen_harness.alpha.public import TextBlock as TextBlock
 from hellen_harness.alpha.public import TokenUsage as TokenUsage
 from hellen_harness.alpha.public import ToolAuditDecision as ToolAuditDecision
 from hellen_harness.alpha.public import ToolAuditEvent as ToolAuditEvent
 from hellen_harness.alpha.public import ToolCall as ToolCall
+from hellen_harness.alpha.public import ToolCallBlock as ToolCallBlock
 from hellen_harness.alpha.public import ToolContext as ToolContext
 from hellen_harness.alpha.public import ToolLoopError as ToolLoopError
 from hellen_harness.alpha.public import ToolLoopLimitError as ToolLoopLimitError
@@ -68,12 +72,22 @@ from hellen_harness.alpha.public import ToolNotFoundError as ToolNotFoundError
 from hellen_harness.alpha.public import ToolPlugin as ToolPlugin
 from hellen_harness.alpha.public import ToolPolicyDecision as ToolPolicyDecision
 from hellen_harness.alpha.public import ToolResult as ToolResult
+from hellen_harness.alpha.public import ToolResultBlock as ToolResultBlock
 from hellen_harness.alpha.public import ToolRisk as ToolRisk
 from hellen_harness.alpha.public import ToolSpec as ToolSpec
 from hellen_harness.alpha.public import ToolStep as ToolStep
 from hellen_harness.alpha.public import ToolStreamEvent as ToolStreamEvent
 from hellen_harness.alpha.public import ToolStreamKind as ToolStreamKind
 from hellen_harness.alpha.public import agent_archive_manifest as agent_archive_manifest
+from hellen_harness.alpha.public import block_from_data as block_from_data
+from hellen_harness.alpha.public import block_to_data as block_to_data
+from hellen_harness.alpha.public import blocks_from_data as blocks_from_data
+from hellen_harness.alpha.public import blocks_from_prompt as blocks_from_prompt
+from hellen_harness.alpha.public import blocks_from_tool_results as blocks_from_tool_results
+from hellen_harness.alpha.public import blocks_to_data as blocks_to_data
+from hellen_harness.alpha.public import build_blocks as build_blocks
+from hellen_harness.alpha.public import deserialize_blocks as deserialize_blocks
+from hellen_harness.alpha.public import serialize_blocks as serialize_blocks
 from hellen_harness.alpha.public.model import ATTACHMENT as ATTACHMENT
 from hellen_harness.alpha.public.model import BUILTIN_KINDS as BUILTIN_KINDS
 from hellen_harness.alpha.public.model import DYN as DYN
@@ -125,6 +139,20 @@ from hellen_harness.alpha.public.model import summary_address as summary_address
 from hellen_harness.alpha.public.model import turn_address as turn_address
 
 __all__ = [
+    "BlobRefBlock",
+    "ContentBlock",
+    "TextBlock",
+    "ToolCallBlock",
+    "ToolResultBlock",
+    "block_from_data",
+    "block_to_data",
+    "blocks_from_data",
+    "blocks_from_prompt",
+    "blocks_from_tool_results",
+    "blocks_to_data",
+    "build_blocks",
+    "deserialize_blocks",
+    "serialize_blocks",
     "AgentCheckpoint",
     "AgentRecordData",
     "ToolStreamEvent",

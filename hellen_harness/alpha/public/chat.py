@@ -7,6 +7,14 @@ from typing import TYPE_CHECKING
 
 from hellen_axis.psi.contracts.alpha import Entity
 
+from hellen_harness.alpha.public.content_blocks import (
+    BlobRefBlock,
+    ContentBlock,
+    TextBlock,
+    ToolCallBlock,
+    ToolResultBlock,
+    blocks_from_prompt,
+)
 from hellen_harness.alpha.public.model import Session, Turn
 from hellen_harness.alpha.public.tools import ToolCall, ToolResult, ToolSpec
 from hellen_harness.alpha.public.usage import TokenUsage
@@ -28,6 +36,8 @@ class ChatRequest:
     tool_calls: tuple[ToolCall, ...] = ()
     tool_results: tuple[ToolResult, ...] = ()
     approval_id: str | None = None
+    content: tuple[ContentBlock, ...] = ()
+    blocks: tuple[ContentBlock, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "history", tuple(self.history))
@@ -36,6 +46,22 @@ class ChatRequest:
         object.__setattr__(self, "tool_results", tuple(self.tool_results))
         if self.approval_id is not None and not self.approval_id.strip():
             raise ValueError("chat request approval_id must be non-empty or None")
+        content = tuple(self.content)
+        blocks = tuple(self.blocks)
+        if content and blocks and content != blocks:
+            raise ValueError("chat request content and blocks differ")
+        chosen = blocks or content
+        for block in chosen:
+            if not isinstance(block, (TextBlock, BlobRefBlock, ToolCallBlock, ToolResultBlock)):
+                raise ValueError(f"unsupported chat content block {block!r}")
+        if not chosen and self.prompt.strip():
+            chosen = blocks_from_prompt(self.prompt)
+        if not self.prompt.strip() and chosen:
+            texts = [block.text for block in chosen if isinstance(block, TextBlock)]
+            if texts:
+                object.__setattr__(self, "prompt", "\n".join(texts))
+        object.__setattr__(self, "content", chosen)
+        object.__setattr__(self, "blocks", chosen)
 
 
 @dataclass(frozen=True, slots=True)
