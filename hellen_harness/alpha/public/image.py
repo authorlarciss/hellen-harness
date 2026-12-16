@@ -5,6 +5,12 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Protocol, runtime_checkable
 
+from hellen_harness.alpha.public.errors import ResponderError
+
+
+class ImageBackendError(ResponderError):
+    """ImageBackend не смог получить/разобрать результат."""
+
 
 @runtime_checkable
 class ImageBackend(Protocol):
@@ -23,4 +29,4 @@ class ImageBackend(Protocol):
     ) -> tuple[bytes, str]: ...
 
 
-__all__ = ["ImageBackend"]
+__all__ = ["ImageBackend", "ImageBackendError"]

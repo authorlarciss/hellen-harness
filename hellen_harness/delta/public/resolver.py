@@ -6,9 +6,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from hellen_harness.delta.public.interfaces import IResponder
-from hellen_harness.psi.contracts.alpha import IModelProvider
+from hellen_harness.psi.contracts.alpha import ImageBackend, IModelProvider
 
 if TYPE_CHECKING:
+    from hellen_harness.delta._internal.forge_image import ForgeImageBackend
     from hellen_harness.delta._internal.http_model import HttpModelProvider
 
 
@@ -74,6 +75,38 @@ class AgentResolver:
             tools=tools,
         )
 
+    def make_forge_image_backend(
+        self,
+        base_url: str,
+        timeout: float = 60.0,
+        *,
+        api_key: str | None = None,
+        secret: str | None = None,
+    ) -> ImageBackend:
+        from hellen_harness.delta._internal.forge_image import ForgeImageBackend
+
+        return ForgeImageBackend(
+            base_url=base_url,
+            timeout=timeout,
+            api_key=api_key,
+            secret=secret,
+        )
+
+    def resolve_forge_image_backend(
+        self,
+        base_url: str,
+        timeout: float = 60.0,
+        *,
+        api_key: str | None = None,
+        secret: str | None = None,
+    ) -> ImageBackend:
+        return self.make_forge_image_backend(
+            base_url,
+            timeout=timeout,
+            api_key=api_key,
+            secret=secret,
+        )
+
     def resolve_http_model_provider(
         self,
         url: str,
@@ -97,7 +130,11 @@ def __getattr__(name: str) -> object:
         from hellen_harness.delta._internal.http_model import HttpModelProvider
 
         return HttpModelProvider
+    if name == "ForgeImageBackend":
+        from hellen_harness.delta._internal.forge_image import ForgeImageBackend
+
+        return ForgeImageBackend
     raise AttributeError(name)
 
 
-__all__ = ["AgentResolver", "HttpModelProvider"]
+__all__ = ["AgentResolver", "ForgeImageBackend", "HttpModelProvider"]
