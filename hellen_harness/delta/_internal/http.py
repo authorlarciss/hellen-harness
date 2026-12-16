@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import re
@@ -17,11 +18,15 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
+from hellen_storage.psi.contracts.alpha import IBlobStore
+
 from hellen_harness.psi.contracts.alpha import (
+    BlobRefBlock,
     ChatRequest,
     ResponderError,
     ResponderReply,
     StreamChunk,
+    TextBlock,
     TokenUsage,
     ToolCall,
 )
@@ -150,6 +155,7 @@ class HttpResponder:
     model: str
     api_key: str | None = field(default=None, repr=False)
     timeout: float = 60.0
+    blob_store: IBlobStore | None = None
 
     def __post_init__(self) -> None:
         parsed = urlsplit(self.url)
@@ -161,12 +167,18 @@ class HttpResponder:
             raise ValueError("responder timeout must be positive")
         if self.api_key is not None and not self.api_key.strip():
             raise ValueError("responder api_key must be non-empty or None")
+        if self.blob_store is not None and not all(
+            callable(getattr(self.blob_store, method, None)) for method in ("stat", "get")
+        ):
+            raise ValueError("responder blob_store must provide stat/get")
 
     async def respond(self, request: ChatRequest) -> ResponderReply:
-        return await asyncio.to_thread(self._respond, request)
+        payload = await self._build_payload(request, stream=False)
+        return await asyncio.to_thread(self._respond, request, payload)
 
     async def stream(self, request: ChatRequest) -> AsyncIterator[StreamChunk]:
         """Читать OpenAI SSE `delta.content`/`delta.tool_calls`."""
+        request_payload = await self._build_payload(request, stream=True)
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[str | BaseException | None] = asyncio.Queue()
 
@@ -176,7 +188,7 @@ class HttpResponder:
         def worker() -> None:
             try:
                 with urlopen(  # noqa: S310
-                    self._request(request, stream=True), timeout=self.timeout
+                    self._request(request_payload), timeout=self.timeout
                 ) as response:
                     for raw in response:
                         emit(raw.decode("utf-8", "replace"))
@@ -275,9 +287,76 @@ class HttpResponder:
         elif last_usage is not None:
             yield StreamChunk(usage=last_usage)
 
+    async def _load_blob(self, block: BlobRefBlock) -> tuple[bytes, str]:
+        if self.blob_store is None:
+            raise ResponderError("http responder vision requires blob_store")
+        ref = block.blob_ref
+        stat = await self.blob_store.stat(ref.sha256)
+        if stat is None:
+            raise ResponderError(f"http responder vision blob {ref.sha256!r} not found")
+        if stat.sha256 != ref.sha256 or stat.media_type != ref.media_type or stat.size != ref.size:
+            raise ResponderError(
+                f"http responder vision blob metadata integrity mismatch for {ref.sha256!r}"
+            )
+        data = await self.blob_store.get(ref.sha256)
+        if data is None:
+            raise ResponderError(f"http responder vision blob {ref.sha256!r} has no bytes")
+        if not isinstance(data, (bytes, bytearray, memoryview)):
+            raise ResponderError("http responder vision blob bytes are invalid")
+        payload = bytes(data)
+        if hashlib.sha256(payload).hexdigest() != ref.sha256:
+            raise ResponderError("http responder vision blob integrity check failed")
+        if len(payload) != stat.size:
+            raise ResponderError("http responder vision blob integrity size mismatch")
+        return payload, stat.media_type
+
+    async def _user_content(self, request: ChatRequest) -> str | list[dict[str, Any]]:
+        blocks = tuple(request.blocks or request.content)
+        has_image = any(isinstance(block, BlobRefBlock) for block in blocks)
+        if not has_image:
+            return request.prompt
+        parts: list[dict[str, Any]] = []
+        has_text = False
+        for block in blocks:
+            if isinstance(block, TextBlock):
+                parts.append({"type": "text", "text": block.text})
+                has_text = True
+            elif isinstance(block, BlobRefBlock):
+                data, media_type = await self._load_blob(block)
+                encoded = base64.b64encode(data).decode("ascii")
+                parts.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:{media_type};base64,{encoded}"},
+                    }
+                )
+        if not has_text and request.prompt.strip():
+            parts.insert(0, {"type": "text", "text": request.prompt})
+        return parts
+
+    async def _build_payload(
+        self,
+        request: ChatRequest,
+        *,
+        stream: bool,
+    ) -> dict[str, Any]:
+        content = await self._user_content(request)
+        return self._payload_with_content(request, content, stream=stream)
+
     def _payload(self, request: ChatRequest, *, stream: bool) -> dict[str, Any]:
+        if any(isinstance(block, BlobRefBlock) for block in request.blocks):
+            raise ResponderError("http responder vision payload requires async build")
+        return self._payload_with_content(request, request.prompt, stream=stream)
+
+    def _payload_with_content(
+        self,
+        request: ChatRequest,
+        content: str | list[dict[str, Any]],
+        *,
+        stream: bool,
+    ) -> dict[str, Any]:
         canonical_to_alias, _ = _tool_aliases(request)
-        messages: list[dict[str, Any]] = [{"role": "user", "content": request.prompt}]
+        messages: list[dict[str, Any]] = [{"role": "user", "content": content}]
         if request.tool_calls:
             messages.append(
                 {
@@ -335,19 +414,19 @@ class HttpResponder:
             payload["stream"] = True
         return payload
 
-    def _request(self, request: ChatRequest, *, stream: bool = False) -> Request:
+    def _request(self, payload: dict[str, Any]) -> Request:
         headers = {"Content-Type": "application/json"}
         if self.api_key is not None:
             headers["Authorization"] = f"Bearer {self.api_key}"
         return Request(
             self.url,
-            data=json.dumps(self._payload(request, stream=stream), ensure_ascii=False).encode(),
+            data=json.dumps(payload, ensure_ascii=False).encode(),
             headers=headers,
             method="POST",
         )
 
-    def _respond(self, request: ChatRequest) -> ResponderReply:
-        http_request = self._request(request)
+    def _respond(self, request: ChatRequest, payload: dict[str, Any]) -> ResponderReply:
+        http_request = self._request(payload)
         try:
             with urlopen(http_request, timeout=self.timeout) as response:  # noqa: S310
                 raw = response.read()

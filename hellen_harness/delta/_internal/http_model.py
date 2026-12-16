@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
+from hellen_storage.psi.contracts.alpha import IBlobStore
+
 from hellen_harness.delta._internal.http import HttpResponder
 from hellen_harness.psi.contracts.alpha import (
     ChatRequest,
@@ -34,14 +36,19 @@ class HttpModelProvider:
     tokenizer: str | None = "heuristic"
     usage: bool = True
     tools: bool = True
+    blob_store: IBlobStore | None = None
+    vision: bool = False
     _responder: HttpResponder = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
+        if not isinstance(self.vision, bool):
+            raise ValueError("model vision flag must be bool")
         responder = HttpResponder(
             url=self.url,
             model=self.model,
             api_key=self.api_key,
             timeout=self.timeout,
+            blob_store=self.blob_store,
         )
         object.__setattr__(self, "_responder", responder)
         # Валидируем manifest сразу, чтобы ошибки конфигурации были на границе.
@@ -56,7 +63,7 @@ class HttpModelProvider:
             context_window=self.context_window,
             max_output=self.max_output,
             tools=self.tools,
-            vision=False,
+            vision=self.vision or self.blob_store is not None,
             usage=self.usage,
             tokenizer=self.tokenizer,
             description="OpenAI-compatible HTTP model provider",

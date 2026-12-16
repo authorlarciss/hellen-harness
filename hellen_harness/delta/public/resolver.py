@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from hellen_storage.psi.contracts.alpha import IBlobStore
+
 from hellen_harness.delta.public.interfaces import IResponder
 from hellen_harness.psi.contracts.alpha import ImageBackend, IModelProvider
 
@@ -39,10 +41,17 @@ class AgentResolver:
         *,
         api_key: str | None = None,
         timeout: float = 60.0,
+        blob_store: IBlobStore | None = None,
     ) -> IResponder:
         from hellen_harness.delta._internal.http import HttpResponder
 
-        return HttpResponder(url=url, model=model, api_key=api_key, timeout=timeout)
+        return HttpResponder(
+            url=url,
+            model=model,
+            api_key=api_key,
+            timeout=timeout,
+            blob_store=blob_store,
+        )
 
     def make_http_model_provider(
         self,
@@ -58,6 +67,8 @@ class AgentResolver:
         tokenizer: str | None = "heuristic",
         usage: bool = True,
         tools: bool = True,
+        blob_store: IBlobStore | None = None,
+        vision: bool = False,
     ) -> IModelProvider:
         from hellen_harness.delta._internal.http_model import HttpModelProvider
 
@@ -73,6 +84,8 @@ class AgentResolver:
             tokenizer=tokenizer,
             usage=usage,
             tools=tools,
+            blob_store=blob_store,
+            vision=vision,
         )
 
     def make_forge_image_backend(
@@ -114,6 +127,8 @@ class AgentResolver:
         *,
         api_key: str | None = None,
         timeout: float = 60.0,
+        blob_store: IBlobStore | None = None,
+        vision: bool = False,
         **kwargs: object,
     ) -> IModelProvider:
         return self.make_http_model_provider(
@@ -121,6 +136,8 @@ class AgentResolver:
             model,
             api_key=api_key,
             timeout=timeout,
+            blob_store=blob_store,
+            vision=vision,
             **kwargs,  # type: ignore[arg-type]
         )
 

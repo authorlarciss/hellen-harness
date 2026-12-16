@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import threading
@@ -13,16 +14,20 @@ from typing import Any
 import pytest
 from hellen_alphabet.psi.contracts.alpha import Actor, Kind, Provenance
 from hellen_axis.psi.contracts.alpha import Entity, EntityId
+from hellen_storage.psi.contracts.alpha import BlobRef
+from hellen_storage.psi.contracts.delta import MemoryBlobStore
 
 from hellen_harness.beta.public.builtin_tools import WorkspaceTool
 from hellen_harness.delta.public import AgentResolver, HttpModelProvider
 from hellen_harness.psi.contracts.alpha import (
+    BlobRefBlock,
     ChatRequest,
     EchoTool,
     IModelProvider,
     ResponderError,
     Session,
     SessionId,
+    TextBlock,
     ToolCall,
     ToolContext,
     ToolResult,
@@ -241,6 +246,7 @@ def _request(
     tools: tuple[Any, ...] = (),
     tool_calls: tuple[ToolCall, ...] = (),
     tool_results: tuple[Any, ...] = (),
+    blocks: tuple[Any, ...] = (),
 ) -> ChatRequest:
     session = Session(id=SessionId("s1"), role="role-dev", cwd="/work", created_at=NOW)
     turn = Turn(
@@ -263,6 +269,7 @@ def _request(
         tools=tools,
         tool_calls=tool_calls,
         tool_results=tool_results,
+        blocks=blocks,
     )
 
 
@@ -497,3 +504,107 @@ async def test_http_model_provider_alias_stream_and_workspace_tool_loop(
     assert "workspace_write" in tool_names
     assert second["messages"][1]["tool_calls"][0]["function"]["name"] == "workspace_write"
     assert second["messages"][2]["tool_call_id"] == "call_1"
+
+
+class CorruptBlobStore(MemoryBlobStore):
+    async def get(self, sha256: str) -> bytes | None:
+        return b"corrupt"
+
+
+async def test_http_model_provider_vision_image_block(url: str) -> None:
+    store = MemoryBlobStore()
+    image = b"\x89PNG\r\n\x1a\nvision"
+    ref = await store.put(image, "image/png")
+    provider = HttpModelProvider(
+        url,
+        "test-model",
+        api_key="secret",
+        blob_store=store,
+        timeout=5,
+    )
+    assert provider.manifest.vision is True
+    assert "secret" not in repr(provider)
+    assert "secret" not in repr(provider.manifest)
+    request = _request(
+        blocks=(
+            TextBlock("look at this"),
+            BlobRefBlock(blob_ref=ref),
+        )
+    )
+    reply = await provider.complete(request)
+    assert reply.text == "http: hello"
+    content = FakeModel.calls[-1]["body"]["messages"][0]["content"]
+    assert isinstance(content, list)
+    assert content[0] == {"type": "text", "text": "look at this"}
+    assert content[1] == {
+        "type": "image_url",
+        "image_url": {"url": f"data:image/png;base64,{base64.b64encode(image).decode('ascii')}"},
+    }
+
+    chunks = [
+        chunk async for chunk in provider.stream(_request(blocks=(BlobRefBlock(blob_ref=ref),)))
+    ]
+    assert "".join(chunk.text for chunk in chunks) == "hello"
+    stream_content = FakeModel.calls[-1]["body"]["messages"][0]["content"]
+    assert isinstance(stream_content, list)
+    assert stream_content[0] == {"type": "text", "text": "user: hello"}
+    assert stream_content[1]["type"] == "image_url"
+
+
+async def test_http_model_provider_vision_errors(url: str) -> None:
+    store = MemoryBlobStore()
+    ref = await store.put(b"image", "image/png")
+    provider = HttpModelProvider(url, "test-model", blob_store=store, timeout=5)
+    missing_ref = BlobRef(sha256="0" * 64, media_type="image/png", size=5)
+    with pytest.raises(ResponderError, match="not found"):
+        await provider.complete(_request(blocks=(BlobRefBlock(blob_ref=missing_ref),)))
+
+    no_store = HttpModelProvider(url, "test-model", timeout=5)
+    with pytest.raises(ResponderError, match="requires blob_store"):
+        await no_store.complete(_request(blocks=(BlobRefBlock(blob_ref=ref),)))
+
+    mismatch = BlobRefBlock(
+        sha256=ref.sha256,
+        media_type="image/jpeg",
+        size=ref.size,
+    )
+    with pytest.raises(ResponderError, match="integrity"):
+        await provider.complete(_request(blocks=(mismatch,)))
+
+    corrupt_store = CorruptBlobStore()
+    corrupt_ref = await corrupt_store.put(b"good", "image/png")
+    corrupt = HttpModelProvider(
+        url,
+        "test-model",
+        blob_store=corrupt_store,
+        timeout=5,
+    )
+    with pytest.raises(ResponderError, match="integrity"):
+        await corrupt.complete(_request(blocks=(BlobRefBlock(blob_ref=corrupt_ref),)))
+
+
+async def test_http_model_provider_vision_with_tools_and_vision_flag(url: str) -> None:
+    store = MemoryBlobStore()
+    ref = await store.put(b"image", "image/png")
+    spec = EchoTool().manifest.specs[0]
+    provider = HttpModelProvider(
+        url,
+        "test-model",
+        blob_store=store,
+        vision=True,
+        timeout=5,
+    )
+    assert provider.manifest.vision is True
+    reply = await provider.complete(
+        _request(
+            tools=(spec,),
+            blocks=(TextBlock("look"), BlobRefBlock(blob_ref=ref)),
+        )
+    )
+    assert reply.text == "http: hello"
+    body = FakeModel.calls[-1]["body"]
+    assert body["tools"][0]["function"]["name"] == spec.name
+    assert isinstance(body["messages"][0]["content"], list)
+
+    assert HttpModelProvider(url, "test-model").manifest.vision is False
+    assert HttpModelProvider(url, "test-model", vision=True).manifest.vision is True
