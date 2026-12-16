@@ -8,8 +8,10 @@ from hellen_harness.delta.public.interfaces import ISessionLeaseBackend as ISess
 from hellen_harness.delta.public.interfaces import ISessionLog as ISessionLog
 from hellen_harness.delta.public.interfaces import IStreamingResponder as IStreamingResponder
 from hellen_harness.delta.public.resolver import AgentResolver as AgentResolver
+from hellen_harness.delta.public.resolver import HttpModelProvider as HttpModelProvider
 
 __all__ = [
+    "HttpModelProvider",
     "AgentResolver",
     "IAgentRuntime",
     "IResponder",

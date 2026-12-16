@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from hellen_harness.delta.public.interfaces import IResponder
+from hellen_harness.psi.contracts.alpha import IModelProvider
+
+if TYPE_CHECKING:
+    from hellen_harness.delta._internal.http_model import HttpModelProvider
 
 
 class AgentResolver:
@@ -38,5 +43,59 @@ class AgentResolver:
 
         return HttpResponder(url=url, model=model, api_key=api_key, timeout=timeout)
 
+    def make_http_model_provider(
+        self,
+        url: str,
+        model: str,
+        *,
+        api_key: str | None = None,
+        timeout: float = 60.0,
+        provider_id: str = "http",
+        capabilities: tuple[str, ...] = ("chat", "stream", "usage"),
+        context_window: int = 8192,
+        max_output: int = 1024,
+        tokenizer: str | None = "heuristic",
+        usage: bool = True,
+    ) -> IModelProvider:
+        from hellen_harness.delta._internal.http_model import HttpModelProvider
 
-__all__ = ["AgentResolver"]
+        return HttpModelProvider(
+            url=url,
+            model=model,
+            api_key=api_key,
+            timeout=timeout,
+            provider_id=provider_id,
+            capabilities=capabilities,
+            context_window=context_window,
+            max_output=max_output,
+            tokenizer=tokenizer,
+            usage=usage,
+        )
+
+    def resolve_http_model_provider(
+        self,
+        url: str,
+        model: str,
+        *,
+        api_key: str | None = None,
+        timeout: float = 60.0,
+        **kwargs: object,
+    ) -> IModelProvider:
+        return self.make_http_model_provider(
+            url,
+            model,
+            api_key=api_key,
+            timeout=timeout,
+            **kwargs,  # type: ignore[arg-type]
+        )
+
+
+def __getattr__(name: str) -> object:
+    if name == "HttpModelProvider":
+        from hellen_harness.delta._internal.http_model import HttpModelProvider
+
+        return HttpModelProvider
+    raise AttributeError(name)
+
+
+__all__ = ["AgentResolver", "HttpModelProvider"]

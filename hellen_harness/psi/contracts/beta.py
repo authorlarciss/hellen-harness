@@ -77,8 +77,10 @@ from hellen_harness.beta.public.tools import ToolRegistration as ToolRegistratio
 from hellen_harness.beta.public.tools import ToolRegistry as ToolRegistry
 from hellen_harness.beta.public.tools import ToolRegistryState as ToolRegistryState
 from hellen_harness.beta.public.tools import discover_tools as discover_tools
+from hellen_harness.delta.public import HttpModelProvider as HttpModelProvider
 
 __all__ = [
+    "HttpModelProvider",
     "AgentStore",
     "AgentStoreError",
     "HarnessApprovalGate",
