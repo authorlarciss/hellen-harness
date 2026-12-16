@@ -30,6 +30,7 @@ from hellen_harness.alpha.public import ContextSettings as ContextSettings
 from hellen_harness.alpha.public import EchoModelProvider as EchoModelProvider
 from hellen_harness.alpha.public import EchoTool as EchoTool
 from hellen_harness.alpha.public import ErrorCode as ErrorCode
+from hellen_harness.alpha.public import ImageBackend as ImageBackend
 from hellen_harness.alpha.public import IModelProvider as IModelProvider
 from hellen_harness.alpha.public import ITool as ITool
 from hellen_harness.alpha.public import LarSettings as LarSettings
@@ -139,6 +140,7 @@ from hellen_harness.alpha.public.model import summary_address as summary_address
 from hellen_harness.alpha.public.model import turn_address as turn_address
 
 __all__ = [
+    "ImageBackend",
     "BlobRefBlock",
     "ContentBlock",
     "TextBlock",

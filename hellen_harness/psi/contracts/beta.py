@@ -1,5 +1,6 @@
 """Контракт beta для внешнего использования."""
 
+from hellen_harness.alpha.public.image import ImageBackend as ImageBackend
 from hellen_harness.alpha.public.models import MODEL_CONTRACT as MODEL_CONTRACT
 from hellen_harness.alpha.public.models import MODEL_CONTRACT_RANGE as MODEL_CONTRACT_RANGE
 from hellen_harness.alpha.public.models import MODEL_ENTRY_GROUP as MODEL_ENTRY_GROUP
@@ -42,6 +43,7 @@ from hellen_harness.beta.public.agent_store import AgentStore as AgentStore
 from hellen_harness.beta.public.agent_store import AgentStoreError as AgentStoreError
 from hellen_harness.beta.public.approval_gate import HarnessApprovalGate as HarnessApprovalGate
 from hellen_harness.beta.public.builtin_tools import ArchiveTool as ArchiveTool
+from hellen_harness.beta.public.builtin_tools import ImageEditTool as ImageEditTool
 from hellen_harness.beta.public.builtin_tools import WorkspaceTool as WorkspaceTool
 from hellen_harness.beta.public.history import FALLBACK_LIMIT as FALLBACK_LIMIT
 from hellen_harness.beta.public.history import active_pins as active_pins
@@ -80,6 +82,8 @@ from hellen_harness.beta.public.tools import discover_tools as discover_tools
 from hellen_harness.delta.public import HttpModelProvider as HttpModelProvider
 
 __all__ = [
+    "ImageBackend",
+    "ImageEditTool",
     "HttpModelProvider",
     "AgentStore",
     "AgentStoreError",

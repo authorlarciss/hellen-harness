@@ -11,10 +11,14 @@ from datetime import UTC, datetime
 from importlib.metadata import EntryPoint, entry_points
 from typing import Any, Protocol, cast
 
+from hellen_storage.psi.contracts.alpha import IBlobStore
+
+from hellen_harness.beta.public.builtin_tools import ImageEditTool
 from hellen_harness.psi.contracts.alpha import (
     TOOL_CONTRACT,
     TOOL_ENTRY_GROUP,
     ApprovalRequiredError,
+    ImageBackend,
     PolicyDeniedError,
     ToolAuditDecision,
     ToolAuditEvent,
@@ -280,11 +284,20 @@ class ToolRegistry:
         *,
         core_contract: str = TOOL_CONTRACT,
         builtins: Iterable[Any] = (),
+        blob_store: IBlobStore | None = None,
+        image_backend: ImageBackend | None = None,
+        backend: ImageBackend | None = None,
     ) -> None:
+        if image_backend is not None and backend is not None and image_backend is not backend:
+            raise ValueError("pass image_backend or backend, not both")
+        resolved_backend = image_backend if image_backend is not None else backend
+        all_builtins = list(builtins)
+        if blob_store is not None and resolved_backend is not None:
+            all_builtins.append(ImageEditTool(blob_store, resolved_backend))
         self._state = discover_tools(
             entry_points_iter,
             core_contract=core_contract,
-            builtins=builtins,
+            builtins=all_builtins,
         )
         self._by_name = {item.spec.name: item for item in self._state.available}
 

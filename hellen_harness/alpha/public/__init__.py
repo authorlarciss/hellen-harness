@@ -43,6 +43,7 @@ from hellen_harness.alpha.public.identity import AgentRole as AgentRole
 from hellen_harness.alpha.public.identity import LarSettings as LarSettings
 from hellen_harness.alpha.public.identity import ModelBinding as ModelBinding
 from hellen_harness.alpha.public.identity import SessionProfile as SessionProfile
+from hellen_harness.alpha.public.image import ImageBackend as ImageBackend
 from hellen_harness.alpha.public.models import MODEL_CONTRACT as MODEL_CONTRACT
 from hellen_harness.alpha.public.models import MODEL_CONTRACT_RANGE as MODEL_CONTRACT_RANGE
 from hellen_harness.alpha.public.models import MODEL_ENTRY_GROUP as MODEL_ENTRY_GROUP
@@ -92,6 +93,7 @@ from hellen_harness.alpha.public.tools import ToolSpec as ToolSpec
 from hellen_harness.alpha.public.usage import TokenUsage as TokenUsage
 
 __all__ = [
+    "ImageBackend",
     "BlobRefBlock",
     "ContentBlock",
     "TextBlock",

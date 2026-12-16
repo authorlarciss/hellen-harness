@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import inspect
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, cast
@@ -14,9 +16,15 @@ from hellen_axis.psi.contracts.alpha import (
     Operator,
     Query,
 )
+from hellen_storage.psi.contracts.alpha import (
+    BlobRef,
+    IBlobStore,
+    validate_sha256,
+)
 from hellen_storage.psi.contracts.iota import entity_to_data
 
 from hellen_harness.psi.contracts.alpha import (
+    ImageBackend,
     ToolCall,
     ToolContext,
     ToolManifest,
@@ -297,4 +305,177 @@ class WorkspaceTool:
         return resolved
 
 
-__all__ = ["ArchiveTool", "WorkspaceTool"]
+__all__ = ["ArchiveTool", "ImageEditTool", "WorkspaceTool"]
+
+
+class ImageEditTool:
+    """Local image.edit tool поверх ImageBackend + IBlobStore.
+
+    Принимает init как `blob://sha256` или BlobRef, проверяет наличие и
+    integrity входного blob, результат пишет в blob store и возвращает
+    BlobRef JSON с `uri: blob://...` (без base64).
+    """
+
+    manifest = ToolManifest(
+        name="image.edit",
+        description="Edit an image blob through a local ImageBackend",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "init": {
+                    "description": "blob://sha256 or BlobRef object",
+                    "anyOf": [
+                        {"type": "string"},
+                        {"type": "object"},
+                    ],
+                },
+                "prompt": {"type": "string"},
+                "denoise": {"type": "number", "minimum": 0, "maximum": 1},
+                "steps": {"type": "integer", "minimum": 1},
+                "seed": {"type": "integer"},
+            },
+            "required": ["init", "prompt"],
+        },
+        risk=ToolRisk.EXECUTE,
+        requires_approval=True,
+        scopes=("image.edit",),
+    )
+
+    def __init__(
+        self,
+        blob_store: IBlobStore,
+        backend: ImageBackend | None = None,
+        *,
+        image_backend: ImageBackend | None = None,
+    ) -> None:
+        if backend is not None and image_backend is not None:
+            raise ValueError("pass backend or image_backend, not both")
+        resolved = backend if backend is not None else image_backend
+        if resolved is None:
+            raise ValueError("ImageEditTool requires ImageBackend")
+        if not all(
+            callable(getattr(blob_store, method, None)) for method in ("stat", "get", "put")
+        ):
+            raise ValueError("ImageEditTool requires IBlobStore-compatible store")
+        self._blob_store = blob_store
+        self._backend = resolved
+
+    async def call(self, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
+        init_raw = arguments.get("init")
+        prompt = arguments.get("prompt")
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ValueError("image.edit requires non-empty prompt")
+        params = self._params(arguments)
+        init_ref, init_bytes = await self._init_blob(init_raw)
+        raw: Any = self._backend.edit(
+            init_bytes,
+            init_ref.media_type,
+            prompt,
+            params,
+        )
+        if inspect.isawaitable(raw):
+            raw = await raw
+        output_bytes, output_media_type = _unpack_image_result(raw)
+        if not isinstance(output_bytes, (bytes, bytearray, memoryview)):
+            raise ValueError("image backend must return bytes")
+        if not isinstance(output_media_type, str) or not output_media_type.strip():
+            raise ValueError("image backend must return media_type")
+        out_bytes = bytes(output_bytes)
+        out_ref = await self._blob_store.put(out_bytes, output_media_type)
+        return ToolResult(
+            ok=True,
+            output={
+                "blob_ref": {
+                    "sha256": out_ref.sha256,
+                    "media_type": out_ref.media_type,
+                    "size": out_ref.size,
+                },
+                "sha256": out_ref.sha256,
+                "media_type": out_ref.media_type,
+                "size": out_ref.size,
+                "content_hash": out_ref.content_hash,
+                "uri": f"blob://{out_ref.sha256}",
+            },
+        )
+
+    def _params(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        denoise = arguments.get("denoise")
+        if denoise is not None:
+            if isinstance(denoise, bool) or not isinstance(denoise, (int, float)):
+                raise ValueError("image.edit denoise must be a number")
+            if not 0.0 <= float(denoise) <= 1.0:
+                raise ValueError("image.edit denoise must be between 0 and 1")
+            params["denoise"] = float(denoise)
+        steps = arguments.get("steps")
+        if steps is not None:
+            if isinstance(steps, bool) or not isinstance(steps, int) or steps < 1:
+                raise ValueError("image.edit steps must be a positive integer")
+            params["steps"] = steps
+        seed = arguments.get("seed")
+        if seed is not None:
+            if isinstance(seed, bool) or not isinstance(seed, int):
+                raise ValueError("image.edit seed must be an integer")
+            params["seed"] = seed
+        return params
+
+    async def _init_blob(self, raw: Any) -> tuple[BlobRef, bytes]:
+        supplied: BlobRef | None = None
+        sha256: str | None = None
+        if isinstance(raw, BlobRef):
+            supplied = raw
+            sha256 = raw.sha256
+        elif isinstance(raw, str):
+            if not raw.startswith("blob://"):
+                raise ValueError("image.edit init must be blob://sha256 or BlobRef")
+            sha256 = raw[len("blob://") :].strip("/")
+            validate_sha256(sha256)
+        elif isinstance(raw, Mapping):
+            nested = raw.get("blob_ref")
+            if isinstance(nested, Mapping):
+                raw = nested
+            if not isinstance(raw, Mapping):
+                raise ValueError("image.edit init must be blob://sha256 or BlobRef")
+            raw_sha = raw.get("sha256")
+            if not isinstance(raw_sha, str):
+                raise ValueError("image.edit init object requires sha256")
+            validate_sha256(raw_sha)
+            sha256 = raw_sha
+            if raw.get("media_type") is not None and raw.get("size") is not None:
+                supplied = BlobRef(
+                    sha256=raw_sha,
+                    media_type=str(raw["media_type"]),
+                    size=int(raw["size"]),
+                )
+        else:
+            raise ValueError("image.edit init must be blob://sha256 or BlobRef")
+        if sha256 is None:
+            raise ValueError("image.edit init sha256 is missing")
+        stat = await self._blob_store.stat(sha256)
+        if stat is None:
+            raise ValueError(f"image.edit init blob {sha256!r} not found")
+        if supplied is not None and (
+            supplied.sha256 != stat.sha256
+            or supplied.media_type != stat.media_type
+            or supplied.size != stat.size
+        ):
+            raise ValueError("image.edit init BlobRef does not match stored blob metadata")
+        data = await self._blob_store.get(sha256)
+        if data is None:
+            raise ValueError(f"image.edit init blob {sha256!r} has no bytes")
+        payload = bytes(data)
+        if hashlib.sha256(payload).hexdigest() != sha256:
+            raise ValueError("image.edit init blob integrity check failed")
+        if len(payload) != stat.size:
+            raise ValueError("image.edit init blob size mismatch")
+        return stat, payload
+
+
+def _unpack_image_result(raw: Any) -> tuple[Any, Any]:
+    if isinstance(raw, tuple | list) and len(raw) == 2:
+        return raw[0], raw[1]
+    data = getattr(raw, "data", None)
+    media_type = getattr(raw, "media_type", None)
+    if data is not None and media_type is not None:
+        return data, media_type
+    raise ValueError("image backend must return (bytes, media_type)")

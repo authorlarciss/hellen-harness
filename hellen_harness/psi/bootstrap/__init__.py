@@ -8,6 +8,7 @@ from pathlib import Path
 
 from hellen_agora.psi.contracts.beta import ArchiveEngine, ArchiveTypeRegistry
 from hellen_agora.psi.contracts.delta import StorageAdapter
+from hellen_storage.psi.contracts.alpha import IBlobStore
 from hellen_storage.psi.contracts.delta import StorageResolver
 
 from hellen_harness.alpha.public.archive_type import manifest
@@ -17,7 +18,7 @@ from hellen_harness.beta.public.approval_gate import HarnessApprovalGate
 from hellen_harness.beta.public.approvals import ApprovalRepository
 from hellen_harness.beta.public.archive_log import ArchiveSessionLog
 from hellen_harness.beta.public.archive_sessions import ArchiveSessionStore
-from hellen_harness.beta.public.builtin_tools import ArchiveTool, WorkspaceTool
+from hellen_harness.beta.public.builtin_tools import ArchiveTool, ImageEditTool, WorkspaceTool
 from hellen_harness.beta.public.context_config import ContextConfigRepository
 from hellen_harness.beta.public.line_state import LineStateRepository
 from hellen_harness.beta.public.models import ModelRegistry
@@ -31,7 +32,7 @@ from hellen_harness.beta.public.tool_loop import ToolLoop
 from hellen_harness.beta.public.tools import ToolDispatcher, ToolRegistry
 from hellen_harness.beta.public.usage import UsageRepository
 from hellen_harness.delta.public import AgentResolver, IResponder, ISessionLeaseBackend
-from hellen_harness.psi.contracts.alpha import IModelProvider
+from hellen_harness.psi.contracts.alpha import ImageBackend, IModelProvider
 from hellen_harness.psi.contracts.gamma import main as _cli_main
 from hellen_harness.psi.core import AgentRuntime
 
@@ -53,9 +54,16 @@ async def build_runtime(
     discover_plugins: bool = False,
     model_registry: ModelRegistry | None = None,
     tool_registry: ToolRegistry | None = None,
+    blob_store: IBlobStore | None = None,
+    image_backend: ImageBackend | None = None,
+    backend: ImageBackend | None = None,
     clock: Callable[[], datetime] = _clock,
 ) -> AgentRuntime:
     """Собрать рантайм; схема ролей дополняется при первом запуске."""
+    if image_backend is not None and backend is not None and image_backend is not backend:
+        raise ValueError("pass image_backend or backend, not both")
+    resolved_image_backend = image_backend if image_backend is not None else backend
+    image_tool_enabled = blob_store is not None and resolved_image_backend is not None
     resolver_storage = StorageResolver()
     storage = resolver_storage.make_json_storage(model_root)
     session_storage = resolver_storage.make_json_storage(ledger_root)
@@ -86,7 +94,19 @@ async def build_runtime(
         or tool_dispatcher is not None
         or tool_registry is not None
         or tool_loop is not None
+        or image_tool_enabled
     )
+
+    def _builtin_tools() -> list[object]:
+        builtins: list[object] = [
+            EchoTool(),
+            ArchiveTool(archive_engine),
+            WorkspaceTool(),
+        ]
+        if blob_store is not None and resolved_image_backend is not None:
+            builtins.append(ImageEditTool(blob_store, resolved_image_backend))
+        return builtins
+
     if model_registry is None and plugin_mode:
         model_registry = ModelRegistry(
             entry_points_iter=None if discover_plugins else [],
@@ -104,20 +124,12 @@ async def build_runtime(
                 else:
                     tool_registry = ToolRegistry(
                         entry_points_iter=None if discover_plugins else [],
-                        builtins=[
-                            EchoTool(),
-                            ArchiveTool(archive_engine),
-                            WorkspaceTool(),
-                        ],
+                        builtins=_builtin_tools(),
                     )
             elif len(tool_registry) == 0:
                 tool_registry = ToolRegistry(
                     entry_points_iter=None if discover_plugins else [],
-                    builtins=[
-                        EchoTool(),
-                        ArchiveTool(archive_engine),
-                        WorkspaceTool(),
-                    ],
+                    builtins=_builtin_tools(),
                 )
             dispatcher = ToolDispatcher(
                 tool_registry,

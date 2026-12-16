@@ -14,6 +14,7 @@ from hellen_harness.beta.public.archive_sessions import (
     ArchiveSessionStoreError as ArchiveSessionStoreError,
 )
 from hellen_harness.beta.public.builtin_tools import ArchiveTool as ArchiveTool
+from hellen_harness.beta.public.builtin_tools import ImageEditTool as ImageEditTool
 from hellen_harness.beta.public.builtin_tools import WorkspaceTool as WorkspaceTool
 from hellen_harness.beta.public.context import assemble_prompt as assemble_prompt
 from hellen_harness.beta.public.context import assemble_range_prompt as assemble_range_prompt
@@ -63,6 +64,7 @@ from hellen_harness.beta.public.usage import USAGE_AXES as USAGE_AXES
 from hellen_harness.beta.public.usage import UsageRepository as UsageRepository
 
 __all__ = [
+    "ImageEditTool",
     "AgentStore",
     "AgentStoreError",
     "HarnessApprovalGate",
