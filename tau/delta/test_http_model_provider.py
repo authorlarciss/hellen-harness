@@ -15,27 +15,57 @@ from hellen_axis.psi.contracts.alpha import Entity, EntityId
 from hellen_harness.delta.public import AgentResolver, HttpModelProvider
 from hellen_harness.psi.contracts.alpha import (
     ChatRequest,
+    EchoTool,
     IModelProvider,
     ResponderError,
     Session,
     SessionId,
+    ToolCall,
     Turn,
     TurnAuthor,
     TurnId,
 )
-from hellen_harness.psi.contracts.beta import ModelRegistry
+from hellen_harness.psi.contracts.beta import (
+    ModelRegistry,
+    ToolDispatcher,
+    ToolLoop,
+    ToolRegistry,
+)
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def _usage() -> dict[str, int]:
+    return {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5}
 
 
 class FakeModel(BaseHTTPRequestHandler):
     calls: list[dict[str, Any]] = []
     mode = "ok"
+    turn = 0
+
+    def _send_json(self, payload: dict[str, Any]) -> None:
+        body = json.dumps(payload).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_sse(self, frames: list[str]) -> None:
+        payload = "".join(f"data: {frame}\n\n" for frame in frames).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
 
     def do_POST(self) -> None:  # noqa: N802
         length = int(self.headers.get("Content-Length", "0"))
         body = json.loads(self.rfile.read(length) or b"{}")
         FakeModel.calls.append({"body": body, "auth": self.headers.get("Authorization")})
+        FakeModel.turn += 1
+        stream = bool(body.get("stream"))
         if self.mode == "fail":
             self.send_response(500)
             self.end_headers()
@@ -49,35 +79,116 @@ class FakeModel(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(payload)
             return
-        if body.get("stream"):
-            payload = (
-                b'data: {"choices":[{"delta":{"content":"he"}}]}\n\n'
-                b'data: {"choices":[{"delta":{"content":"llo"}}]}\n\n'
-                b'data: {"choices":[{"delta":{}}],"usage":{"prompt_tokens":2,'
-                b'"completion_tokens":3,"total_tokens":5}}\n\n'
-                b"data: [DONE]\n\n"
-            )
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
+        if self.mode in {"tool", "tool_stream", "loop", "loop_stream"}:
+            first = self.mode.startswith("tool") or FakeModel.turn == 1
+            if first and stream:
+                self._send_sse(
+                    [
+                        json.dumps(
+                            {
+                                "choices": [
+                                    {
+                                        "delta": {
+                                            "tool_calls": [
+                                                {
+                                                    "index": 0,
+                                                    "id": "call_1",
+                                                    "type": "function",
+                                                    "function": {
+                                                        "name": "echo",
+                                                        "arguments": '{"text":',
+                                                    },
+                                                }
+                                            ]
+                                        }
+                                    }
+                                ]
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "choices": [
+                                    {
+                                        "delta": {
+                                            "tool_calls": [
+                                                {
+                                                    "index": 0,
+                                                    "function": {"arguments": '"hi"}'},
+                                                }
+                                            ]
+                                        }
+                                    }
+                                ]
+                            }
+                        ),
+                        json.dumps({"choices": [{"delta": {}}], "usage": _usage()}),
+                        "[DONE]",
+                    ]
+                )
+                return
+            if first:
+                self._send_json(
+                    {
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": "",
+                                    "tool_calls": [
+                                        {
+                                            "id": "call_1",
+                                            "type": "function",
+                                            "function": {
+                                                "name": "echo",
+                                                "arguments": '{"text":"hi"}',
+                                            },
+                                        }
+                                    ],
+                                }
+                            }
+                        ],
+                        "usage": _usage(),
+                    }
+                )
+                return
+            tool_messages = [
+                item.get("content", "")
+                for item in body.get("messages", [])
+                if isinstance(item, dict) and item.get("role") == "tool"
+            ]
+            final = "final:" + "|".join(str(item) for item in tool_messages)
+            if stream:
+                self._send_sse(
+                    [
+                        json.dumps({"choices": [{"delta": {"content": "final: "}}]}),
+                        json.dumps({"choices": [{"delta": {"content": "done"}}]}),
+                        json.dumps({"choices": [{"delta": {}}], "usage": _usage()}),
+                        "[DONE]",
+                    ]
+                )
+            else:
+                self._send_json(
+                    {
+                        "choices": [{"message": {"content": final}}],
+                        "usage": _usage(),
+                    }
+                )
             return
-        payload = json.dumps(
+        if stream:
+            self._send_sse(
+                [
+                    json.dumps({"choices": [{"delta": {"content": "he"}}]}),
+                    json.dumps({"choices": [{"delta": {"content": "llo"}}]}),
+                    json.dumps({"choices": [{"delta": {}}], "usage": _usage()}),
+                    "[DONE]",
+                ]
+            )
+            return
+        self._send_json(
             {
                 "choices": [{"message": {"content": "http: hello"}}],
-                "usage": {
-                    "prompt_tokens": 2,
-                    "completion_tokens": 3,
-                    "total_tokens": 5,
-                },
+                "usage": _usage(),
             }
-        ).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
+        )
 
     def log_message(self, format: str, *args: object) -> None:  # noqa: A002
         return
@@ -87,6 +198,7 @@ class FakeModel(BaseHTTPRequestHandler):
 def url() -> Any:
     FakeModel.calls = []
     FakeModel.mode = "ok"
+    FakeModel.turn = 0
     server = ThreadingHTTPServer(("127.0.0.1", 0), FakeModel)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -98,7 +210,13 @@ def url() -> Any:
         thread.join(timeout=5)
 
 
-def _request(text: str = "hello") -> ChatRequest:
+def _request(
+    text: str = "hello",
+    *,
+    tools: tuple[Any, ...] = (),
+    tool_calls: tuple[ToolCall, ...] = (),
+    tool_results: tuple[Any, ...] = (),
+) -> ChatRequest:
     session = Session(id=SessionId("s1"), role="role-dev", cwd="/work", created_at=NOW)
     turn = Turn(
         id=TurnId("t1"),
@@ -112,7 +230,15 @@ def _request(text: str = "hello") -> ChatRequest:
         kind=Kind("role"),
         provenance=Provenance(actor=Actor.USER, source="test", at=NOW),
     )
-    return ChatRequest(session=session, user_turn=turn, role=role, prompt=f"user: {text}")
+    return ChatRequest(
+        session=session,
+        user_turn=turn,
+        role=role,
+        prompt=f"user: {text}",
+        tools=tools,
+        tool_calls=tool_calls,
+        tool_results=tool_results,
+    )
 
 
 def test_http_model_provider_manifest_and_secret_repr(url: str) -> None:
@@ -124,13 +250,14 @@ def test_http_model_provider_manifest_and_secret_repr(url: str) -> None:
     assert manifest.capabilities == ("chat", "stream", "usage")
     assert manifest.context_window == 8192
     assert manifest.max_output == 1024
-    assert manifest.tools is False
+    assert manifest.tools is True
     assert manifest.vision is False
     assert manifest.usage is True
     assert manifest.tokenizer == "heuristic"
     assert "super-secret" not in repr(provider)
     assert "super-secret" not in repr(manifest)
     assert "api_key" not in repr(provider)
+    assert HttpModelProvider(url, "test-model", tools=False).manifest.tools is False
 
     registry = ModelRegistry(builtins=[provider])
     assert registry.get("http", "test-model").provider is provider
@@ -185,8 +312,71 @@ def test_http_model_provider_count_tokens_and_resolver(url: str) -> None:
         context_window=4096,
         max_output=512,
         tokenizer=None,
+        tools=False,
     )
     assert resolved.manifest.provider_id == "custom"
     assert resolved.manifest.context_window == 4096
     assert resolved.manifest.max_output == 512
     assert resolved.manifest.tokenizer is None
+    assert resolved.manifest.tools is False
+
+
+async def test_http_model_provider_sends_tools_and_parses_tool_call(url: str) -> None:
+    provider = HttpModelProvider(url, "test-model", timeout=5)
+    spec = EchoTool().manifest.specs[0]
+    FakeModel.mode = "tool"
+    reply = await provider.complete(_request(tools=(spec,)))
+    assert reply.text == ""
+    assert len(reply.tool_calls) == 1
+    assert reply.tool_calls[0] == ToolCall(
+        id="call_1",
+        name="echo",
+        arguments={"text": "hi"},
+    )
+    body = FakeModel.calls[-1]["body"]
+    assert body["tools"][0]["type"] == "function"
+    assert body["tools"][0]["function"]["name"] == "echo"
+    assert body["tools"][0]["function"]["parameters"] == spec.input_schema
+
+
+async def test_http_model_provider_stream_parses_tool_calls(url: str) -> None:
+    provider = HttpModelProvider(url, "test-model", timeout=5)
+    FakeModel.mode = "tool_stream"
+    spec = EchoTool().manifest.specs[0]
+    chunks = [chunk async for chunk in provider.stream(_request(tools=(spec,)))]
+    calls = [call for chunk in chunks for call in chunk.tool_calls]
+    assert calls == [ToolCall(id="call_1", name="echo", arguments={"text": "hi"})]
+    assert chunks[-1].usage is not None and chunks[-1].usage.total_tokens == 5
+
+
+async def test_http_model_provider_tool_loop_with_echo_tool(url: str) -> None:
+    provider = HttpModelProvider(url, "test-model", timeout=5)
+    loop = ToolLoop(
+        provider,
+        ToolDispatcher(ToolRegistry(builtins=[EchoTool()])),
+    )
+    FakeModel.mode = "loop"
+    result = await loop.run(_request())
+    assert result.text.startswith("final:")
+    assert len(result.steps) == 1
+    assert result.steps[0].tool_call.name == "echo"
+    assert result.steps[0].tool_result.output == "echo: hi"
+    first = FakeModel.calls[0]["body"]
+    assert first["tools"][0]["function"]["name"] == "echo"
+    second = FakeModel.calls[1]["body"]
+    roles = [item["role"] for item in second["messages"]]
+    assert roles[-2:] == ["assistant", "tool"]
+    assert "echo: hi" in second["messages"][-1]["content"]
+
+
+async def test_http_model_provider_stream_tool_loop(url: str) -> None:
+    provider = HttpModelProvider(url, "test-model", timeout=5)
+    loop = ToolLoop(
+        provider,
+        ToolDispatcher(ToolRegistry(builtins=[EchoTool()])),
+    )
+    FakeModel.mode = "loop_stream"
+    result = await loop.run_stream(_request())
+    assert result.text == "final: done"
+    assert len(result.steps) == 1
+    assert result.steps[0].tool_result.output == "echo: hi"

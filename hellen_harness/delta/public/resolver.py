@@ -56,6 +56,7 @@ class AgentResolver:
         max_output: int = 1024,
         tokenizer: str | None = "heuristic",
         usage: bool = True,
+        tools: bool = True,
     ) -> IModelProvider:
         from hellen_harness.delta._internal.http_model import HttpModelProvider
 
@@ -70,6 +71,7 @@ class AgentResolver:
             max_output=max_output,
             tokenizer=tokenizer,
             usage=usage,
+            tools=tools,
         )
 
     def resolve_http_model_provider(

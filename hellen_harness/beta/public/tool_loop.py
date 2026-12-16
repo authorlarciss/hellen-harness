@@ -199,6 +199,7 @@ class ToolLoop:
             tool_results=tuple(results),
         )
         steps: list[ToolStep] = []
+        all_calls: list[ToolCall] = list(request.tool_calls)
         usage: TokenUsage | None = None
 
         for iteration in range(1, self._max_iterations + 1):
@@ -329,6 +330,7 @@ class ToolLoop:
                         model_text="".join(parts),
                     )
                 )
+                all_calls.append(call)
                 state["steps"] = list(steps)
                 results.append(tool_result)
                 yield ToolStreamEvent(
@@ -337,7 +339,11 @@ class ToolLoop:
                     tool_call=call,
                     tool_result=tool_result,
                 )
-            current = replace(current, tool_results=tuple(results))
+            current = replace(
+                current,
+                tool_calls=tuple(all_calls),
+                tool_results=tuple(results),
+            )
 
         result = self._error_result(
             state,
@@ -403,6 +409,7 @@ class ToolLoop:
             tool_results=tuple(results),
         )
         steps: list[ToolStep] = []
+        all_calls: list[ToolCall] = list(request.tool_calls)
         usage: TokenUsage | None = None
 
         for iteration in range(1, self._max_iterations + 1):
@@ -429,8 +436,13 @@ class ToolLoop:
                         model_text=reply.text,
                     )
                 )
+                all_calls.append(call)
                 results.append(result)
-            current = replace(current, tool_results=tuple(results))
+            current = replace(
+                current,
+                tool_calls=tuple(all_calls),
+                tool_results=tuple(results),
+            )
 
         raise ToolLoopLimitError(  # pragma: no cover - цикл всегда возвращается или бросает выше
             f"tool loop exceeded max_iterations={self._max_iterations}"

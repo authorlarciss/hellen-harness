@@ -33,6 +33,7 @@ class HttpModelProvider:
     max_output: int = 1024
     tokenizer: str | None = "heuristic"
     usage: bool = True
+    tools: bool = True
     _responder: HttpResponder = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -54,7 +55,7 @@ class HttpModelProvider:
             capabilities=self.capabilities,
             context_window=self.context_window,
             max_output=self.max_output,
-            tools=False,
+            tools=self.tools,
             vision=False,
             usage=self.usage,
             tokenizer=self.tokenizer,

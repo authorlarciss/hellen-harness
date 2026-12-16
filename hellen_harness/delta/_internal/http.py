@@ -21,6 +21,7 @@ from hellen_harness.psi.contracts.alpha import (
     ResponderReply,
     StreamChunk,
     TokenUsage,
+    ToolCall,
 )
 
 
@@ -36,6 +37,59 @@ def _content(message: dict[str, Any]) -> str:
         ]
         return "".join(parts).strip()
     return ""
+
+
+def _parse_arguments(raw: object) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        return dict(raw)
+    if raw is None:
+        return {}
+    if not isinstance(raw, str):
+        raise ResponderError("http responder tool arguments must be JSON string")
+    if not raw.strip():
+        return {}
+    try:
+        parsed: Any = json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise ResponderError("http responder returned bad tool arguments JSON") from error
+    if not isinstance(parsed, dict):
+        raise ResponderError("http responder tool arguments must be an object")
+    return parsed
+
+
+def _tool_calls(message: dict[str, Any]) -> tuple[ToolCall, ...]:
+    raw = message.get("tool_calls")
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise ResponderError("http responder tool_calls must be a list")
+    calls: list[ToolCall] = []
+    for index, item in enumerate(raw):
+        if not isinstance(item, dict):
+            raise ResponderError("http responder returned bad tool_call")
+        call_id = item.get("id")
+        function = item.get("function")
+        if not isinstance(call_id, str) or not call_id.strip():
+            call_id = f"call_{index}"
+        if not isinstance(function, dict) or not isinstance(function.get("name"), str):
+            raise ResponderError("http responder tool_call lacks function name")
+        calls.append(
+            ToolCall(
+                id=call_id,
+                name=function["name"],
+                arguments=_parse_arguments(function.get("arguments")),
+            )
+        )
+    return tuple(calls)
+
+
+def _tool_result_content(result: Any) -> str:
+    return json.dumps(
+        {"ok": result.ok, "output": result.output, "error": result.error},
+        ensure_ascii=False,
+        sort_keys=True,
+        default=str,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,7 +116,7 @@ class HttpResponder:
         return await asyncio.to_thread(self._respond, request)
 
     async def stream(self, request: ChatRequest) -> AsyncIterator[StreamChunk]:
-        """Читать OpenAI SSE `delta.content` по мере прихода."""
+        """Читать OpenAI SSE `delta.content`/`delta.tool_calls`."""
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[str | BaseException | None] = asyncio.Queue()
 
@@ -81,6 +135,8 @@ class HttpResponder:
                 emit(error)
 
         task = asyncio.create_task(asyncio.to_thread(worker))
+        tool_parts: dict[int, dict[str, Any]] = {}
+        last_usage: TokenUsage | None = None
         try:
             while True:
                 item = await queue.get()
@@ -122,16 +178,101 @@ class HttpResponder:
                         if isinstance(part, dict) and part.get("type") == "text"
                     )
                 usage = _usage(payload.get("usage"))
-                if text or usage is not None:
-                    yield StreamChunk(text=text, usage=usage)
+                if usage is not None:
+                    last_usage = usage
+                if text:
+                    yield StreamChunk(text=text)
+                raw_calls = delta.get("tool_calls")
+                if isinstance(raw_calls, list):
+                    for raw_call in raw_calls:
+                        if not isinstance(raw_call, dict):
+                            raise ResponderError("http responder returned bad stream tool_call")
+                        index_raw = raw_call.get("index", len(tool_parts))
+                        if isinstance(index_raw, bool) or not isinstance(index_raw, int):
+                            raise ResponderError(
+                                "http responder stream tool_call index must be int"
+                            )
+                        entry = tool_parts.setdefault(
+                            index_raw,
+                            {"id": "", "name": "", "arguments": ""},
+                        )
+                        if isinstance(raw_call.get("id"), str) and raw_call["id"].strip():
+                            entry["id"] = raw_call["id"]
+                        function = raw_call.get("function")
+                        if isinstance(function, dict):
+                            if isinstance(function.get("name"), str) and function["name"].strip():
+                                entry["name"] = function["name"]
+                            if isinstance(function.get("arguments"), str):
+                                entry["arguments"] += function["arguments"]
         finally:
             await task
 
+        if tool_parts:
+            parsed_calls: list[ToolCall] = []
+            for index in sorted(tool_parts):
+                entry = tool_parts[index]
+                if not entry["name"]:
+                    raise ResponderError("http responder stream tool_call lacks function name")
+                parsed_calls.append(
+                    ToolCall(
+                        id=entry["id"] or f"call_{index}",
+                        name=entry["name"],
+                        arguments=_parse_arguments(entry["arguments"]),
+                    )
+                )
+            yield StreamChunk(tool_calls=tuple(parsed_calls), usage=last_usage)
+        elif last_usage is not None:
+            yield StreamChunk(usage=last_usage)
+
     def _payload(self, request: ChatRequest, *, stream: bool) -> dict[str, Any]:
+        messages: list[dict[str, Any]] = [{"role": "user", "content": request.prompt}]
+        if request.tool_calls:
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": call.id,
+                            "type": "function",
+                            "function": {
+                                "name": call.name,
+                                "arguments": json.dumps(
+                                    call.arguments,
+                                    ensure_ascii=False,
+                                    sort_keys=True,
+                                    default=str,
+                                ),
+                            },
+                        }
+                        for call in request.tool_calls
+                    ],
+                }
+            )
+        for result in request.tool_results:
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": result.call_id or result.name,
+                    "content": _tool_result_content(result),
+                }
+            )
         payload: dict[str, Any] = {
             "model": self.model,
-            "messages": [{"role": "user", "content": request.prompt}],
+            "messages": messages,
         }
+        if request.tools:
+            payload["tools"] = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": spec.name,
+                        "description": spec.description,
+                        "parameters": spec.input_schema,
+                    },
+                }
+                for spec in request.tools
+            ]
         if stream:
             payload["stream"] = True
         return payload
@@ -173,9 +314,10 @@ class HttpResponder:
         if not isinstance(first, dict) or not isinstance(first.get("message"), dict):
             raise ResponderError("http responder returned bad choice")
         text = _content(first["message"])
-        if not text:
+        calls = _tool_calls(first["message"])
+        if not text and not calls:
             raise ResponderError("http responder returned empty content")
-        return ResponderReply(text=text, usage=_usage(data.get("usage")))
+        return ResponderReply(text=text, usage=_usage(data.get("usage")), tool_calls=calls)
 
 
 def _usage(value: Any) -> TokenUsage | None:
