@@ -7,7 +7,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
@@ -39,6 +41,48 @@ def _content(message: dict[str, Any]) -> str:
     return ""
 
 
+_OPENAI_TOOL_NAME_RE = re.compile(r"[^A-Za-z0-9_-]")
+_OPENAI_TOOL_NAME_MAX = 64
+
+
+def _safe_tool_alias(name: str, used: dict[str, str]) -> str:
+    """Стабильный OpenAI-safe alias для canonical tool name."""
+    cleaned = _OPENAI_TOOL_NAME_RE.sub("_", name).strip("_") or "tool"
+    candidate = cleaned[:_OPENAI_TOOL_NAME_MAX]
+    if candidate not in used or used[candidate] == name:
+        return candidate
+    digest = hashlib.sha256(name.encode("utf-8")).hexdigest()[:8]
+    prefix = cleaned[: _OPENAI_TOOL_NAME_MAX - 9].rstrip("_") or "tool"
+    candidate = f"{prefix}_{digest}"
+    counter = 1
+    while candidate in used and used[candidate] != name:
+        suffix = f"_{digest}_{counter}"
+        candidate = f"{prefix[: _OPENAI_TOOL_NAME_MAX - len(suffix)]}{suffix}"
+        counter += 1
+    return candidate
+
+
+def _tool_aliases(request: ChatRequest) -> tuple[dict[str, str], dict[str, str]]:
+    """canonical→alias и alias→canonical, стабильные в рамках request."""
+    forward: dict[str, str] = {}
+    reverse: dict[str, str] = {}
+    names: list[str] = []
+    for spec in request.tools:
+        names.append(spec.name)
+    for call in request.tool_calls:
+        names.append(call.name)
+    for result in request.tool_results:
+        if result.name:
+            names.append(result.name)
+    for name in names:
+        if name in forward:
+            continue
+        alias = _safe_tool_alias(name, reverse)
+        forward[name] = alias
+        reverse[alias] = name
+    return forward, reverse
+
+
 def _parse_arguments(raw: object) -> dict[str, Any]:
     if isinstance(raw, dict):
         return dict(raw)
@@ -57,7 +101,10 @@ def _parse_arguments(raw: object) -> dict[str, Any]:
     return parsed
 
 
-def _tool_calls(message: dict[str, Any]) -> tuple[ToolCall, ...]:
+def _tool_calls(
+    message: dict[str, Any],
+    alias_to_canonical: dict[str, str] | None = None,
+) -> tuple[ToolCall, ...]:
     raw = message.get("tool_calls")
     if raw is None:
         return ()
@@ -73,10 +120,13 @@ def _tool_calls(message: dict[str, Any]) -> tuple[ToolCall, ...]:
             call_id = f"call_{index}"
         if not isinstance(function, dict) or not isinstance(function.get("name"), str):
             raise ResponderError("http responder tool_call lacks function name")
+        name = function["name"]
+        if alias_to_canonical is not None:
+            name = alias_to_canonical.get(name, name)
         calls.append(
             ToolCall(
                 id=call_id,
-                name=function["name"],
+                name=name,
                 arguments=_parse_arguments(function.get("arguments")),
             )
         )
@@ -135,6 +185,7 @@ class HttpResponder:
                 emit(error)
 
         task = asyncio.create_task(asyncio.to_thread(worker))
+        _, alias_to_canonical = _tool_aliases(request)
         tool_parts: dict[int, dict[str, Any]] = {}
         last_usage: TokenUsage | None = None
         try:
@@ -216,7 +267,7 @@ class HttpResponder:
                 parsed_calls.append(
                     ToolCall(
                         id=entry["id"] or f"call_{index}",
-                        name=entry["name"],
+                        name=alias_to_canonical.get(entry["name"], entry["name"]),
                         arguments=_parse_arguments(entry["arguments"]),
                     )
                 )
@@ -225,6 +276,7 @@ class HttpResponder:
             yield StreamChunk(usage=last_usage)
 
     def _payload(self, request: ChatRequest, *, stream: bool) -> dict[str, Any]:
+        canonical_to_alias, _ = _tool_aliases(request)
         messages: list[dict[str, Any]] = [{"role": "user", "content": request.prompt}]
         if request.tool_calls:
             messages.append(
@@ -236,7 +288,7 @@ class HttpResponder:
                             "id": call.id,
                             "type": "function",
                             "function": {
-                                "name": call.name,
+                                "name": canonical_to_alias.get(call.name, call.name),
                                 "arguments": json.dumps(
                                     call.arguments,
                                     ensure_ascii=False,
@@ -250,10 +302,16 @@ class HttpResponder:
                 }
             )
         for result in request.tool_results:
+            call_id = result.call_id
+            if not call_id:
+                call_id = next(
+                    (call.id for call in request.tool_calls if call.name == result.name),
+                    result.name,
+                )
             messages.append(
                 {
                     "role": "tool",
-                    "tool_call_id": result.call_id or result.name,
+                    "tool_call_id": call_id,
                     "content": _tool_result_content(result),
                 }
             )
@@ -266,7 +324,7 @@ class HttpResponder:
                 {
                     "type": "function",
                     "function": {
-                        "name": spec.name,
+                        "name": canonical_to_alias.get(spec.name, spec.name),
                         "description": spec.description,
                         "parameters": spec.input_schema,
                     },
@@ -314,7 +372,8 @@ class HttpResponder:
         if not isinstance(first, dict) or not isinstance(first.get("message"), dict):
             raise ResponderError("http responder returned bad choice")
         text = _content(first["message"])
-        calls = _tool_calls(first["message"])
+        _, alias_to_canonical = _tool_aliases(request)
+        calls = _tool_calls(first["message"], alias_to_canonical)
         if not text and not calls:
             raise ResponderError("http responder returned empty content")
         return ResponderReply(text=text, usage=_usage(data.get("usage")), tool_calls=calls)

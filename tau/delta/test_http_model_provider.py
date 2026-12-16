@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 
 import pytest
 from hellen_alphabet.psi.contracts.alpha import Actor, Kind, Provenance
 from hellen_axis.psi.contracts.alpha import Entity, EntityId
 
+from hellen_harness.beta.public.builtin_tools import WorkspaceTool
 from hellen_harness.delta.public import AgentResolver, HttpModelProvider
 from hellen_harness.psi.contracts.alpha import (
     ChatRequest,
@@ -21,6 +24,9 @@ from hellen_harness.psi.contracts.alpha import (
     Session,
     SessionId,
     ToolCall,
+    ToolContext,
+    ToolResult,
+    ToolSpec,
     Turn,
     TurnAuthor,
     TurnId,
@@ -39,10 +45,17 @@ def _usage() -> dict[str, int]:
     return {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5}
 
 
+class AllowGate:
+    def check(self, spec: Any, call: Any, context: Any) -> bool:
+        return True
+
+
 class FakeModel(BaseHTTPRequestHandler):
     calls: list[dict[str, Any]] = []
     mode = "ok"
     turn = 0
+    tool_name = "echo"
+    tool_arguments = '{"text":"hi"}'
 
     def _send_json(self, payload: dict[str, Any]) -> None:
         body = json.dumps(payload).encode()
@@ -79,7 +92,7 @@ class FakeModel(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(payload)
             return
-        if self.mode in {"tool", "tool_stream", "loop", "loop_stream"}:
+        if self.mode in {"tool", "tool_second", "tool_stream", "loop", "loop_stream"}:
             first = self.mode.startswith("tool") or FakeModel.turn == 1
             if first and stream:
                 self._send_sse(
@@ -95,8 +108,10 @@ class FakeModel(BaseHTTPRequestHandler):
                                                     "id": "call_1",
                                                     "type": "function",
                                                     "function": {
-                                                        "name": "echo",
-                                                        "arguments": '{"text":',
+                                                        "name": FakeModel.tool_name,
+                                                        "arguments": FakeModel.tool_arguments[
+                                                            : len(FakeModel.tool_arguments) // 2
+                                                        ],
                                                     },
                                                 }
                                             ]
@@ -113,7 +128,11 @@ class FakeModel(BaseHTTPRequestHandler):
                                             "tool_calls": [
                                                 {
                                                     "index": 0,
-                                                    "function": {"arguments": '"hi"}'},
+                                                    "function": {
+                                                        "arguments": FakeModel.tool_arguments[
+                                                            len(FakeModel.tool_arguments) // 2 :
+                                                        ]
+                                                    },
                                                 }
                                             ]
                                         }
@@ -138,8 +157,12 @@ class FakeModel(BaseHTTPRequestHandler):
                                             "id": "call_1",
                                             "type": "function",
                                             "function": {
-                                                "name": "echo",
-                                                "arguments": '{"text":"hi"}',
+                                                "name": (
+                                                    FakeModel.tool_name
+                                                    if self.mode != "tool_second"
+                                                    else body["tools"][-1]["function"]["name"]
+                                                ),
+                                                "arguments": FakeModel.tool_arguments,
                                             },
                                         }
                                     ],
@@ -199,6 +222,8 @@ def url() -> Any:
     FakeModel.calls = []
     FakeModel.mode = "ok"
     FakeModel.turn = 0
+    FakeModel.tool_name = "echo"
+    FakeModel.tool_arguments = '{"text":"hi"}'
     server = ThreadingHTTPServer(("127.0.0.1", 0), FakeModel)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -380,3 +405,95 @@ async def test_http_model_provider_stream_tool_loop(url: str) -> None:
     assert result.text == "final: done"
     assert len(result.steps) == 1
     assert result.steps[0].tool_result.output == "echo: hi"
+
+
+async def test_http_model_provider_alias_mapping_and_collision(url: str) -> None:
+    provider = HttpModelProvider(url, "test-model", timeout=5)
+    spec = ToolSpec(
+        name="workspace.write",
+        description="Write file",
+        input_schema={"type": "object"},
+    )
+    FakeModel.mode = "tool"
+    FakeModel.tool_name = "workspace_write"
+    FakeModel.tool_arguments = '{"path":"a.txt","content":"x"}'
+    reply = await provider.complete(_request(tools=(spec,)))
+    assert reply.tool_calls[0].name == "workspace.write"
+    body = FakeModel.calls[-1]["body"]
+    assert body["tools"][0]["function"]["name"] == "workspace_write"
+
+    # assistant tool_calls and tool result messages use alias/call id.
+    FakeModel.mode = "ok"
+    request = _request(
+        tools=(spec,),
+        tool_calls=(
+            ToolCall(
+                id="call_prev",
+                name="workspace.write",
+                arguments={"path": "prev.txt"},
+            ),
+        ),
+        tool_results=(
+            ToolResult(call_id="call_prev", name="workspace.write", ok=True, output="ok"),
+        ),
+    )
+    await provider.complete(request)
+    messages = FakeModel.calls[-1]["body"]["messages"]
+    assert messages[1]["tool_calls"][0]["function"]["name"] == "workspace_write"
+    assert messages[2]["role"] == "tool"
+    assert messages[2]["tool_call_id"] == "call_prev"
+
+    # Collision-safe: a.b and a_b map to distinct valid aliases.
+    first = ToolSpec(name="a.b", description="dotted", input_schema={"type": "object"})
+    second = ToolSpec(name="a_b", description="plain", input_schema={"type": "object"})
+    await provider.complete(_request(tools=(first, second)))
+    names = [item["function"]["name"] for item in FakeModel.calls[-1]["body"]["tools"]]
+    assert len(set(names)) == 2
+    assert names[0] == "a_b"
+    assert all(re.fullmatch(r"[A-Za-z0-9_-]+", name) for name in names)
+    FakeModel.mode = "tool_second"
+    FakeModel.tool_arguments = '{"value":1}'
+    collision_reply = await provider.complete(_request(tools=(first, second)))
+    assert collision_reply.tool_calls[0].name == "a_b"
+
+
+async def test_http_model_provider_alias_stream_and_workspace_tool_loop(
+    url: str,
+    tmp_path: Path,
+) -> None:
+    provider = HttpModelProvider(url, "test-model", timeout=5)
+    spec = WorkspaceTool().manifest.specs[1]
+    assert spec.name == "workspace.write"
+    FakeModel.mode = "tool_stream"
+    FakeModel.tool_name = "workspace_write"
+    FakeModel.tool_arguments = '{"path":"stream.txt","content":"stream"}'
+    chunks = [chunk async for chunk in provider.stream(_request(tools=(spec,)))]
+    assert [call.name for chunk in chunks for call in chunk.tool_calls] == ["workspace.write"]
+
+    root = tmp_path / "ws"
+    root.mkdir()
+    FakeModel.mode = "loop"
+    FakeModel.turn = 0
+    FakeModel.tool_name = "workspace_write"
+    FakeModel.tool_arguments = '{"path":"ws.txt","content":"ws"}'
+    loop = ToolLoop(
+        provider,
+        ToolDispatcher(
+            ToolRegistry(builtins=[WorkspaceTool(root=root)]),
+            approval_gate=AllowGate(),
+        ),
+    )
+    result = await loop.run(
+        _request(),
+        ToolContext(scopes=frozenset({"workspace.write"})),
+    )
+    assert result.text.startswith("final:")
+    assert result.steps[0].tool_call.name == "workspace.write"
+    assert result.steps[0].tool_result.output["path"].endswith("ws.txt")
+    assert (root / "ws.txt").read_text(encoding="utf-8") == "ws"
+    first = FakeModel.calls[-2]["body"]
+    second = FakeModel.calls[-1]["body"]
+    tool_names = [item["function"]["name"] for item in first["tools"]]
+    assert "workspace_write" in tool_names
+    assert second["messages"][1]["tool_calls"][0]["function"]["name"] == "workspace_write"
+    assert second["messages"][2]["tool_call_id"] == "call_1"
