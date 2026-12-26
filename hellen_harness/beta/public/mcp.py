@@ -276,6 +276,7 @@ class McpStdioClient:
         self._write_lock = asyncio.Lock()
         self._reader_error: BaseException | None = None
         self._closed = False
+        self._failed = False
         self.initialized = False
         self.server_info: dict[str, Any] = {}
         self.server_capabilities: dict[str, Any] = {}
@@ -296,10 +297,22 @@ class McpStdioClient:
     def is_running(self) -> bool:
         return self._process is not None and self._process.returncode is None
 
+    @property
+    def closed(self) -> bool:
+        return self._closed or self._failed
+
+    @property
+    def failed(self) -> bool:
+        return self._failed
+
+    @property
+    def last_error(self) -> BaseException | None:
+        return self._reader_error
+
     async def start(self) -> None:
         if self._process is not None and self._process.returncode is None:
             return
-        if self._closed:
+        if self._closed or self._failed:
             raise McpUnavailableError("MCP client is closed")
         env = dict(os.environ)
         env.update(self.config.env)
@@ -444,7 +457,9 @@ class McpStdioClient:
         if not self.is_running:
             await self.start()
         if self._reader_error is not None:
-            raise self._reader_error
+            error = self._reader_error
+            await self._abort(error)
+            raise error
         self._next_id += 1
         request_id = self._next_id
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
@@ -460,15 +475,29 @@ class McpStdioClient:
             self._pending.pop(request_id, None)
             if not future.done():
                 future.cancel()
-            await self._send_cancel(request_id, "timeout")
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await asyncio.wait_for(
+                    self._send_cancel(request_id, "timeout"),
+                    timeout=0.1,
+                )
             effective = self.timeout_s if timeout_s is None else timeout_s
-            raise McpTimeoutError(f"MCP request {method!r} timed out after {effective}s") from error
+            timeout_error = McpTimeoutError(f"MCP request {method!r} timed out after {effective}s")
+            await self._abort(timeout_error)
+            raise timeout_error from error
         except asyncio.CancelledError:
             self._pending.pop(request_id, None)
             if not future.done():
                 future.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
-                await self._send_cancel(request_id, "cancelled")
+                await asyncio.wait_for(
+                    self._send_cancel(request_id, "cancelled"),
+                    timeout=0.1,
+                )
+            await self._abort(McpUnavailableError("MCP request cancelled; client closed"))
+            raise
+        except BaseException as error:
+            self._pending.pop(request_id, None)
+            await self._abort(error)
             raise
         finally:
             self._pending.pop(request_id, None)
@@ -551,11 +580,16 @@ class McpStdioClient:
             raise McpProtocolError("tools/call result must be object")
         return dict(result)
 
-    async def close(self) -> None:
-        if self._closed and self._process is None:
-            return
+    async def _abort(self, error: BaseException) -> None:
+        if self._reader_error is None:
+            self._reader_error = error
+        self._failed = True
         self._closed = True
+        await self._shutdown_process()
+
+    async def _shutdown_process(self) -> None:
         process = self._process
+        self._process = None
         self._fail_all(McpUnavailableError("MCP client closed"))
         if process is not None:
             if process.stdin is not None:
@@ -570,7 +604,7 @@ class McpStdioClient:
                     with contextlib.suppress(ProcessLookupError):
                         process.terminate()
                 try:
-                    await asyncio.wait_for(process.wait(), timeout=2.0)
+                    await asyncio.wait_for(process.wait(), timeout=1.0)
                 except TimeoutError:
                     if pid is not None:
                         with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
@@ -583,12 +617,32 @@ class McpStdioClient:
                 with contextlib.suppress(Exception):
                     await process.wait()
         for task in (self._reader_task, self._stderr_task):
-            if task is not None and not task.done():
+            if task is not None and not task.done() and task is not asyncio.current_task():
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
-        self._process = None
+        self._reader_task = None
+        self._stderr_task = None
         self.initialized = False
+
+    async def close(self) -> None:
+        self._closed = True
+        await self._shutdown_process()
+
+    async def restart(self) -> None:
+        self._closed = False
+        self._failed = False
+        self._reader_error = None
+        self._next_id = 0
+        self._pending.clear()
+        self.notifications.clear()
+        self.cancelled_requests.clear()
+        self.stderr_tail.clear()
+        self.server_info = {}
+        self.server_capabilities = {}
+        self.instructions = None
+        await self.start()
+        await self.initialize()
 
     aclose = close
     stop = close

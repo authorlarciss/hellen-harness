@@ -378,7 +378,14 @@ async def test_bwrap_subprocess_timeout_kills_process_group(tmp_path: Path) -> N
     script = tmp_path / "fake-bwrap"
     pid_arg = shlex.quote(str(pid_file))
     script.write_text(
-        f"#!/bin/sh\necho $$ >> {pid_arg}\nsleep 5 &\necho $! >> {pid_arg}\nwait\n",
+        "#!/bin/sh\n"
+        'case " $* " in\n'
+        '  *" /bin/true "*) exit 0;;\n'
+        "esac\n"
+        f"echo $$ >> {pid_arg}\n"
+        "sleep 5 &\n"
+        f"echo $! >> {pid_arg}\n"
+        "wait\n",
         encoding="utf-8",
     )
     script.chmod(0o755)
@@ -432,3 +439,65 @@ async def test_bwrap_smoke_if_available(tmp_path: Path) -> None:
     assert result.output["exit_code"] == 0
     assert "hello" in result.output["stdout"]
     assert result.output["truncated"] is False
+
+
+async def test_bwrap_probe_failure_is_sandbox_unavailable(tmp_path: Path) -> None:
+    root = tmp_path / "ws"
+    root.mkdir()
+    script = tmp_path / "bad-bwrap"
+    script.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    script.chmod(0o755)
+    sandbox = BwrapSandbox(executable=str(script))
+    assert sandbox.available() is True
+    assert sandbox.probe() is False
+    assert sandbox.last_probe_error is not None
+    tool = ShellExecTool(root, sandbox=sandbox)
+    result = await _execute(tool, root, {"command": "ignored"})
+    assert result.ok is False
+    assert result.status is ToolResultStatus.OK
+    assert result.error_code == "sandbox_unavailable"
+    assert "probe" in (result.error or "").lower()
+
+
+async def test_bwrap_probe_success_nonzero_command_is_not_sandbox_error(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "ws"
+    root.mkdir()
+    script = tmp_path / "probe-ok-bwrap"
+    script.write_text(
+        '#!/bin/sh\ncase " $* " in\n  *" /bin/true "*) exit 0;;\nesac\nexit 7\n',
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    sandbox = BwrapSandbox(executable=str(script))
+    assert sandbox.probe() is True
+    tool = ShellExecTool(root, sandbox=sandbox)
+    result = await _execute(tool, root, {"command": "ignored"})
+    assert result.ok is True
+    assert result.status is ToolResultStatus.OK
+    assert result.output["exit_code"] == 7
+
+
+async def test_bwrap_probe_runner_failure(tmp_path: Path) -> None:
+    root = tmp_path / "ws"
+    root.mkdir()
+    calls: list[Any] = []
+
+    def probe_runner(argv: list[str], **kwargs: Any) -> SandboxResult:
+        calls.append((argv, kwargs))
+        return SandboxResult(exit_code=1, stderr="namespace denied")
+
+    sandbox = BwrapSandbox(
+        which=lambda name: "/usr/bin/bwrap" if name == "bwrap" else None,
+        runner=lambda *a, **k: SandboxResult(exit_code=0, stdout="should not run"),
+        probe_runner=probe_runner,
+    )
+    assert sandbox.probe() is False
+    tool = ShellExecTool(root, sandbox=sandbox)
+    result = await _execute(tool, root, {"command": "ignored"})
+    assert result.ok is False
+    assert result.error_code == "sandbox_unavailable"
+    assert len(calls) >= 1
+    assert all(any(str(part) == "/bin/true" for part in argv) for argv, _kwargs in calls)
+    assert result.output is None

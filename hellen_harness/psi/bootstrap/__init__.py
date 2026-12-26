@@ -40,7 +40,7 @@ from hellen_harness.beta.public.sandbox import SandboxBackend
 from hellen_harness.beta.public.sessions import SessionService
 from hellen_harness.beta.public.summaries import SummaryRepository
 from hellen_harness.beta.public.tool_description import ToolDescriptionGenerator
-from hellen_harness.beta.public.tool_loop import ToolLoop
+from hellen_harness.beta.public.tool_loop import DEFAULT_MAX_RESULT_TOKENS, ToolLoop
 from hellen_harness.beta.public.tools import ToolDispatcher, ToolRegistry
 from hellen_harness.beta.public.usage import UsageRepository
 from hellen_harness.delta.public import AgentResolver, IResponder, ISessionLeaseBackend
@@ -74,6 +74,7 @@ async def build_runtime(
     sandbox: SandboxBackend | None = None,
     max_agent_depth: int | None = DEFAULT_MAX_AGENT_DEPTH,
     description_generator: ToolDescriptionGenerator | None = None,
+    max_result_tokens: int | None = DEFAULT_MAX_RESULT_TOKENS,
     web_search_provider: WebSearchProvider | None = None,
     clock: Callable[[], datetime] = _clock,
 ) -> AgentRuntime:
@@ -191,6 +192,7 @@ async def build_runtime(
             model_provider,
             dispatcher,
             description_generator=description_generator,
+            max_result_tokens=max_result_tokens,
         )
     sessions = SessionService(
         session_log,

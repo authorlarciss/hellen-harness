@@ -1275,6 +1275,9 @@ class ShellExecTool:
         except Exception as error:  # noqa: BLE001 - probe must fail closed
             return self._unavailable(f"sandbox probe failed: {error}")
         if not available:
+            detail = getattr(sandbox, "last_probe_error", None)
+            if detail:
+                return self._unavailable(f"sandbox readiness probe failed: {detail}")
             return self._unavailable("sandbox backend is unavailable")
         request = SandboxCommand(
             command=command,
@@ -1344,7 +1347,7 @@ class ShellExecTool:
         )
 
     async def _sandbox_available(self, sandbox: SandboxBackend) -> bool:
-        for attr in ("available", "is_available", "probe"):
+        for attr in ("probe", "is_ready", "ready", "available", "is_available"):
             value = getattr(sandbox, attr, None)
             if value is None:
                 continue

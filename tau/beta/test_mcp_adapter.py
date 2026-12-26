@@ -22,6 +22,7 @@ from hellen_harness.beta.public.mcp import (
     MCPStdioClient,
     McpTimeoutError,
     MCPToolAdapter,
+    McpUnavailableError,
     normalize_mcp_name,
     normalize_mcp_segment,
     normalize_mcp_tool_name,
@@ -357,6 +358,7 @@ async def test_mcp_calls_outputs_errors_timeout_and_cleanup(tmp_path: Path) -> N
         assert is_error.output["isError"] is True
         assert "tool failed" in (is_error.error or "")
 
+        # RPC error aborts/tears down the process and closes the client.
         rpc = await dispatcher.execute(
             ToolCall(
                 id="c6",
@@ -367,22 +369,69 @@ async def test_mcp_calls_outputs_errors_timeout_and_cleanup(tmp_path: Path) -> N
         )
         assert rpc.ok is False
         assert "rpc boom" in (rpc.error or "")
-
-        timeout = await dispatcher.execute(
+        failed_client = adapter.clients[0]
+        assert failed_client.closed is True
+        assert failed_client.process is None
+        after_rpc = await dispatcher.execute(
             ToolCall(
-                id="c7",
-                name="mcp.callserver.slow-tool",
-                arguments={"text": "x"},
+                id="c6b",
+                name="mcp.callserver.echo-tool",
+                arguments={"text": "after"},
             ),
             ctx,
         )
-        assert timeout.ok is False
-        assert timeout.status is ToolResultStatus.UNKNOWN
-        assert timeout.error_code == "timeout"
+        assert after_rpc.ok is False
+        assert "closed" in (after_rpc.error or "").lower()
     finally:
         await adapter.close()
     assert pid.exists()
     assert await _wait_dead(int(pid.read_text()))
+
+    timeout_pid = tmp_path / "timeout.pid"
+    timeout_config = _make_config(
+        tmp_path,
+        "timeoutserver",
+        [_tool("echo_tool"), _tool("slow_tool", call_mode="slow")],
+        pid_file=timeout_pid,
+        timeout_s=0.2,
+    )
+    timeout_adapter = MCPToolAdapter([timeout_config])
+    await timeout_adapter.discover()
+    try:
+        timeout_dispatcher = ToolDispatcher(
+            ToolRegistry(mcp_adapters=[timeout_adapter]),
+            approval_gate=AllowGate(),
+        )
+        timeout_ctx = _context("timeoutserver")
+        timeout = await timeout_dispatcher.execute(
+            ToolCall(
+                id="c7",
+                name="mcp.timeoutserver.slow-tool",
+                arguments={"text": "x"},
+            ),
+            timeout_ctx,
+        )
+        assert timeout.ok is False
+        assert timeout.status is ToolResultStatus.UNKNOWN
+        assert timeout.error_code == "timeout"
+        timed_client = timeout_adapter.clients[0]
+        assert timed_client.closed is True
+        assert timed_client.is_running is False
+        assert timed_client.process is None
+        assert await _wait_dead(int(timeout_pid.read_text()))
+        subsequent = await timeout_dispatcher.execute(
+            ToolCall(
+                id="c8",
+                name="mcp.timeoutserver.echo-tool",
+                arguments={"text": "x"},
+            ),
+            timeout_ctx,
+        )
+        assert subsequent.ok is False
+        assert "closed" in (subsequent.error or "").lower()
+    finally:
+        await timeout_adapter.close()
+    assert await _wait_dead(int(timeout_pid.read_text()))
 
 
 async def test_mcp_stdio_client_direct_and_rpc_errors(tmp_path: Path) -> None:
@@ -416,12 +465,51 @@ async def test_mcp_stdio_client_direct_and_rpc_errors(tmp_path: Path) -> None:
             await client.call_tool("rpc_error_tool", {})
         assert rpc.value.code == -32000
         assert "rpc boom" in str(rpc.value)
-        with pytest.raises(McpTimeoutError):
-            await client.call_tool("slow_tool", {}, timeout_s=0.05)
+        assert client.closed is True
+        assert client.process is None
+        assert await _wait_dead(int(pid.read_text()))
+        with pytest.raises(McpUnavailableError):
+            await client.call_tool("echo_tool", {"text": "after"})
+        await client.close()
+        await client.close()
+        assert client.process is None
     finally:
         await client.close()
-    assert client.process is None
-    assert await _wait_dead(int(pid.read_text()))
+
+    timeout_pid = tmp_path / "direct-timeout.pid"
+    timeout_config = _make_config(
+        tmp_path,
+        "direct-timeout",
+        [_tool("echo_tool"), _tool("slow_tool", call_mode="slow")],
+        pid_file=timeout_pid,
+        timeout_s=0.2,
+    )
+    client2 = MCPStdioClient(timeout_config)
+    await client2.start()
+    try:
+        await client2.initialize()
+        with pytest.raises(McpTimeoutError):
+            await client2.call_tool("slow_tool", {}, timeout_s=0.05)
+        assert client2.closed is True
+        assert client2.is_running is False
+        assert client2.process is None
+        assert await _wait_dead(int(timeout_pid.read_text()))
+        with pytest.raises(McpUnavailableError):
+            await client2.call_tool("echo_tool", {"text": "after"})
+        await client2.close()
+        await client2.close()
+    finally:
+        await client2.close()
+
+    # Explicit restart recovers from closed/failed state.
+    client3 = MCPStdioClient(timeout_config)
+    await client3.restart()
+    try:
+        result3 = await client3.call_tool("echo_tool", {"text": "restart"})
+        assert result3["content"][0]["text"] == "echo: restart"
+    finally:
+        await client3.close()
+    assert await _wait_dead(int(timeout_pid.read_text()))
 
 
 async def test_mcp_adapter_context_manager(tmp_path: Path) -> None:

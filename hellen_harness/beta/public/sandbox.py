@@ -8,6 +8,7 @@ import inspect
 import os
 import shutil
 import signal
+import subprocess
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -259,6 +260,9 @@ class BwrapSandbox(SandboxBackend):
         bash: str | None = None,
         which: Callable[[str], str | None] | None = None,
         runner: Callable[..., Any] | None = None,
+        probe_runner: Callable[..., Any] | None = None,
+        ready: bool | None = None,
+        probe_timeout_s: float = 5.0,
         allow_network: bool = False,
         tmpfs_tmp: bool = True,
     ) -> None:
@@ -266,8 +270,12 @@ class BwrapSandbox(SandboxBackend):
         self._bash = bash
         self._which = which
         self._runner = runner
+        self._probe_runner = probe_runner
+        self._ready_override = ready
+        self._probe_timeout_s = float(probe_timeout_s)
         self._allow_network = allow_network
         self._tmpfs_tmp = tmpfs_tmp
+        self.last_probe_error: str | None = None
 
     @property
     def name(self) -> str:
@@ -280,8 +288,87 @@ class BwrapSandbox(SandboxBackend):
     def available(self) -> bool:
         return self._which_path(self._executable) is not None
 
+    def _probe_command(self, bwrap: str) -> list[str]:
+        argv = [
+            bwrap,
+            "--die-with-parent",
+            "--new-session",
+            "--unshare-pid",
+            "--unshare-uts",
+            "--unshare-ipc",
+            "--ro-bind",
+            "/",
+            "/",
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+        ]
+        if not self._allow_network:
+            argv.append("--unshare-net")
+        argv.extend(["--", "/bin/true"])
+        return argv
+
     def probe(self) -> bool:
-        return self.available()
+        """Readiness probe: bwrap binary + namespace init (not target command exit)."""
+        self.last_probe_error = None
+        if self._ready_override is not None:
+            if not self._ready_override:
+                self.last_probe_error = "sandbox probe override is false"
+            return bool(self._ready_override)
+        path = self._which_path(self._executable)
+        if path is None:
+            self.last_probe_error = f"sandbox executable {self._executable!r} not found"
+            return False
+        if self._probe_runner is not None:
+            try:
+                raw = self._probe_runner(
+                    self._probe_command(path),
+                    cwd=Path("/"),
+                    env=minimal_sandbox_env(),
+                    timeout_s=self._probe_timeout_s,
+                    max_output_bytes=4096,
+                )
+            except Exception as error:  # noqa: BLE001
+                self.last_probe_error = f"sandbox probe failed: {error}"
+                return False
+            if isinstance(raw, bool):
+                if not raw:
+                    self.last_probe_error = "sandbox probe returned false"
+                return raw
+            if isinstance(raw, Mapping):
+                code = raw.get("exit_code", raw.get("returncode"))
+            else:
+                code = getattr(raw, "exit_code", getattr(raw, "returncode", None))
+            if code == 0:
+                return True
+            self.last_probe_error = f"sandbox probe exited {code}"
+            return False
+        if self._runner is not None:
+            # Injected runner is a transport double: assume initialized sandbox.
+            return True
+        try:
+            completed = subprocess.run(  # noqa: S603 - readiness probe argv is internal
+                self._probe_command(path),
+                cwd="/",
+                env=minimal_sandbox_env(),
+                capture_output=True,
+                timeout=self._probe_timeout_s,
+                check=False,
+                start_new_session=True,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            self.last_probe_error = f"sandbox probe failed: {error}"
+            return False
+        if completed.returncode != 0:
+            stderr = completed.stderr.decode("utf-8", "replace").strip()
+            self.last_probe_error = f"sandbox probe exited {completed.returncode}" + (
+                f": {stderr[-300:]}" if stderr else ""
+            )
+            return False
+        return True
+
+    is_ready = probe
 
     def _bash_path(self) -> str:
         if self._bash is not None:
@@ -336,6 +423,8 @@ class BwrapSandbox(SandboxBackend):
     async def run(self, request: SandboxCommand) -> SandboxResult:
         if not self.available():
             raise SandboxUnavailableError(f"sandbox executable {self._executable!r} not found")
+        if not self.probe():
+            raise SandboxUnavailableError(self.last_probe_error or "sandbox readiness probe failed")
         argv = self.build_command(request)
         runner = self._runner or _run_subprocess
         kwargs: dict[str, Any] = {
