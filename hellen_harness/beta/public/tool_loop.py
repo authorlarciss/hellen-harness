@@ -7,13 +7,15 @@ TODO: runtime/UI stream wiring остаётся отдельным слоем.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 import json
 import math
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping
 from dataclasses import replace
-from typing import Any
+from typing import Any, cast
 
+from hellen_alphabet.psi.contracts.alpha import Actor
 from hellen_storage.psi.contracts.alpha import BlobRef
 
 from hellen_harness.beta.public.profile_tools import filter_tools_for_profile
@@ -28,7 +30,10 @@ from hellen_harness.psi.contracts.alpha import (
     IModelProvider,
     PolicyDeniedError,
     ResponderReply,
+    SessionId,
+    Step,
     StreamChunk,
+    TextBlock,
     TokenUsage,
     ToolCall,
     ToolContext,
@@ -43,6 +48,9 @@ from hellen_harness.psi.contracts.alpha import (
     ToolStep,
     ToolStreamEvent,
     ToolStreamKind,
+    TurnId,
+    UserInputStatus,
+    UserInputStep,
     normalize_tool_call_description,
     resolve_tool_step_description,
 )
@@ -170,7 +178,11 @@ class ToolLoop:
         timeout_s: float | None = None,
         description_generator: ToolDescriptionGenerator | None = None,
         max_result_tokens: int | None = DEFAULT_MAX_RESULT_TOKENS,
+        input_source: object | None = None,
+        pending_inputs: object | None = None,
     ) -> None:
+        if input_source is not None and pending_inputs is not None:
+            raise ValueError("pass input_source or pending_inputs, not both")
         self._model = model
         self._dispatcher = (
             dispatcher if isinstance(dispatcher, ToolDispatcher) else ToolDispatcher(dispatcher)
@@ -179,6 +191,7 @@ class ToolLoop:
         self._timeout_s = _validate_timeout(timeout_s)
         self._description_generator = description_generator
         self._max_result_tokens = _validate_max_result_tokens(max_result_tokens)
+        self._input_source = input_source if input_source is not None else pending_inputs
 
     @property
     def model(self) -> IModelProvider:
@@ -199,6 +212,14 @@ class ToolLoop:
     @property
     def max_result_tokens(self) -> int | None:
         return self._max_result_tokens
+
+    @property
+    def input_source(self) -> object | None:
+        return self._input_source
+
+    @property
+    def pending_inputs(self) -> object | None:
+        return self._input_source
 
     async def _estimate_tokens(self, text: str) -> int:
         counter = getattr(self._model, "count_tokens", None)
@@ -312,9 +333,12 @@ class ToolLoop:
         context: ToolContext | None = None,
         *,
         timeout_s: float | None = None,
+        input_source: object | None = None,
+        pending_inputs: object | None = None,
     ) -> ToolLoopResult:
+        source = self._resolve_input_source(input_source, pending_inputs)
         effective_timeout = self._timeout_s if timeout_s is None else _validate_timeout(timeout_s)
-        coroutine = self._run(request, context or ToolContext())
+        coroutine = self._run(request, context or ToolContext(), source)
         if effective_timeout is None:
             return await coroutine
         try:
@@ -328,8 +352,16 @@ class ToolLoop:
         context: ToolContext | None = None,
         *,
         timeout_s: float | None = None,
+        input_source: object | None = None,
+        pending_inputs: object | None = None,
     ) -> ToolLoopResult:
-        return await self.run(request, context, timeout_s=timeout_s)
+        return await self.run(
+            request,
+            context,
+            timeout_s=timeout_s,
+            input_source=input_source,
+            pending_inputs=pending_inputs,
+        )
 
     async def stream(
         self,
@@ -337,17 +369,25 @@ class ToolLoop:
         context: ToolContext | None = None,
         *,
         timeout_s: float | None = None,
+        input_source: object | None = None,
+        pending_inputs: object | None = None,
     ) -> AsyncIterator[ToolStreamEvent]:
         """Streaming loop: delta* → tool calls/results → done/error.
 
         Ожидаемые ошибки цикла (policy/approval/limit/timeout/model) отдаются
         событием ERROR с `result`, не исключением; sync `run` сохраняет raise.
         """
+        source = self._resolve_input_source(input_source, pending_inputs)
         effective_timeout = self._timeout_s if timeout_s is None else _validate_timeout(timeout_s)
         state: dict[str, object] = {"steps": [], "usage": None, "iteration": 0}
         try:
             async with asyncio.timeout(effective_timeout):
-                async for event in self._stream_impl(request, context or ToolContext(), state):
+                async for event in self._stream_impl(
+                    request,
+                    context or ToolContext(),
+                    state,
+                    source,
+                ):
                     yield event
         except TimeoutError:
             result = self._error_result(
@@ -371,10 +411,18 @@ class ToolLoop:
         context: ToolContext | None = None,
         *,
         timeout_s: float | None = None,
+        input_source: object | None = None,
+        pending_inputs: object | None = None,
     ) -> ToolLoopResult:
         """Собрать streaming events в итоговый ToolLoopResult."""
         final: ToolLoopResult | None = None
-        async for event in self.stream(request, context, timeout_s=timeout_s):
+        async for event in self.stream(
+            request,
+            context,
+            timeout_s=timeout_s,
+            input_source=input_source,
+            pending_inputs=pending_inputs,
+        ):
             if event.result is not None:
                 final = event.result
         if final is None:
@@ -426,11 +474,319 @@ class ToolLoop:
         except ToolNotFoundError:
             return None
 
+    def _resolve_input_source(
+        self,
+        input_source: object | None,
+        pending_inputs: object | None,
+    ) -> object | None:
+        if input_source is not None and pending_inputs is not None:
+            raise ValueError("pass input_source or pending_inputs, not both")
+        if input_source is not None:
+            return input_source
+        if pending_inputs is not None:
+            return pending_inputs
+        return self._input_source
+
+    @staticmethod
+    def _source_args(
+        callable_obj: Callable[..., Any],
+        request: ChatRequest,
+        context: ToolContext,
+    ) -> tuple[tuple[Any, ...], dict[str, Any]]:
+        try:
+            signature = inspect.signature(callable_obj)
+        except (TypeError, ValueError):
+            return (), {}
+        positional = [
+            parameter
+            for parameter in signature.parameters.values()
+            if parameter.kind
+            in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        ]
+        has_varargs = any(
+            parameter.kind is inspect.Parameter.VAR_POSITIONAL
+            for parameter in signature.parameters.values()
+        )
+        if not positional and not has_varargs:
+            args: tuple[Any, ...] = ()
+        elif len(positional) == 1 or (not positional and has_varargs):
+            first_name = positional[0].name if positional else ""
+            args = (context,) if first_name in ("context", "tool_context", "ctx") else (request,)
+        else:
+            args = (request, context)
+        kwargs: dict[str, Any] = {}
+        for parameter in signature.parameters.values():
+            if parameter.kind is not inspect.Parameter.KEYWORD_ONLY:
+                continue
+            if parameter.name in ("request", "chat_request"):
+                kwargs[parameter.name] = request
+            elif parameter.name in ("context", "tool_context"):
+                kwargs[parameter.name] = context
+        return args, kwargs
+
+    @staticmethod
+    def _source_callable(source: object) -> Callable[..., Any] | None:
+        if callable(source):
+            return source
+        for name in (
+            "pending_inputs",
+            "drain_pending",
+            "drain_inputs",
+            "drain",
+            "take_pending",
+            "take_inputs",
+            "pop_pending",
+            "pop_inputs",
+            "next_pending",
+            "next_inputs",
+            "get_pending",
+            "poll",
+            "pull",
+        ):
+            candidate = getattr(source, name, None)
+            if callable(candidate):
+                return cast(Callable[..., Any], candidate)
+        if hasattr(source, "__aiter__"):
+            return None
+        raise TypeError("input_source must be callable or a pending inputs provider")
+
+    @staticmethod
+    async def _close_input_source(source: object) -> None:
+        for name in ("aclose", "close"):
+            closer = getattr(source, name, None)
+            if callable(closer):
+                with contextlib.suppress(Exception):
+                    await _maybe_await(closer())
+                return
+
+    @staticmethod
+    def _blob_ref_from_input(raw: object) -> BlobRef:
+        if isinstance(raw, BlobRef):
+            return raw
+        if isinstance(raw, Mapping):
+            return BlobRef(
+                sha256=str(raw["sha256"]),
+                media_type=str(raw["media_type"]),
+                size=int(raw["size"]),
+            )
+        raise ValueError("user input attachment must be BlobRef or mapping")
+
+    def _normalize_input(
+        self,
+        raw: object,
+        request: ChatRequest,
+        iteration: int,
+        index: int,
+    ) -> UserInputStep:
+        if isinstance(raw, UserInputStep):
+            step = raw
+        elif isinstance(raw, Mapping):
+            data = dict(raw)
+            message_id = data.get("message_id")
+            if not isinstance(message_id, str) or not message_id.strip():
+                raise ValueError("input_source item requires message_id")
+            raw_attachments = data.get("attachments") or ()
+            if isinstance(raw_attachments, (str, bytes)) or not isinstance(
+                raw_attachments, Iterable
+            ):
+                raise ValueError("input_source attachments must be iterable")
+            attachments = tuple(self._blob_ref_from_input(item) for item in raw_attachments)
+            actor = data.get("actor", Actor.USER)
+            status = data.get("status", UserInputStatus.DELIVERED)
+            step = UserInputStep(
+                message_id=message_id,
+                inbox_id=(None if data.get("inbox_id") is None else str(data["inbox_id"])),
+                text=None if data.get("text") is None else str(data["text"]),
+                attachments=attachments,
+                input=data.get("input"),
+                actor=actor if isinstance(actor, Actor) else Actor(str(actor)),
+                status=(
+                    status if isinstance(status, UserInputStatus) else UserInputStatus(str(status))
+                ),
+                iteration=iteration,
+                session_id=(
+                    SessionId(str(request.session.id))
+                    if data.get("session_id") is None
+                    else SessionId(str(data["session_id"]))
+                ),
+                turn_id=(None if data.get("turn_id") is None else TurnId(str(data["turn_id"]))),
+                exchange_id=(None if data.get("exchange_id") is None else str(data["exchange_id"])),
+            )
+        elif isinstance(raw, str):
+            step = UserInputStep(
+                message_id=f"input-{iteration}-{index}",
+                text=raw,
+                session_id=SessionId(str(request.session.id)),
+                iteration=iteration,
+            )
+        else:
+            raise ValueError("input_source items must be UserInputStep, mapping or str")
+        if step.session_id is None:
+            step = replace(step, session_id=SessionId(str(request.session.id)))
+        if step.iteration != iteration:
+            step = replace(step, iteration=iteration)
+        return step
+
+    @staticmethod
+    def _user_input_event_text(step: UserInputStep) -> str:
+        if step.text is not None:
+            return step.text
+        if step.input is not None:
+            return json.dumps(
+                step.input,
+                ensure_ascii=False,
+                sort_keys=True,
+                default=str,
+            )
+        if step.attachments:
+            return " ".join(
+                f"blob://{item.sha256} ({item.media_type})" for item in step.attachments
+            )
+        return ""
+
+    @staticmethod
+    def _render_user_input(step: UserInputStep) -> str:
+        if step.text is not None:
+            content = step.text
+        elif step.input is not None:
+            content = json.dumps(
+                step.input,
+                ensure_ascii=False,
+                sort_keys=True,
+                default=str,
+            )
+        elif step.attachments:
+            content = " ".join(
+                f"blob://{item.sha256} ({item.media_type})" for item in step.attachments
+            )
+        else:
+            content = ""
+        meta = f"[user_input role={step.role} actor={step.actor.value} message_id={step.message_id}"
+        if step.inbox_id is not None:
+            meta += f" inbox_id={step.inbox_id}"
+        meta += "]"
+        return f"{meta}\n{content}"
+
+    async def _drain_input_source(
+        self,
+        source: object | None,
+        request: ChatRequest,
+        context: ToolContext,
+        *,
+        iteration: int,
+        partial: list[UserInputStep],
+    ) -> list[UserInputStep]:
+        if source is None:
+            return []
+        close_source = True
+        try:
+            target = self._source_callable(source)
+            if target is None:
+                value: object = source
+            else:
+                args, kwargs = self._source_args(target, request, context)
+                value = target(*args, **kwargs)
+                value = await _maybe_await(value)
+            if value is None:
+                return []
+            if hasattr(value, "__aiter__"):
+                collected: list[UserInputStep] = []
+                try:
+                    async for item in cast(AsyncIterator[object], value):
+                        step = self._normalize_input(
+                            item,
+                            request,
+                            iteration,
+                            len(collected),
+                        )
+                        collected.append(step)
+                        partial.append(step)
+                except BaseException:
+                    closer = getattr(value, "aclose", None)
+                    if callable(closer):
+                        await _maybe_await(closer())
+                    raise
+                return collected
+            if isinstance(value, UserInputStep | Mapping | str):
+                raw_items: list[object] = [value]
+            elif isinstance(value, Iterable) and not isinstance(value, bytes | bytearray):
+                raw_items = list(value)
+            else:
+                raw_items = [value]
+            collected = []
+            for idx, item in enumerate(raw_items):
+                step = self._normalize_input(item, request, iteration, idx)
+                collected.append(step)
+                partial.append(step)
+            return collected
+        except BaseException:
+            if close_source:
+                await self._close_input_source(source)
+            raise
+
+    async def _inject_pending_inputs(
+        self,
+        current: ChatRequest,
+        context: ToolContext,
+        state: dict[str, object],
+        steps: list[Step],
+        *,
+        iteration: int,
+        result_blocks: list[ContentBlock],
+        source: object | None,
+    ) -> tuple[ChatRequest, list[UserInputStep]]:
+        if source is None:
+            return current, []
+        partial: list[UserInputStep] = []
+        try:
+            fetched = await self._drain_input_source(
+                source,
+                current,
+                context,
+                iteration=iteration,
+                partial=partial,
+            )
+        except BaseException:
+            for item in partial:
+                steps.append(replace(item, status=UserInputStatus.CANCELLED))
+            state["steps"] = list(steps)
+            raise
+        existing_messages = list(current.user_messages)
+        seen_ids = {item.message_id for item in existing_messages}
+        new_steps: list[UserInputStep] = []
+        delivered: list[UserInputStep] = []
+        for item in fetched:
+            if item.message_id in seen_ids:
+                continue
+            seen_ids.add(item.message_id)
+            steps.append(item)
+            state["steps"] = list(steps)
+            new_steps.append(item)
+            if item.status is UserInputStatus.DELIVERED:
+                delivered.append(item)
+        if delivered:
+            existing_messages.extend(delivered)
+            rendered = [self._render_user_input(item) for item in delivered]
+            for rendered_item in rendered:
+                result_blocks.append(TextBlock(rendered_item))
+            addition = "\n\n".join(rendered)
+            prompt = f"{current.prompt}\n\n{addition}" if current.prompt.strip() else addition
+            current = replace(
+                current,
+                prompt=prompt,
+                content=tuple(result_blocks),
+                blocks=tuple(result_blocks),
+                messages=tuple(existing_messages),
+                user_messages=tuple(existing_messages),
+            )
+        return current, new_steps
+
     async def _stream_impl(
         self,
         request: ChatRequest,
         context: ToolContext,
         state: dict[str, object],
+        source: object | None = None,
     ) -> AsyncIterator[ToolStreamEvent]:
         available_tools = self._available_tools(request)
         model_results: list[ToolResult] = [
@@ -441,13 +797,65 @@ class ToolLoop:
             tools=tuple(available_tools),
             tool_results=tuple(model_results),
         )
-        steps: list[ToolStep] = []
+        steps: list[Step] = []
         all_calls: list[ToolCall] = list(request.tool_calls)
         result_blocks: list[ContentBlock] = list(current.blocks)
         usage: TokenUsage | None = None
 
         for iteration in range(1, self._max_iterations + 1):
             state["iteration"] = iteration
+            try:
+                current, injected = await self._inject_pending_inputs(
+                    current,
+                    context,
+                    state,
+                    steps,
+                    iteration=iteration,
+                    result_blocks=result_blocks,
+                    source=source,
+                )
+            except asyncio.CancelledError:
+                task = asyncio.current_task()
+                if task is not None and task.cancelling():
+                    raise
+                result = self._error_result(
+                    state,
+                    stop_reason="cancelled",
+                    error="input source cancelled",
+                    usage=usage,
+                    iteration=iteration,
+                )
+                yield ToolStreamEvent(
+                    kind=ToolStreamKind.ERROR,
+                    iteration=iteration,
+                    error=result.error,
+                    stop_reason=result.stop_reason,
+                    result=result,
+                )
+                return
+            except Exception as error:
+                result = self._error_result(
+                    state,
+                    stop_reason=_stream_stop_reason(error),
+                    error=str(error),
+                    usage=usage,
+                    iteration=iteration,
+                )
+                yield ToolStreamEvent(
+                    kind=ToolStreamKind.ERROR,
+                    iteration=iteration,
+                    error=result.error,
+                    stop_reason=result.stop_reason,
+                    result=result,
+                )
+                return
+            for injected_step in injected:
+                yield ToolStreamEvent(
+                    kind=ToolStreamKind.USER_INPUT,
+                    iteration=iteration,
+                    text=self._user_input_event_text(injected_step),
+                    user_input=injected_step,
+                )
             parts: list[str] = []
             calls: list[ToolCall] = []
             turn_usage: TokenUsage | None = None
@@ -682,7 +1090,12 @@ class ToolLoop:
             approval_id=approval_id,
         )
 
-    async def _run(self, request: ChatRequest, context: ToolContext) -> ToolLoopResult:
+    async def _run(
+        self,
+        request: ChatRequest,
+        context: ToolContext,
+        source: object | None = None,
+    ) -> ToolLoopResult:
         available_tools = self._available_tools(request)
         model_results: list[ToolResult] = [
             await self._bound_tool_result(item) for item in request.tool_results
@@ -692,12 +1105,21 @@ class ToolLoop:
             tools=tuple(available_tools),
             tool_results=tuple(model_results),
         )
-        steps: list[ToolStep] = []
+        steps: list[Step] = []
         all_calls: list[ToolCall] = list(request.tool_calls)
         result_blocks: list[ContentBlock] = list(current.blocks)
         usage: TokenUsage | None = None
 
         for iteration in range(1, self._max_iterations + 1):
+            current, _injected = await self._inject_pending_inputs(
+                current,
+                context,
+                {"steps": list(steps)},
+                steps,
+                iteration=iteration,
+                result_blocks=result_blocks,
+                source=source,
+            )
             reply = await self._complete(current)
             usage = _add_usage(usage, reply.usage)
             if not reply.tool_calls:

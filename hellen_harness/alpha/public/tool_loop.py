@@ -169,6 +169,7 @@ class UserInputStep:
     session_id: SessionId | None = None
     turn_id: TurnId | None = None
     exchange_id: str | None = None
+    role: str = "user"
 
     def __post_init__(self) -> None:
         if not isinstance(self.message_id, str) or not self.message_id.strip():
@@ -217,6 +218,12 @@ class UserInputStep:
         ):
             if value is not None and (not isinstance(value, str) or not value.strip()):
                 raise ValueError(f"user input {name} must be non-empty string or None")
+        if self.role != "user":
+            raise ValueError("user input message role must be 'user'")
+
+    @property
+    def content(self) -> Any:
+        return self.text if self.text is not None else self.input
 
 
 InputStep = UserInputStep
@@ -229,7 +236,7 @@ class ToolLoopResult:
     """Итог model/tool loop после финального ответа или ошибки."""
 
     reply: ResponderReply | None = None
-    steps: tuple[ToolStep, ...] = ()
+    steps: tuple[Any, ...] = ()
     iterations: int = 1
     usage: TokenUsage | None = None
     stop_reason: str = "final"
@@ -237,7 +244,11 @@ class ToolLoopResult:
     approval_id: str | None = None
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "steps", tuple(self.steps))
+        steps = tuple(self.steps)
+        for step in steps:
+            if not isinstance(step, ToolStep | UserInputStep):
+                raise ValueError("tool loop steps must be ToolStep or UserInputStep")
+        object.__setattr__(self, "steps", steps)
         if self.reply is not None and not isinstance(self.reply, ResponderReply):
             raise ValueError("tool loop result reply must be ResponderReply or None")
         if isinstance(self.iterations, bool) or not isinstance(self.iterations, int):
@@ -256,12 +267,24 @@ class ToolLoopResult:
         return self.reply
 
     @property
+    def tool_steps(self) -> tuple[ToolStep, ...]:
+        return tuple(step for step in self.steps if isinstance(step, ToolStep))
+
+    @property
     def tool_calls(self) -> tuple[ToolCall, ...]:
-        return tuple(step.tool_call for step in self.steps)
+        return tuple(step.tool_call for step in self.tool_steps)
 
     @property
     def tool_results(self) -> tuple[ToolResult, ...]:
-        return tuple(step.tool_result for step in self.steps)
+        return tuple(step.tool_result for step in self.tool_steps)
+
+    @property
+    def user_inputs(self) -> tuple[UserInputStep, ...]:
+        return tuple(step for step in self.steps if isinstance(step, UserInputStep))
+
+    @property
+    def user_input_steps(self) -> tuple[UserInputStep, ...]:
+        return self.user_inputs
 
 
 class ToolStreamKind(StrEnum):
@@ -270,6 +293,8 @@ class ToolStreamKind(StrEnum):
     DELTA = "delta"
     TOOL_CALL = "tool_call"
     TOOL_RESULT = "tool_result"
+    USER_INPUT = "user_input"
+    INPUT = "user_input"
     DONE = "done"
     ERROR = "error"
 
@@ -283,6 +308,7 @@ class ToolStreamEvent:
     text: str = ""
     tool_call: ToolCall | None = None
     tool_result: ToolResult | None = None
+    user_input: UserInputStep | None = None
     usage: TokenUsage | None = None
     result: ToolLoopResult | None = None
     error: str | None = None
@@ -301,6 +327,8 @@ class ToolStreamEvent:
             raise ValueError("tool_call event requires tool_call")
         if self.kind is ToolStreamKind.TOOL_RESULT and self.tool_result is None:
             raise ValueError("tool_result event requires tool_result")
+        if self.kind is ToolStreamKind.USER_INPUT and self.user_input is None:
+            raise ValueError("user_input event requires user_input")
         if self.kind is ToolStreamKind.ERROR and not self.error:
             raise ValueError("error event requires error")
         if self.kind is ToolStreamKind.DONE and self.result is None:
@@ -313,6 +341,14 @@ class ToolStreamEvent:
     @property
     def type(self) -> str:
         return self.kind.value
+
+    @property
+    def input_step(self) -> UserInputStep | None:
+        return self.user_input
+
+    @property
+    def user_input_step(self) -> UserInputStep | None:
+        return self.user_input
 
 
 __all__ = [

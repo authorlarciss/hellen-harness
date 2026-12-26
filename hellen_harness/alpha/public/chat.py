@@ -21,7 +21,7 @@ from hellen_harness.alpha.public.usage import TokenUsage
 
 if TYPE_CHECKING:
     from hellen_harness.alpha.public.identity import SessionProfile
-    from hellen_harness.alpha.public.tool_loop import ToolLoopResult, ToolStep
+    from hellen_harness.alpha.public.tool_loop import ToolLoopResult, ToolStep, UserInputStep
 
 
 def _validate_profile(profile: object) -> None:
@@ -49,6 +49,8 @@ class ChatRequest:
     content: tuple[ContentBlock, ...] = ()
     blocks: tuple[ContentBlock, ...] = ()
     profile: SessionProfile | None = None
+    messages: tuple[UserInputStep, ...] = ()
+    user_messages: tuple[UserInputStep, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "history", tuple(self.history))
@@ -58,6 +60,21 @@ class ChatRequest:
         if self.approval_id is not None and not self.approval_id.strip():
             raise ValueError("chat request approval_id must be non-empty or None")
         _validate_profile(self.profile)
+        if (
+            self.messages
+            and self.user_messages
+            and tuple(self.messages) != tuple(self.user_messages)
+        ):
+            raise ValueError("chat request messages and user_messages differ")
+        messages = tuple(self.user_messages or self.messages)
+        if messages:
+            from hellen_harness.alpha.public.tool_loop import UserInputStep
+
+            for message in messages:
+                if not isinstance(message, UserInputStep):
+                    raise ValueError("chat request user messages must be UserInputStep")
+        object.__setattr__(self, "messages", messages)
+        object.__setattr__(self, "user_messages", messages)
         content = tuple(self.content)
         blocks = tuple(self.blocks)
         if content and blocks and content != blocks:
@@ -74,6 +91,18 @@ class ChatRequest:
                 object.__setattr__(self, "prompt", "\n".join(texts))
         object.__setattr__(self, "content", chosen)
         object.__setattr__(self, "blocks", chosen)
+
+    @property
+    def injected_inputs(self) -> tuple[UserInputStep, ...]:
+        return self.user_messages
+
+    @property
+    def user_inputs(self) -> tuple[UserInputStep, ...]:
+        return self.user_messages
+
+    @property
+    def input_messages(self) -> tuple[UserInputStep, ...]:
+        return self.user_messages
 
 
 @dataclass(frozen=True, slots=True)
