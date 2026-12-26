@@ -14,6 +14,8 @@ from hellen_harness.alpha.public.models import ModelNotFoundError as ModelNotFou
 from hellen_harness.alpha.public.models import ModelProfile as ModelProfile
 from hellen_harness.alpha.public.tools import TOOL_ENTRY_GROUP as TOOL_ENTRY_GROUP
 from hellen_harness.alpha.public.tools import EchoTool as EchoTool
+from hellen_harness.alpha.public.web import WebSearchItem as WebSearchItem
+from hellen_harness.alpha.public.web import WebSearchProvider as WebSearchProvider
 from hellen_harness.beta.public import APPROVAL_AXES as APPROVAL_AXES
 from hellen_harness.beta.public import CONTEXT_AXES as CONTEXT_AXES
 from hellen_harness.beta.public import KIND_APPROVAL as KIND_APPROVAL
@@ -102,10 +104,20 @@ from hellen_harness.beta.public.tools import ToolRegistration as ToolRegistratio
 from hellen_harness.beta.public.tools import ToolRegistry as ToolRegistry
 from hellen_harness.beta.public.tools import ToolRegistryState as ToolRegistryState
 from hellen_harness.beta.public.tools import discover_tools as discover_tools
+from hellen_harness.beta.public.web_tools import WebFetchError as WebFetchError
+from hellen_harness.beta.public.web_tools import WebFetchTool as WebFetchTool
+from hellen_harness.beta.public.web_tools import WebSearchError as WebSearchError
+from hellen_harness.beta.public.web_tools import WebSearchTool as WebSearchTool
 from hellen_harness.delta.public import ForgeImageBackend as ForgeImageBackend
 from hellen_harness.delta.public import HttpModelProvider as HttpModelProvider
 
 __all__ = [
+    "WebSearchItem",
+    "WebSearchProvider",
+    "WebFetchError",
+    "WebFetchTool",
+    "WebSearchError",
+    "WebSearchTool",
     "ToolValidationError",
     "validate_tool_arguments",
     "ToolDescriptionAuditEvent",

@@ -18,7 +18,12 @@ from hellen_harness.beta.public.approval_gate import HarnessApprovalGate
 from hellen_harness.beta.public.approvals import ApprovalRepository
 from hellen_harness.beta.public.archive_log import ArchiveSessionLog
 from hellen_harness.beta.public.archive_sessions import ArchiveSessionStore
-from hellen_harness.beta.public.builtin_tools import ArchiveTool, ImageEditTool, WorkspaceTool
+from hellen_harness.beta.public.builtin_tools import (
+    ArchiveTool,
+    ImageEditTool,
+    WebSearchTool,
+    WorkspaceTool,
+)
 from hellen_harness.beta.public.context_config import ContextConfigRepository
 from hellen_harness.beta.public.line_state import LineStateRepository
 from hellen_harness.beta.public.models import ModelRegistry
@@ -36,7 +41,7 @@ from hellen_harness.beta.public.tool_loop import ToolLoop
 from hellen_harness.beta.public.tools import ToolDispatcher, ToolRegistry
 from hellen_harness.beta.public.usage import UsageRepository
 from hellen_harness.delta.public import AgentResolver, IResponder, ISessionLeaseBackend
-from hellen_harness.psi.contracts.alpha import ImageBackend, IModelProvider
+from hellen_harness.psi.contracts.alpha import ImageBackend, IModelProvider, WebSearchProvider
 from hellen_harness.psi.contracts.gamma import main as _cli_main
 from hellen_harness.psi.core import AgentRuntime
 
@@ -63,6 +68,7 @@ async def build_runtime(
     backend: ImageBackend | None = None,
     max_agent_depth: int | None = DEFAULT_MAX_AGENT_DEPTH,
     description_generator: ToolDescriptionGenerator | None = None,
+    web_search_provider: WebSearchProvider | None = None,
     clock: Callable[[], datetime] = _clock,
 ) -> AgentRuntime:
     """Собрать рантайм; схема ролей дополняется при первом запуске."""
@@ -102,6 +108,7 @@ async def build_runtime(
         or tool_loop is not None
         or image_tool_enabled
         or description_generator is not None
+        or web_search_provider is not None
     )
 
     def _builtin_tools() -> list[object]:
@@ -112,6 +119,8 @@ async def build_runtime(
         ]
         if blob_store is not None and resolved_image_backend is not None:
             builtins.append(ImageEditTool(blob_store, resolved_image_backend))
+        if web_search_provider is not None:
+            builtins.append(WebSearchTool(web_search_provider))
         return builtins
 
     if model_registry is None and plugin_mode:

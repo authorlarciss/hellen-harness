@@ -31,6 +31,8 @@ from hellen_storage.psi.contracts.alpha import (
 )
 from hellen_storage.psi.contracts.iota import entity_to_data
 
+from hellen_harness.beta.public.web_tools import WebFetchTool as WebFetchTool
+from hellen_harness.beta.public.web_tools import WebSearchTool as WebSearchTool
 from hellen_harness.psi.contracts.alpha import (
     ImageBackend,
     ToolCall,
@@ -1146,7 +1148,7 @@ def _atomic_write(path: Path, data: bytes) -> None:
         raise
 
 
-__all__ = ["ArchiveTool", "ImageEditTool", "WorkspaceTool"]
+__all__ = ["ArchiveTool", "ImageEditTool", "WebFetchTool", "WebSearchTool", "WorkspaceTool"]
 
 
 class ImageEditTool:

@@ -84,8 +84,16 @@ from hellen_harness.beta.public.tools import discover_tools as discover_tools
 from hellen_harness.beta.public.usage import KIND_USAGE as KIND_USAGE
 from hellen_harness.beta.public.usage import USAGE_AXES as USAGE_AXES
 from hellen_harness.beta.public.usage import UsageRepository as UsageRepository
+from hellen_harness.beta.public.web_tools import WebFetchError as WebFetchError
+from hellen_harness.beta.public.web_tools import WebFetchTool as WebFetchTool
+from hellen_harness.beta.public.web_tools import WebSearchError as WebSearchError
+from hellen_harness.beta.public.web_tools import WebSearchTool as WebSearchTool
 
 __all__ = [
+    "WebFetchError",
+    "WebFetchTool",
+    "WebSearchError",
+    "WebSearchTool",
     "ToolValidationError",
     "validate_tool_arguments",
     "ToolDescriptionAuditEvent",

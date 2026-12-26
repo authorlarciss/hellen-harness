@@ -82,6 +82,8 @@ from hellen_harness.alpha.public import ToolSpec as ToolSpec
 from hellen_harness.alpha.public import ToolStep as ToolStep
 from hellen_harness.alpha.public import ToolStreamEvent as ToolStreamEvent
 from hellen_harness.alpha.public import ToolStreamKind as ToolStreamKind
+from hellen_harness.alpha.public import WebSearchItem as WebSearchItem
+from hellen_harness.alpha.public import WebSearchProvider as WebSearchProvider
 from hellen_harness.alpha.public import agent_archive_manifest as agent_archive_manifest
 from hellen_harness.alpha.public import block_from_data as block_from_data
 from hellen_harness.alpha.public import block_to_data as block_to_data
@@ -150,6 +152,8 @@ from hellen_harness.alpha.public.model import summary_address as summary_address
 from hellen_harness.alpha.public.model import turn_address as turn_address
 
 __all__ = [
+    "WebSearchItem",
+    "WebSearchProvider",
     "DescriptionSource",
     "ToolDescriptionSource",
     "extract_tool_description",

@@ -101,8 +101,12 @@ from hellen_harness.alpha.public.tools import (
     normalize_tool_call_description as normalize_tool_call_description,
 )
 from hellen_harness.alpha.public.usage import TokenUsage as TokenUsage
+from hellen_harness.alpha.public.web import WebSearchItem as WebSearchItem
+from hellen_harness.alpha.public.web import WebSearchProvider as WebSearchProvider
 
 __all__ = [
+    "WebSearchItem",
+    "WebSearchProvider",
     "DescriptionSource",
     "ToolDescriptionSource",
     "extract_tool_description",
