@@ -146,6 +146,8 @@ def _tool_result_to_data(result: ToolResult) -> dict[str, Any]:
         "ok": result.ok,
         "output": result.output,
         "error": result.error,
+        "status": result.status.value,
+        "error_code": result.error_code,
     }
 
 
@@ -156,6 +158,8 @@ def _tool_result_from_data(data: Mapping[str, Any]) -> ToolResult:
         ok=bool(data.get("ok", True)),
         output=data.get("output"),
         error=None if data.get("error") is None else str(data["error"]),
+        status=data.get("status", "ok"),
+        error_code=(None if data.get("error_code") is None else str(data["error_code"])),
     )
 
 

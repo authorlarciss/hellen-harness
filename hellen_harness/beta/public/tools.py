@@ -15,6 +15,7 @@ from typing import Any, Protocol, cast
 from hellen_storage.psi.contracts.alpha import IBlobStore
 
 from hellen_harness.beta.public.builtin_tools import ImageEditTool
+from hellen_harness.beta.public.profile_tools import tool_visible_for_profile
 from hellen_harness.beta.public.tool_schema import ToolValidationError, validate_tool_arguments
 from hellen_harness.psi.contracts.alpha import (
     TOOL_CONTRACT,
@@ -31,6 +32,7 @@ from hellen_harness.psi.contracts.alpha import (
     ToolNotFoundError,
     ToolPolicyDecision,
     ToolResult,
+    ToolResultStatus,
     ToolSpec,
     normalize_tool_call_description,
 )
@@ -453,6 +455,18 @@ class ToolDispatcher:
     def audit_events(self) -> tuple[ToolAuditEvent, ...]:
         return self.audit
 
+    @staticmethod
+    def _visible_in_context(spec: ToolSpec, context: ToolContext) -> bool:
+        if context.allowed_tools is not None:
+            if not context.allowed_tools:
+                return False
+            if spec.name in context.allowed_tools:
+                return True
+            return any(scope in context.allowed_tools for scope in spec.scopes)
+        if context.profile is not None:
+            return tool_visible_for_profile(spec, context.profile)
+        return True
+
     async def execute(
         self,
         call: ToolCall,
@@ -461,6 +475,7 @@ class ToolDispatcher:
         approval_gate: ToolApprovalLike = None,
     ) -> ToolResult:
         ctx = context or ToolContext()
+        raw_arguments = dict(call.arguments)
         call = normalize_tool_call_description(call)
         input_hash = _payload_hash(call.arguments)
         try:
@@ -474,16 +489,45 @@ class ToolDispatcher:
                     decision=ToolAuditDecision.DENIED,
                     reason="unknown tool",
                     input_hash=input_hash,
+                    error_code="unknown_tool",
+                    status=ToolResultStatus.OK,
                     at=self._clock(),
                 )
             )
             raise
 
         spec = registration.spec
+        if not self._visible_in_context(spec, ctx):
+            await self._emit(
+                ToolAuditEvent(
+                    call_id=call.id,
+                    tool=call.name,
+                    actor=ctx.actor,
+                    decision=ToolAuditDecision.DENIED,
+                    reason="tool not visible in profile",
+                    input_hash=input_hash,
+                    error_code="permission_denied",
+                    status=ToolResultStatus.OK,
+                    at=self._clock(),
+                )
+            )
+            raise PolicyDeniedError(f"tool {call.name!r} is not visible in profile")
         try:
-            validate_tool_arguments(spec.input_schema, call.arguments)
+            validate_tool_arguments(
+                spec.input_schema,
+                raw_arguments,
+                allow_reserved_description=True,
+            )
         except ToolValidationError as error:
             message = f"invalid arguments for tool {call.name!r}: {error}"
+            result = ToolResult(
+                call_id=call.id,
+                name=call.name,
+                ok=False,
+                error=message,
+                status=ToolResultStatus.OK,
+                error_code="invalid_arguments",
+            )
             await self._emit(
                 ToolAuditEvent(
                     call_id=call.id,
@@ -493,15 +537,12 @@ class ToolDispatcher:
                     reason="invalid arguments",
                     input_hash=input_hash,
                     error=message,
+                    status=result.status,
+                    error_code=result.error_code,
                     at=self._clock(),
                 )
             )
-            return ToolResult(
-                call_id=call.id,
-                name=call.name,
-                ok=False,
-                error=message,
-            )
+            return result
         missing = sorted(set(spec.scopes) - set(ctx.scopes))
         if missing:
             await self._emit(
@@ -512,6 +553,8 @@ class ToolDispatcher:
                     decision=ToolAuditDecision.DENIED,
                     reason=f"missing scopes: {', '.join(missing)}",
                     input_hash=input_hash,
+                    error_code="permission_denied",
+                    status=ToolResultStatus.OK,
                     at=self._clock(),
                 )
             )
@@ -527,6 +570,8 @@ class ToolDispatcher:
                     decision=ToolAuditDecision.DENIED,
                     reason=decision.reason,
                     input_hash=input_hash,
+                    error_code="permission_denied",
+                    status=ToolResultStatus.OK,
                     at=self._clock(),
                 )
             )
@@ -544,6 +589,8 @@ class ToolDispatcher:
                         decision=ToolAuditDecision.APPROVAL_REQUIRED,
                         reason="approval required",
                         input_hash=input_hash,
+                        error_code="permission_denied",
+                        status=ToolResultStatus.OK,
                         at=self._clock(),
                     )
                 )
@@ -563,6 +610,8 @@ class ToolDispatcher:
                         reason=str(error),
                         input_hash=input_hash,
                         error=str(error),
+                        error_code="permission_denied",
+                        status=ToolResultStatus.OK,
                         at=self._clock(),
                     )
                 )
@@ -577,6 +626,8 @@ class ToolDispatcher:
                         reason=str(error),
                         input_hash=input_hash,
                         error=str(error),
+                        error_code="permission_denied",
+                        status=ToolResultStatus.OK,
                         at=self._clock(),
                     )
                 )
@@ -590,6 +641,8 @@ class ToolDispatcher:
                         decision=ToolAuditDecision.APPROVAL_REQUIRED,
                         reason="approval required",
                         input_hash=input_hash,
+                        error_code="permission_denied",
+                        status=ToolResultStatus.OK,
                         at=self._clock(),
                     )
                 )
@@ -608,6 +661,8 @@ class ToolDispatcher:
                     reason="tool has no executable handler",
                     input_hash=input_hash,
                     error="not executable",
+                    error_code="handler_error",
+                    status=ToolResultStatus.UNKNOWN,
                     at=self._clock(),
                 )
             )
@@ -631,6 +686,14 @@ class ToolDispatcher:
                     )
                 except TimeoutError:
                     timeout_message = f"tool {call.name!r} timeout after {spec.timeout_s}s"
+                    result = ToolResult(
+                        call_id=call.id,
+                        name=call.name,
+                        ok=False,
+                        error=timeout_message,
+                        status=ToolResultStatus.UNKNOWN,
+                        error_code="timeout",
+                    )
                     await self._emit(
                         ToolAuditEvent(
                             call_id=call.id,
@@ -640,18 +703,24 @@ class ToolDispatcher:
                             reason="timeout",
                             input_hash=input_hash,
                             error=timeout_message,
+                            error_code=result.error_code,
+                            status=result.status,
                             at=self._clock(),
                         )
                     )
-                    return ToolResult(
-                        call_id=call.id,
-                        name=call.name,
-                        ok=False,
-                        error=timeout_message,
-                    )
+                    return result
             result = self._normalize_result(call, raw)
+            if not result.ok and result.error_code is None:
+                result = replace(result, error_code="handler_error")
         except Exception as error:
-            result = ToolResult(call_id=call.id, name=call.name, ok=False, error=str(error))
+            result = ToolResult(
+                call_id=call.id,
+                name=call.name,
+                ok=False,
+                error=str(error),
+                status=ToolResultStatus.UNKNOWN,
+                error_code="handler_error",
+            )
             await self._emit(
                 ToolAuditEvent(
                     call_id=call.id,
@@ -661,6 +730,8 @@ class ToolDispatcher:
                     reason="handler error",
                     input_hash=input_hash,
                     error=str(error),
+                    error_code=result.error_code,
+                    status=result.status,
                     at=self._clock(),
                 )
             )
@@ -676,6 +747,8 @@ class ToolDispatcher:
                 input_hash=input_hash,
                 output_hash=_payload_hash(result.output),
                 error=result.error,
+                status=result.status,
+                error_code=result.error_code,
                 at=self._clock(),
             )
         )

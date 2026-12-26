@@ -10,11 +10,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from hellen_alphabet.psi.contracts.alpha import Actor
 
 from hellen_harness.alpha.public.model import ContextMode, SessionId
+
+if TYPE_CHECKING:
+    from hellen_harness.alpha.public.identity import SessionProfile
 
 #: Версия tool ABI и диапазон, который понимает harness.
 TOOL_CONTRACT = "1"
@@ -172,9 +175,25 @@ class ToolManifest:
 class ToolNotFoundError(LookupError):
     """Инструмент не найден в registry."""
 
+    error_code = "unknown_tool"
+
 
 class ToolNotExecutableError(RuntimeError):
     """Манифест найден, но handler не зарегистрирован."""
+
+    error_code = "handler_error"
+
+
+class ToolResultStatus(StrEnum):
+    """Статус выполнения tool: полный/частичный/неизвестный результат."""
+
+    OK = "ok"
+    PARTIAL = "partial"
+    UNKNOWN = "unknown"
+
+
+#: Алиас для внешнего кода.
+ToolStatus = ToolResultStatus
 
 
 @dataclass(frozen=True, slots=True)
@@ -242,12 +261,20 @@ class ToolResult:
     ok: bool = True
     output: Any = None
     error: str | None = None
+    status: ToolResultStatus = ToolResultStatus.OK
+    error_code: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.ok, bool):
             raise ValueError("tool result ok must be bool")
         if self.error is not None and not isinstance(self.error, str):
             raise ValueError("tool result error must be a string or None")
+        if not isinstance(self.status, ToolResultStatus):
+            object.__setattr__(self, "status", ToolResultStatus(self.status))
+        if self.error_code is not None and (
+            not isinstance(self.error_code, str) or not self.error_code.strip()
+        ):
+            raise ValueError("tool result error_code must be non-empty string or None")
 
     @property
     def tool(self) -> str:
@@ -275,6 +302,8 @@ class ToolContext:
     context_mode: ContextMode = ContextMode.DYNAMIC
     approval_id: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    allowed_tools: frozenset[str] | None = None
+    profile: SessionProfile | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.actor, Actor):
@@ -296,6 +325,21 @@ class ToolContext:
         if not isinstance(self.metadata, Mapping):
             raise ValueError("tool context metadata must be an object")
         object.__setattr__(self, "metadata", dict(self.metadata))
+        if self.allowed_tools is not None:
+            raw_allowed = (
+                (self.allowed_tools,)
+                if isinstance(self.allowed_tools, str)
+                else tuple(self.allowed_tools)
+            )
+            for item in raw_allowed:
+                if not isinstance(item, str) or not item.strip():
+                    raise ValueError("tool context allowed_tools must contain non-empty strings")
+            object.__setattr__(self, "allowed_tools", frozenset(raw_allowed))
+        if self.profile is not None:
+            from hellen_harness.alpha.public.identity import SessionProfile
+
+            if not isinstance(self.profile, SessionProfile):
+                raise ValueError("tool context profile must be SessionProfile or None")
 
 
 @dataclass(frozen=True, slots=True)
@@ -336,6 +380,8 @@ class ToolAuditEvent:
     output_hash: str | None = None
     error: str | None = None
     at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    status: ToolResultStatus | None = None
+    error_code: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.decision, ToolAuditDecision):
@@ -345,6 +391,12 @@ class ToolAuditEvent:
         if self.at.tzinfo is None or self.at.utcoffset() is None:
             raise ValueError("tool audit at must be timezone-aware")
         object.__setattr__(self, "at", self.at.astimezone(UTC))
+        if self.status is not None and not isinstance(self.status, ToolResultStatus):
+            object.__setattr__(self, "status", ToolResultStatus(self.status))
+        if self.error_code is not None and (
+            not isinstance(self.error_code, str) or not self.error_code.strip()
+        ):
+            raise ValueError("tool audit error_code must be non-empty string or None")
 
 
 @runtime_checkable
@@ -390,6 +442,8 @@ ToolPlugin = ITool
 
 __all__ = [
     "EchoTool",
+    "ToolResultStatus",
+    "ToolStatus",
     "extract_tool_description",
     "normalize_tool_call_description",
     "ITool",

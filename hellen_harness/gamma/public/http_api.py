@@ -217,6 +217,8 @@ def _tool_result_data(result: Any) -> dict[str, Any]:
         "ok": result.ok,
         "output": result.output,
         "error": result.error,
+        "status": result.status.value,
+        "error_code": result.error_code,
     }
 
 

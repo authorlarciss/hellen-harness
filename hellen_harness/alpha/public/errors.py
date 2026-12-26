@@ -39,6 +39,7 @@ class PolicyDeniedError(AgentError):
     """Политика запрещает действие."""
 
     code = ErrorCode.POLICY_DENIED
+    error_code = "permission_denied"
 
 
 class ApprovalRequiredError(AgentError):

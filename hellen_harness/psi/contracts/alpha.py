@@ -77,8 +77,10 @@ from hellen_harness.alpha.public import ToolPlugin as ToolPlugin
 from hellen_harness.alpha.public import ToolPolicyDecision as ToolPolicyDecision
 from hellen_harness.alpha.public import ToolResult as ToolResult
 from hellen_harness.alpha.public import ToolResultBlock as ToolResultBlock
+from hellen_harness.alpha.public import ToolResultStatus as ToolResultStatus
 from hellen_harness.alpha.public import ToolRisk as ToolRisk
 from hellen_harness.alpha.public import ToolSpec as ToolSpec
+from hellen_harness.alpha.public import ToolStatus as ToolStatus
 from hellen_harness.alpha.public import ToolStep as ToolStep
 from hellen_harness.alpha.public import ToolStreamEvent as ToolStreamEvent
 from hellen_harness.alpha.public import ToolStreamKind as ToolStreamKind
@@ -152,6 +154,8 @@ from hellen_harness.alpha.public.model import summary_address as summary_address
 from hellen_harness.alpha.public.model import turn_address as turn_address
 
 __all__ = [
+    "ToolResultStatus",
+    "ToolStatus",
     "WebSearchItem",
     "WebSearchProvider",
     "DescriptionSource",

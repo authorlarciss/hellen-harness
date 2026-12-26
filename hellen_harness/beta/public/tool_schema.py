@@ -110,6 +110,8 @@ def _validate_object(
     schema: Mapping[str, Any],
     value: Mapping[str, Any],
     path: str,
+    *,
+    allow_reserved_description: bool,
 ) -> None:
     raw_required = schema.get("required")
     if isinstance(raw_required, list | tuple):
@@ -124,36 +126,73 @@ def _validate_object(
     if schema.get("additionalProperties") is False:
         for key in value:
             if key not in properties:
+                if allow_reserved_description and key == "description":
+                    continue
                 extra_path = _path(path, str(key))
                 raise ToolValidationError(
                     f"arguments.{extra_path}: additional property not allowed "
                     "(additionalProperties=false)"
                 )
+    if (
+        allow_reserved_description
+        and "description" in value
+        and "description" not in properties
+        and not isinstance(value["description"], str)
+    ):
+        raise ToolValidationError("arguments.description: expected string (type)")
     for key, subschema in properties.items():
         if not isinstance(subschema, Mapping) or key not in value:
             continue
-        _validate_schema(subschema, value[key], _path(path, str(key)))
+        _validate_schema(
+            subschema,
+            value[key],
+            _path(path, str(key)),
+            allow_reserved_description=allow_reserved_description,
+        )
 
 
 def _validate_array(
     schema: Mapping[str, Any],
     value: list[Any] | tuple[Any, ...],
     path: str,
+    *,
+    allow_reserved_description: bool,
 ) -> None:
     items = schema.get("items")
     if not isinstance(items, Mapping):
         return
     for index, item in enumerate(value):
-        _validate_schema(items, item, f"{path}[{index}]" if path else f"[{index}]")
+        _validate_schema(
+            items,
+            item,
+            f"{path}[{index}]" if path else f"[{index}]",
+            allow_reserved_description=allow_reserved_description,
+        )
 
 
-def _validate_schema(schema: Mapping[str, Any], value: Any, path: str) -> None:
+def _validate_schema(
+    schema: Mapping[str, Any],
+    value: Any,
+    path: str,
+    *,
+    allow_reserved_description: bool = True,
+) -> None:
     _validate_type(schema, value, path)
     _validate_enum(schema, value, path)
     if isinstance(value, Mapping):
-        _validate_object(schema, value, path)
+        _validate_object(
+            schema,
+            value,
+            path,
+            allow_reserved_description=allow_reserved_description,
+        )
     elif isinstance(value, (list, tuple)):
-        _validate_array(schema, value, path)
+        _validate_array(
+            schema,
+            value,
+            path,
+            allow_reserved_description=allow_reserved_description,
+        )
     elif isinstance(value, str):
         _validate_string(schema, value, path)
     elif isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -163,6 +202,8 @@ def _validate_schema(schema: Mapping[str, Any], value: Any, path: str) -> None:
 def validate_tool_arguments(
     schema: Mapping[str, Any] | None,
     arguments: Any,
+    *,
+    allow_reserved_description: bool = True,
 ) -> None:
     """Проверить arguments по поддерживаемому subset JSON Schema.
 
@@ -171,7 +212,12 @@ def validate_tool_arguments(
     """
     if not isinstance(schema, Mapping):
         return
-    _validate_schema(schema, arguments, "")
+    _validate_schema(
+        schema,
+        arguments,
+        "",
+        allow_reserved_description=allow_reserved_description,
+    )
 
 
 __all__ = ["ToolValidationError", "validate_tool_arguments"]

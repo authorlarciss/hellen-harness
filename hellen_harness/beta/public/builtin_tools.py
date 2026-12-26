@@ -39,6 +39,7 @@ from hellen_harness.psi.contracts.alpha import (
     ToolContext,
     ToolManifest,
     ToolResult,
+    ToolResultStatus,
     ToolRisk,
     ToolSpec,
 )
@@ -812,23 +813,47 @@ class WorkspaceTool:
             )
 
         # Все проверки и вычисления выполнены до первой записи.
-        for plan in plans:
-            if plan.kind == "add":
-                plan.path.parent.mkdir(parents=True, exist_ok=True)
-                _atomic_write(plan.path, plan.new_bytes or b"")
-            elif plan.kind == "update":
-                _atomic_write(plan.path, plan.new_bytes or b"")
-                self._observed[plan.path] = _bytes_version(plan.new_bytes or b"")
-            elif plan.kind == "delete":
-                plan.path.unlink()
-                self._observed.pop(plan.path, None)
-            elif plan.kind == "move":
-                assert plan.target is not None
-                plan.target.parent.mkdir(parents=True, exist_ok=True)
-                _atomic_write(plan.target, plan.new_bytes or b"")
-                plan.path.unlink()
-                self._observed.pop(plan.path, None)
-                self._observed[plan.target] = _bytes_version(plan.new_bytes or b"")
+        applied = 0
+        try:
+            for plan in plans:
+                if plan.kind == "add":
+                    plan.path.parent.mkdir(parents=True, exist_ok=True)
+                    _atomic_write(plan.path, plan.new_bytes or b"")
+                elif plan.kind == "update":
+                    _atomic_write(plan.path, plan.new_bytes or b"")
+                    self._observed[plan.path] = _bytes_version(plan.new_bytes or b"")
+                elif plan.kind == "delete":
+                    plan.path.unlink()
+                    self._observed.pop(plan.path, None)
+                elif plan.kind == "move":
+                    assert plan.target is not None
+                    plan.target.parent.mkdir(parents=True, exist_ok=True)
+                    _atomic_write(plan.target, plan.new_bytes or b"")
+                    plan.path.unlink()
+                    self._observed.pop(plan.path, None)
+                    self._observed[plan.target] = _bytes_version(plan.new_bytes or b"")
+                applied += 1
+        except Exception as error:  # noqa: BLE001
+            if applied == 0:
+                raise
+            applied_ops = operation_data[:applied]
+            applied_paths = changed_files[:applied]
+            return ToolResult(
+                ok=False,
+                status=ToolResultStatus.PARTIAL,
+                error_code="handler_error",
+                error=(
+                    f"workspace.apply_patch partial failure after "
+                    f"{applied}/{len(plans)} operations: {error}"
+                ),
+                output={
+                    "phase": "partial",
+                    "operations": applied_ops,
+                    "affected_paths": applied_paths,
+                    "changed_files": applied_paths,
+                    "diff": "".join(item["diff"] for item in applied_ops),
+                },
+            )
 
         return ToolResult(
             ok=True,

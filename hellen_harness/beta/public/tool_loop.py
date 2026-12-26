@@ -182,6 +182,23 @@ class ToolLoop:
     def description_generator(self) -> ToolDescriptionGenerator | None:
         return self._description_generator
 
+    def _context_for_request(
+        self,
+        request: ChatRequest,
+        context: ToolContext,
+    ) -> ToolContext:
+        profile = request.profile
+        if profile is None:
+            return context
+        allowed = context.allowed_tools
+        if allowed is None and profile.tools:
+            allowed = frozenset(profile.tools)
+        return replace(
+            context,
+            allowed_tools=allowed,
+            profile=context.profile or profile,
+        )
+
     async def run(
         self,
         request: ChatRequest,
@@ -421,7 +438,10 @@ class ToolLoop:
             for call in calls:
                 try:
                     self._ensure_tool_visible(request, available_tools, call)
-                    tool_result = await self._dispatcher.execute(call, context)
+                    tool_result = await self._dispatcher.execute(
+                        call,
+                        self._context_for_request(request, context),
+                    )
                 except Exception as error:
                     result = self._error_result(
                         state,
@@ -560,7 +580,10 @@ class ToolLoop:
             for raw_call in reply.tool_calls:
                 call = normalize_tool_call_description(raw_call)
                 self._ensure_tool_visible(request, available_tools, call)
-                result = await self._dispatcher.execute(call, context)
+                result = await self._dispatcher.execute(
+                    call,
+                    self._context_for_request(request, context),
+                )
                 (
                     step_description,
                     description_source,

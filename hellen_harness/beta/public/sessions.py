@@ -540,6 +540,10 @@ class SessionService:
                         project=session.project,
                         context_mode=session.context_mode,
                         approval_id=approval_id,
+                        allowed_tools=(
+                            frozenset(effective_profile.tools) if effective_profile.tools else None
+                        ),
+                        profile=effective_profile,
                     ),
                 )
                 if tool_loop_result.reply is None:
@@ -694,6 +698,10 @@ class SessionService:
                     project=session.project,
                     context_mode=session.context_mode,
                     approval_id=approval_id,
+                    allowed_tools=(
+                        frozenset(effective_profile.tools) if effective_profile.tools else None
+                    ),
+                    profile=effective_profile,
                 )
                 stream = effective_loop.stream(request, context)
                 tool_result: ToolLoopResult | None = None

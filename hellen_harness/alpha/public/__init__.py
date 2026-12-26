@@ -94,8 +94,10 @@ from hellen_harness.alpha.public.tools import ToolNotFoundError as ToolNotFoundE
 from hellen_harness.alpha.public.tools import ToolPlugin as ToolPlugin
 from hellen_harness.alpha.public.tools import ToolPolicyDecision as ToolPolicyDecision
 from hellen_harness.alpha.public.tools import ToolResult as ToolResult
+from hellen_harness.alpha.public.tools import ToolResultStatus as ToolResultStatus
 from hellen_harness.alpha.public.tools import ToolRisk as ToolRisk
 from hellen_harness.alpha.public.tools import ToolSpec as ToolSpec
+from hellen_harness.alpha.public.tools import ToolStatus as ToolStatus
 from hellen_harness.alpha.public.tools import extract_tool_description as extract_tool_description
 from hellen_harness.alpha.public.tools import (
     normalize_tool_call_description as normalize_tool_call_description,
@@ -105,6 +107,8 @@ from hellen_harness.alpha.public.web import WebSearchItem as WebSearchItem
 from hellen_harness.alpha.public.web import WebSearchProvider as WebSearchProvider
 
 __all__ = [
+    "ToolResultStatus",
+    "ToolStatus",
     "WebSearchItem",
     "WebSearchProvider",
     "DescriptionSource",
