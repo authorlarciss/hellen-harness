@@ -811,6 +811,14 @@ class _PlaywrightDriver:
                     if inspect.isawaitable(result):
                         await result
         await self._stop_playwright()
+        factory = self._factory
+        if factory is not None:
+            close_factory = getattr(factory, "close", None)
+            if callable(close_factory):
+                with contextlib.suppress(Exception):
+                    result = close_factory()
+                    if inspect.isawaitable(result):
+                        await result
         self._closed = True
 
 

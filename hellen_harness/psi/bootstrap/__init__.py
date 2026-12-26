@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import inspect
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from hellen_harness.beta.public.approval_gate import HarnessApprovalGate
 from hellen_harness.beta.public.approvals import ApprovalRepository
 from hellen_harness.beta.public.archive_log import ArchiveSessionLog
 from hellen_harness.beta.public.archive_sessions import ArchiveSessionStore
+from hellen_harness.beta.public.browser import BrowserTool
 from hellen_harness.beta.public.builtin_tools import (
     ArchiveTool,
     ImageEditTool,
@@ -28,6 +30,7 @@ from hellen_harness.beta.public.builtin_tools import (
 )
 from hellen_harness.beta.public.context_config import ContextConfigRepository
 from hellen_harness.beta.public.line_state import LineStateRepository
+from hellen_harness.beta.public.mcp import McpToolAdapter
 from hellen_harness.beta.public.models import ModelRegistry
 from hellen_harness.beta.public.orchestration import (
     DEFAULT_MAX_AGENT_DEPTH,
@@ -72,6 +75,8 @@ async def build_runtime(
     shell_sandbox: SandboxBackend | None = None,
     shell_root: Path | str | None = None,
     sandbox: SandboxBackend | None = None,
+    mcp_adapters: Sequence[McpToolAdapter] = (),
+    browser_tool: BrowserTool | None = None,
     max_agent_depth: int | None = DEFAULT_MAX_AGENT_DEPTH,
     description_generator: ToolDescriptionGenerator | None = None,
     max_result_tokens: int | None = DEFAULT_MAX_RESULT_TOKENS,
@@ -85,6 +90,7 @@ async def build_runtime(
         raise ValueError("pass shell_sandbox or sandbox, not both")
     resolved_shell_sandbox = shell_sandbox if shell_sandbox is not None else sandbox
     resolved_image_backend = image_backend if image_backend is not None else backend
+    resolved_mcp_adapters = tuple(mcp_adapters)
     image_tool_enabled = blob_store is not None
     resolver_storage = StorageResolver()
     storage = resolver_storage.make_json_storage(model_root)
@@ -118,6 +124,8 @@ async def build_runtime(
         or tool_loop is not None
         or image_tool_enabled
         or resolved_shell_sandbox is not None
+        or bool(resolved_mcp_adapters)
+        or browser_tool is not None
         or description_generator is not None
         or web_search_provider is not None
     )
@@ -136,7 +144,37 @@ async def build_runtime(
             builtins.append(ShellExecTool(shell_root, sandbox=resolved_shell_sandbox))
         if web_search_provider is not None:
             builtins.append(WebSearchTool(web_search_provider))
+        if resolved_mcp_adapters:
+            builtins.extend(resolved_mcp_adapters)
+        if browser_tool is not None:
+            builtins.append(browser_tool)
         return builtins
+
+    using_registry_override = (
+        isinstance(tool_dispatcher, ToolDispatcher)
+        or (isinstance(tool_dispatcher, ToolRegistry) and len(tool_dispatcher) > 0)
+        or (tool_registry is not None and len(tool_registry) > 0)
+    )
+    if plugin_mode and resolved_mcp_adapters and not using_registry_override:
+        for adapter in resolved_mcp_adapters:
+            discover = getattr(adapter, "discover", None)
+            if callable(discover) and not getattr(adapter, "_discovered", True):
+                try:
+                    await discover()
+                except Exception:
+                    for pending in resolved_mcp_adapters:
+                        close = getattr(pending, "close", None)
+                        if callable(close):
+                            result = close()
+                            if inspect.isawaitable(result):
+                                await result
+                    if browser_tool is not None:
+                        close = getattr(browser_tool, "close", None)
+                        if callable(close):
+                            result = close()
+                            if inspect.isawaitable(result):
+                                await result
+                    raise
 
     if model_registry is None and plugin_mode:
         model_registry = ModelRegistry(

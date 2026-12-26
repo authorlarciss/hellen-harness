@@ -326,6 +326,7 @@ class ToolRegistry:
         shell_root: Path | str | None = None,
         sandbox: SandboxBackend | None = None,
         mcp_adapters: Iterable[Any] = (),
+        browser_tool: Any | None = None,
     ) -> None:
         if shell_sandbox is not None and sandbox is not None:
             raise ValueError("pass shell_sandbox or sandbox, not both")
@@ -342,6 +343,18 @@ class ToolRegistry:
             all_builtins.append(ShellExecTool(shell_root, sandbox=resolved_shell_sandbox))
         self._mcp_adapters = tuple(mcp_adapters)
         all_builtins.extend(self._mcp_adapters)
+        if browser_tool is not None:
+            all_builtins.append(browser_tool)
+        closeables: list[Any] = []
+        seen_closeable: set[int] = set()
+        for item in all_builtins:
+            if id(item) in seen_closeable:
+                continue
+            if callable(getattr(item, "aclose", None)) or callable(getattr(item, "close", None)):
+                seen_closeable.add(id(item))
+                closeables.append(item)
+        self._closeables = tuple(closeables)
+        self._closed = False
         self._state = discover_tools(
             entry_points_iter,
             core_contract=core_contract,
@@ -369,12 +382,24 @@ class ToolRegistry:
         return self._mcp_adapters
 
     async def aclose(self) -> None:
-        for adapter in self._mcp_adapters:
-            close = getattr(adapter, "close", None)
+        if self._closed:
+            return
+        self._closed = True
+        seen: set[int] = set()
+        for item in (*self._mcp_adapters, *self._closeables):
+            if id(item) in seen:
+                continue
+            seen.add(id(item))
+            close = getattr(item, "aclose", None)
+            if not callable(close):
+                close = getattr(item, "close", None)
             if callable(close):
                 result = close()
                 if inspect.isawaitable(result):
                     await result
+
+    async def close(self) -> None:
+        await self.aclose()
 
     @property
     def manifests(self) -> tuple[ToolManifest, ...]:
