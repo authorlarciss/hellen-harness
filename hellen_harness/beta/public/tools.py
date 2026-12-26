@@ -17,6 +17,7 @@ from hellen_storage.psi.contracts.alpha import IBlobStore
 from hellen_harness.beta.public.builtin_tools import ImageEditTool
 from hellen_harness.beta.public.profile_tools import tool_visible_for_profile
 from hellen_harness.beta.public.redaction import redact_audit_input
+from hellen_harness.beta.public.tool_quota import ToolQuotaDecision, ToolQuotaPolicy
 from hellen_harness.beta.public.tool_schema import ToolValidationError, validate_tool_arguments
 from hellen_harness.psi.contracts.alpha import (
     TOOL_CONTRACT,
@@ -437,12 +438,17 @@ class ToolDispatcher:
         policy: ToolPolicyLike = None,
         approval_gate: ToolApprovalLike = None,
         audit_sink: ToolAuditSink | None = None,
+        quota_policy: ToolQuotaPolicy | None = None,
+        quota: ToolQuotaPolicy | None = None,
         clock: Callable[[], datetime] = _clock,
     ) -> None:
+        if quota_policy is not None and quota is not None:
+            raise ValueError("pass quota_policy or quota, not both")
         self._registry = registry
         self._policy = policy
         self._approval_gate = approval_gate
         self._audit_sink = audit_sink
+        self._quota_policy = quota_policy if quota_policy is not None else quota
         self._clock = clock
         self._audit: list[ToolAuditEvent] = []
 
@@ -457,6 +463,10 @@ class ToolDispatcher:
     @property
     def audit_events(self) -> tuple[ToolAuditEvent, ...]:
         return self.audit
+
+    @property
+    def quota_policy(self) -> ToolQuotaPolicy | None:
+        return self._quota_policy
 
     @staticmethod
     def _visible_in_context(spec: ToolSpec, context: ToolContext) -> bool:
@@ -576,6 +586,95 @@ class ToolDispatcher:
                 )
             )
             return result
+        quota_decision = await self._acquire_quota(spec, call, ctx)
+        if quota_decision is not None and not quota_decision.allowed:
+            error_code = quota_decision.error_code or "rate_limited"
+            reason = quota_decision.reason or error_code
+            if error_code not in reason:
+                reason = f"{error_code}: {reason}"
+            result = ToolResult(
+                call_id=call.id,
+                name=call.name,
+                ok=False,
+                error=reason,
+                status=ToolResultStatus.OK,
+                error_code=error_code,
+            )
+            await self._emit(
+                ToolAuditEvent(
+                    call_id=call.id,
+                    tool=call.name,
+                    actor=ctx.actor,
+                    decision=ToolAuditDecision.DENIED,
+                    reason=reason,
+                    input_hash=input_hash,
+                    input_redacted=input_redacted,
+                    error=reason,
+                    status=result.status,
+                    error_code=result.error_code,
+                    at=self._clock(),
+                )
+            )
+            return result
+        lease = quota_decision.lease if quota_decision is not None else None
+        try:
+            return await self._dispatch_after_quota(
+                registration,
+                spec,
+                call,
+                ctx,
+                input_hash=input_hash,
+                input_redacted=input_redacted,
+                approval_gate=approval_gate,
+            )
+        finally:
+            await self._release_quota(lease)
+
+    async def _acquire_quota(
+        self,
+        spec: ToolSpec,
+        call: ToolCall,
+        context: ToolContext,
+    ) -> ToolQuotaDecision | None:
+        policy = self._quota_policy
+        if policy is None:
+            return None
+        method = getattr(policy, "acquire", None)
+        if not callable(method):
+            raise TypeError("quota policy must implement acquire()")
+        raw = method(spec, context, call=call)
+        raw = await _maybe_await(raw)
+        if isinstance(raw, ToolQuotaDecision):
+            return raw
+        if isinstance(raw, bool):
+            if raw:
+                return ToolQuotaDecision(allowed=True, reason="allowed")
+            return ToolQuotaDecision(
+                allowed=False,
+                error_code="rate_limited",
+                reason="rate_limited: quota denied",
+            )
+        raise TypeError("quota policy must return ToolQuotaDecision or bool")
+
+    async def _release_quota(self, lease: object | None) -> None:
+        policy = self._quota_policy
+        if policy is None or lease is None:
+            return
+        method = getattr(policy, "release", None)
+        if callable(method):
+            await _maybe_await(method(lease))
+
+    async def _dispatch_after_quota(
+        self,
+        registration: ToolRegistration,
+        spec: ToolSpec,
+        call: ToolCall,
+        ctx: ToolContext,
+        *,
+        input_hash: str,
+        input_redacted: str,
+        approval_gate: ToolApprovalLike = None,
+    ) -> ToolResult:
         missing = sorted(set(spec.scopes) - set(ctx.scopes))
         if missing:
             await self._emit(

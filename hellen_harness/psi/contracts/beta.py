@@ -88,6 +88,9 @@ from hellen_harness.beta.public.tool_description import (
     build_description_prompt as build_description_prompt,
 )
 from hellen_harness.beta.public.tool_loop import ToolLoop as ToolLoop
+from hellen_harness.beta.public.tool_quota import ToolQuotaDecision as ToolQuotaDecision
+from hellen_harness.beta.public.tool_quota import ToolQuotaLease as ToolQuotaLease
+from hellen_harness.beta.public.tool_quota import ToolQuotaPolicy as ToolQuotaPolicy
 from hellen_harness.beta.public.tool_schema import ToolValidationError as ToolValidationError
 from hellen_harness.beta.public.tool_schema import (
     validate_tool_arguments as validate_tool_arguments,
@@ -113,6 +116,9 @@ from hellen_harness.delta.public import ForgeImageBackend as ForgeImageBackend
 from hellen_harness.delta.public import HttpModelProvider as HttpModelProvider
 
 __all__ = [
+    "ToolQuotaDecision",
+    "ToolQuotaLease",
+    "ToolQuotaPolicy",
     "redact_audit_input",
     "redact_tool_arguments",
     "ToolResultStatus",
