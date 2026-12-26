@@ -72,6 +72,7 @@ class ToolSpec:
     scopes: tuple[str, ...] = ()
     timeout_s: float | None = None
     idempotent: bool = False
+    description_required: bool = False
 
     def __post_init__(self) -> None:
         _validate_name(self.name, what="tool")
@@ -84,6 +85,8 @@ class ToolSpec:
             raise ValueError("tool requires_approval must be bool")
         if not isinstance(self.idempotent, bool):
             raise ValueError("tool idempotent must be bool")
+        if not isinstance(self.description_required, bool):
+            raise ValueError("tool description_required must be bool")
         object.__setattr__(self, "scopes", _validate_scopes(self.scopes))
         if self.timeout_s is not None:
             if (
@@ -114,6 +117,7 @@ class ToolManifest:
     scopes: tuple[str, ...] = ()
     timeout_s: float | None = None
     idempotent: bool = False
+    description_required: bool = False
     requires_contract: str = TOOL_CONTRACT_RANGE
     tools: tuple[ToolSpec, ...] = ()
     version: str = "1"
@@ -146,6 +150,7 @@ class ToolManifest:
             scopes=self.scopes,
             timeout_s=self.timeout_s,
             idempotent=self.idempotent,
+            description_required=self.description_required,
         )
         object.__setattr__(self, "description", spec.description)
         object.__setattr__(self, "input_schema", spec.input_schema)
@@ -168,6 +173,7 @@ class ToolManifest:
                 scopes=self.scopes,
                 timeout_s=self.timeout_s,
                 idempotent=self.idempotent,
+                description_required=self.description_required,
             ),
         )
 

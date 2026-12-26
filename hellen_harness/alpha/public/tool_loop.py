@@ -166,6 +166,7 @@ class ToolStreamEvent:
     error: str | None = None
     approval_id: str | None = None
     stop_reason: str | None = None
+    error_code: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.kind, ToolStreamKind):
@@ -182,6 +183,10 @@ class ToolStreamEvent:
             raise ValueError("error event requires error")
         if self.kind is ToolStreamKind.DONE and self.result is None:
             raise ValueError("done event requires result")
+        if self.error_code is not None and (
+            not isinstance(self.error_code, str) or not self.error_code.strip()
+        ):
+            raise ValueError("tool stream error_code must be non-empty string or None")
 
     @property
     def type(self) -> str:

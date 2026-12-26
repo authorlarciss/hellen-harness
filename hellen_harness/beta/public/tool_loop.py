@@ -38,6 +38,7 @@ from hellen_harness.psi.contracts.alpha import (
     ToolLoopTimeoutError,
     ToolNotFoundError,
     ToolResult,
+    ToolResultStatus,
     ToolSpec,
     ToolStep,
     ToolStreamEvent,
@@ -291,13 +292,14 @@ class ToolLoop:
         if call.name not in allowed:
             raise PolicyDeniedError(f"tool {call.name!r} is not visible in session profile")
 
-    async def _step_description(
+    async def _resolve_step_description(
         self,
         call: ToolCall,
         spec: ToolSpec | None,
-    ) -> tuple[str, DescriptionSource, TokenUsage | None]:
+    ) -> tuple[str | None, DescriptionSource, TokenUsage | None, bool]:
         if call.description is not None and call.description.strip():
-            return call.description.strip(), DescriptionSource.AGENT, None
+            return call.description.strip(), DescriptionSource.AGENT, None, False
+        usage: TokenUsage | None = None
         if self._description_generator is not None:
             try:
                 generated = await self._description_generator.generate(call, spec)
@@ -306,10 +308,11 @@ class ToolLoop:
                 generated = None
                 usage = None
             if generated:
-                return generated, DescriptionSource.GENERATOR, usage
-            return resolve_tool_step_description(call, spec) + (usage,)
+                return generated, DescriptionSource.GENERATOR, usage, False
+        if spec is not None and spec.description_required:
+            return None, DescriptionSource.NONE, usage, True
         description, source = resolve_tool_step_description(call, spec)
-        return description, source, None
+        return description, source, usage, False
 
     def _tool_spec(self, call: ToolCall) -> ToolSpec | None:
         try:
@@ -438,10 +441,37 @@ class ToolLoop:
             for call in calls:
                 try:
                     self._ensure_tool_visible(request, available_tools, call)
-                    tool_result = await self._dispatcher.execute(
-                        call,
-                        self._context_for_request(request, context),
-                    )
+                    spec = self._tool_spec(call)
+                    (
+                        step_description,
+                        description_source,
+                        description_usage,
+                        description_missing,
+                    ) = await self._resolve_step_description(call, spec)
+                    usage = _add_usage(usage, description_usage)
+                    state["usage"] = usage
+                    if description_missing:
+                        tool_result = ToolResult(
+                            call_id=call.id,
+                            name=call.name,
+                            ok=False,
+                            error=f"tool {call.name!r} requires description",
+                            status=ToolResultStatus.OK,
+                            error_code="description_required",
+                        )
+                    else:
+                        dispatch_call = call
+                        if (
+                            spec is not None
+                            and spec.description_required
+                            and description_source is DescriptionSource.GENERATOR
+                            and step_description is not None
+                        ):
+                            dispatch_call = replace(call, description=step_description)
+                        tool_result = await self._dispatcher.execute(
+                            dispatch_call,
+                            self._context_for_request(request, context),
+                        )
                 except Exception as error:
                     result = self._error_result(
                         state,
@@ -460,13 +490,6 @@ class ToolLoop:
                         result=result,
                     )
                     return
-                (
-                    step_description,
-                    description_source,
-                    description_usage,
-                ) = await self._step_description(call, self._tool_spec(call))
-                usage = _add_usage(usage, description_usage)
-                state["usage"] = usage
                 steps.append(
                     ToolStep(
                         iteration=iteration,
@@ -486,6 +509,7 @@ class ToolLoop:
                     iteration=iteration,
                     tool_call=call,
                     tool_result=tool_result,
+                    error_code=tool_result.error_code,
                 )
             current = replace(
                 current,
@@ -580,16 +604,36 @@ class ToolLoop:
             for raw_call in reply.tool_calls:
                 call = normalize_tool_call_description(raw_call)
                 self._ensure_tool_visible(request, available_tools, call)
-                result = await self._dispatcher.execute(
-                    call,
-                    self._context_for_request(request, context),
-                )
+                spec = self._tool_spec(call)
                 (
                     step_description,
                     description_source,
                     description_usage,
-                ) = await self._step_description(call, self._tool_spec(call))
+                    description_missing,
+                ) = await self._resolve_step_description(call, spec)
                 usage = _add_usage(usage, description_usage)
+                if description_missing:
+                    result = ToolResult(
+                        call_id=call.id,
+                        name=call.name,
+                        ok=False,
+                        error=f"tool {call.name!r} requires description",
+                        status=ToolResultStatus.OK,
+                        error_code="description_required",
+                    )
+                else:
+                    dispatch_call = call
+                    if (
+                        spec is not None
+                        and spec.description_required
+                        and description_source is DescriptionSource.GENERATOR
+                        and step_description is not None
+                    ):
+                        dispatch_call = replace(call, description=step_description)
+                    result = await self._dispatcher.execute(
+                        dispatch_call,
+                        self._context_for_request(request, context),
+                    )
                 steps.append(
                     ToolStep(
                         iteration=iteration,

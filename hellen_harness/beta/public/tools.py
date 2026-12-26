@@ -155,6 +155,7 @@ def _manifest_from_spec(spec: ToolSpec) -> ToolManifest:
         scopes=spec.scopes,
         timeout_s=spec.timeout_s,
         idempotent=spec.idempotent,
+        description_required=spec.description_required,
     )
 
 
@@ -168,6 +169,7 @@ def _manifest_from_mapping(data: Mapping[str, Any]) -> ToolManifest:
         "scopes",
         "timeout_s",
         "idempotent",
+        "description_required",
         "requires_contract",
         "tools",
         "version",
@@ -539,6 +541,32 @@ class ToolDispatcher:
                     actor=ctx.actor,
                     decision=ToolAuditDecision.ERROR,
                     reason="invalid arguments",
+                    input_hash=input_hash,
+                    input_redacted=input_redacted,
+                    error=message,
+                    status=result.status,
+                    error_code=result.error_code,
+                    at=self._clock(),
+                )
+            )
+            return result
+        if spec.description_required and (call.description is None or not call.description.strip()):
+            message = f"tool {call.name!r} requires description"
+            result = ToolResult(
+                call_id=call.id,
+                name=call.name,
+                ok=False,
+                error=message,
+                status=ToolResultStatus.OK,
+                error_code="description_required",
+            )
+            await self._emit(
+                ToolAuditEvent(
+                    call_id=call.id,
+                    tool=call.name,
+                    actor=ctx.actor,
+                    decision=ToolAuditDecision.ERROR,
+                    reason="description_required",
                     input_hash=input_hash,
                     input_redacted=input_redacted,
                     error=message,
