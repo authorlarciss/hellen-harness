@@ -202,6 +202,119 @@ def validate_browser_url(
     return host, port, addresses
 
 
+class BrowserRouteGuard:
+    """Per-session guard for every browser network request (allowlist + SSRF)."""
+
+    def __init__(
+        self,
+        allowed_domains: Sequence[str] | None,
+        *,
+        allow_private: bool = False,
+        resolver: Callable[[str, int], Sequence[str]] | None = None,
+    ) -> None:
+        self.allowed_domains = _normalize_domains(allowed_domains)
+        self.allow_private = allow_private
+        self.resolver = resolver
+        self.error: str | None = None
+        self.rejected_urls: list[str] = []
+
+    def check(self, url: str) -> str | None:
+        try:
+            validate_browser_url(
+                url,
+                self.allowed_domains,
+                allow_private=self.allow_private,
+                resolver=self.resolver,
+            )
+        except BrowserPolicyError as error:
+            message = str(error)
+            self.error = message
+            self.rejected_urls.append(url)
+            return message
+        return None
+
+    def allow(self, url: str) -> bool:
+        return self.check(url) is None
+
+    def authorize(self, url: str) -> None:
+        error = self.check(url)
+        if error is not None:
+            raise BrowserPolicyError(error)
+
+    def __call__(self, url: str) -> bool:
+        return self.allow(url)
+
+
+def _request_url_from_route(route: Any, request: Any = None) -> str | None:
+    if request is not None:
+        raw = getattr(request, "url", None)
+        return raw if isinstance(raw, str) else None
+    if isinstance(route, str):
+        return route
+    request_obj = getattr(route, "request", None)
+    if request_obj is not None:
+        raw = getattr(request_obj, "url", None)
+        if isinstance(raw, str):
+            return raw
+    raw = getattr(route, "url", None)
+    return raw if isinstance(raw, str) else None
+
+
+async def _maybe_call(value: Any) -> Any:
+    return await value if inspect.isawaitable(value) else value
+
+
+def make_route_handler(guard: BrowserRouteGuard) -> Any:
+    """Build Playwright-compatible route handler with continue/abort semantics."""
+
+    async def handler(route_or_url: Any, request: Any = None) -> bool:
+        route: Any | None = None
+        if (
+            request is not None
+            or not isinstance(route_or_url, str)
+            and (
+                callable(getattr(route_or_url, "abort", None))
+                or callable(getattr(route_or_url, "continue_", None))
+                or callable(getattr(route_or_url, "continue", None))
+            )
+        ):
+            route = route_or_url
+        url = _request_url_from_route(route_or_url, request)
+        if not url:
+            guard.error = "browser route request is missing URL"
+            guard.rejected_urls.append("<missing>")
+            if route is not None:
+                abort = getattr(route, "abort", None)
+                if callable(abort):
+                    with contextlib.suppress(Exception):
+                        try:
+                            await _maybe_call(abort("blockedbyclient"))
+                        except TypeError:
+                            await _maybe_call(abort())
+            return False
+        error = guard.check(url)
+        if error is not None:
+            if route is not None:
+                abort = getattr(route, "abort", None)
+                if callable(abort):
+                    with contextlib.suppress(Exception):
+                        try:
+                            await _maybe_call(abort("blockedbyclient"))
+                        except TypeError:
+                            await _maybe_call(abort())
+            return False
+        if route is not None:
+            cont = getattr(route, "continue_", None)
+            if not callable(cont):
+                cont = getattr(route, "continue", None)
+            if callable(cont):
+                with contextlib.suppress(Exception):
+                    await _maybe_call(cont())
+        return True
+
+    return handler
+
+
 class BrowserBackend:
     """Abstract high-level browser backend for BrowserTool."""
 
@@ -283,7 +396,11 @@ class _PlaywrightDriver:
         self._pages: dict[str, Any] = {}
         self._urls: dict[str, str] = {}
         self._refs: dict[str, dict[str, dict[str, str]]] = {}
+        self._route_guards: dict[str, BrowserRouteGuard] = {}
         self._closed = False
+
+    def set_route_guard(self, session_id: str, guard: BrowserRouteGuard) -> None:
+        self._route_guards[session_id] = guard
 
     async def start(self) -> None:
         if self._browser is not None:
@@ -376,6 +493,21 @@ class _PlaywrightDriver:
             page = new_page()
             if inspect.isawaitable(page):
                 page = await page
+            guard = self._route_guards.get(session_id)
+            if guard is not None:
+                route = getattr(page, "route", None)
+                if not callable(route):
+                    raise BrowserUnavailableError("playwright page lacks route interception API")
+                try:
+                    route_result = route("**/*", make_route_handler(guard))
+                    if inspect.isawaitable(route_result):
+                        await route_result
+                except BrowserUnavailableError:
+                    raise
+                except Exception as error:  # noqa: BLE001
+                    raise BrowserUnavailableError(
+                        f"playwright page route guard unavailable: {error}"
+                    ) from error
             self._pages[session_id] = page
             self._urls[session_id] = ""
             self._refs[session_id] = {}
@@ -403,6 +535,11 @@ class _PlaywrightDriver:
                 return str(value) if value is not None else ""
         return ""
 
+    def _raise_if_guard_error(self, session_id: str, cause: BaseException) -> None:
+        guard = self._route_guards.get(session_id)
+        if guard is not None and guard.error is not None:
+            raise BrowserPolicyError(f"browser request rejected: {guard.error}") from cause
+
     async def navigate(self, session_id: str, url: str) -> dict[str, Any]:
         await self.open_session(session_id)
         page = self._page(session_id)
@@ -416,7 +553,10 @@ class _PlaywrightDriver:
                 await self._maybe(response)
             else:
                 raise BrowserError("browser page has no goto")
+        except BrowserPolicyError:
+            raise
         except Exception as error:  # noqa: BLE001
+            self._raise_if_guard_error(session_id, error)
             raise BrowserSessionError(f"browser navigate failed: {error}") from error
         current = getattr(page, "url", None) or url
         self._urls[session_id] = str(current)
@@ -544,7 +684,10 @@ class _PlaywrightDriver:
             await self._maybe(action())
         except BrowserSessionError:
             raise
+        except BrowserPolicyError:
+            raise
         except Exception as error:  # noqa: BLE001
+            self._raise_if_guard_error(session_id, error)
             raise BrowserSessionError(f"browser click failed: {error}") from error
         current = getattr(page, "url", None) or self._urls.get(session_id, "")
         self._urls[session_id] = str(current)
@@ -571,7 +714,10 @@ class _PlaywrightDriver:
                 await self._maybe(type_fn(text))
         except BrowserSessionError:
             raise
+        except BrowserPolicyError:
+            raise
         except Exception as error:  # noqa: BLE001
+            self._raise_if_guard_error(session_id, error)
             raise BrowserSessionError(f"browser type failed: {error}") from error
         current = getattr(page, "url", None) or self._urls.get(session_id, "")
         return {
@@ -635,6 +781,7 @@ class _PlaywrightDriver:
         context = self._contexts.pop(session_id, None)
         self._urls.pop(session_id, None)
         self._refs.pop(session_id, None)
+        self._route_guards.pop(session_id, None)
         if page is not None:
             close_page = getattr(page, "close", None)
             if callable(close_page):
@@ -703,6 +850,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 launch_args=launch_args,
             )
         self._driver_sessions: set[str] = set()
+        self._route_guards: dict[str, BrowserRouteGuard] = {}
         self._started = False
         self._closed = False
         self._current_urls: dict[str, str] = {}
@@ -772,10 +920,73 @@ class PlaywrightBrowserBackend(BrowserBackend):
         except Exception as error:  # noqa: BLE001
             raise BrowserUnavailableError(f"browser unavailable: {error}") from error
 
+    async def _configure_route_guard(
+        self,
+        session_id: str,
+        guard: BrowserRouteGuard,
+    ) -> None:
+        driver = self._driver
+        if isinstance(driver, _PlaywrightDriver):
+            driver.set_route_guard(session_id, guard)
+            return
+        for method_name in (
+            "set_route_guard",
+            "install_route_guard",
+            "set_request_guard",
+            "set_url_guard",
+        ):
+            method = getattr(driver, method_name, None)
+            if not callable(method):
+                continue
+            try:
+                signature = inspect.signature(method)
+                positional = [
+                    parameter
+                    for parameter in signature.parameters.values()
+                    if parameter.kind
+                    in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD)
+                ]
+            except (TypeError, ValueError):
+                positional = []
+            try:
+                value = method(session_id, guard) if len(positional) >= 2 else method(guard)
+                if inspect.isawaitable(value):
+                    await value
+            except BrowserError:
+                raise
+            except Exception as error:  # noqa: BLE001
+                raise BrowserUnavailableError(
+                    f"browser route guard setup failed: {error}"
+                ) from error
+            return
+        route_method = getattr(driver, "route", None)
+        if callable(route_method):
+            try:
+                value = route_method("**/*", make_route_handler(guard))
+                if inspect.isawaitable(value):
+                    await value
+            except BrowserError:
+                raise
+            except Exception as error:  # noqa: BLE001
+                raise BrowserUnavailableError(
+                    f"browser route interception unavailable: {error}"
+                ) from error
+            return
+        raise BrowserUnavailableError(
+            "browser driver lacks route interception API; refusing fail-open"
+        )
+
     async def _ensure_driver_session(self, session_id: str) -> None:
         await self.ensure_available()
         if session_id in self._driver_sessions:
             return
+        guard = BrowserRouteGuard(
+            self.allowed_domains,
+            allow_private=self.allow_private,
+            resolver=self.resolver,
+        )
+        await self._configure_route_guard(session_id, guard)
+        self._route_guards[session_id] = guard
         open_session = getattr(self._driver, "open_session", None)
         if callable(open_session):
             try:
@@ -783,10 +994,20 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 if inspect.isawaitable(value):
                     await value
             except BrowserUnavailableError:
+                self._route_guards.pop(session_id, None)
                 raise
             except Exception as error:  # noqa: BLE001
+                self._route_guards.pop(session_id, None)
                 raise BrowserUnavailableError(f"browser session unavailable: {error}") from error
         self._driver_sessions.add(session_id)
+
+    async def _check_route_guard(self, session_id: str) -> None:
+        guard = self._route_guards.get(session_id)
+        if guard is None or guard.error is None:
+            return
+        error = guard.error
+        await self.close_session(session_id)
+        raise BrowserPolicyError(f"browser request rejected: {error}")
 
     async def navigate(self, session_id: str, url: str) -> dict[str, Any]:
         validate_browser_url(
@@ -802,6 +1023,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
             raise
         except Exception as error:  # noqa: BLE001
             raise BrowserSessionError(f"browser navigate failed: {error}") from error
+        await self._check_route_guard(session_id)
         result = dict(raw) if isinstance(raw, Mapping) else {}
         final_url = str(result.get("url") or url)
         try:
@@ -840,6 +1062,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
             raise
         except Exception as error:  # noqa: BLE001
             raise BrowserSessionError(f"browser snapshot failed: {error}") from error
+        await self._check_route_guard(session_id)
         if isinstance(raw, str):
             result: dict[str, Any] = {"snapshot": raw, "refs": {}}
         elif isinstance(raw, Mapping):
@@ -872,6 +1095,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
             raise
         except Exception as error:  # noqa: BLE001
             raise BrowserSessionError(f"browser click failed: {error}") from error
+        await self._check_route_guard(session_id)
         result = dict(raw) if isinstance(raw, Mapping) else {}
         result.setdefault("session_id", session_id)
         result.setdefault("url", self._current_urls.get(session_id, ""))
@@ -913,6 +1137,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
             raise
         except Exception as error:  # noqa: BLE001
             raise BrowserSessionError(f"browser type failed: {error}") from error
+        await self._check_route_guard(session_id)
         result = dict(raw) if isinstance(raw, Mapping) else {}
         result.setdefault("session_id", session_id)
         result.setdefault("url", self._current_urls.get(session_id, ""))
@@ -952,6 +1177,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
             raise
         except Exception as error:  # noqa: BLE001
             raise BrowserSessionError(f"browser read_text failed: {error}") from error
+        await self._check_route_guard(session_id)
         return str(raw) if raw is not None else ""
 
     async def screenshot(self, session_id: str, *, full_page: bool = False) -> bytes:
@@ -982,6 +1208,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
                         await value
             self._driver_sessions.discard(session_id)
         self._current_urls.pop(session_id, None)
+        self._route_guards.pop(session_id, None)
 
     @property
     def sessions(self) -> tuple[str, ...]:
@@ -1792,6 +2019,7 @@ PlaywrightBackend = PlaywrightBrowserBackend
 __all__ = [
     "BrowserBackend",
     "BrowserError",
+    "BrowserRouteGuard",
     "BrowserPolicyError",
     "BrowserSessionError",
     "BrowserTool",
@@ -1800,5 +2028,6 @@ __all__ = [
     "PlaywrightBackend",
     "PlaywrightBrowserBackend",
     "browser_host_allowed",
+    "make_route_handler",
     "validate_browser_url",
 ]

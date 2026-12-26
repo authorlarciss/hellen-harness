@@ -50,6 +50,18 @@ class FakeDriver:
         self.closed_all = False
         self.urls: dict[str, str] = {}
         self.refs: dict[str, dict[str, dict[str, str]]] = {}
+        self.route_guard: Any = None
+        self.extra_requests: list[str] = []
+
+    async def set_route_guard(self, guard: Any) -> None:
+        self.route_guard = guard
+
+    def _simulate_route_requests(self) -> None:
+        if self.route_guard is None:
+            return
+        for url in self.extra_requests:
+            self.route_guard.check(url)
+        self.extra_requests.clear()
 
     async def start(self) -> None:
         self.calls.append(("start",))
@@ -69,6 +81,7 @@ class FakeDriver:
         self.calls.append(("navigate", session_id, url))
         if self.navigate_sleep:
             await asyncio.sleep(self.navigate_sleep)
+        self._simulate_route_requests()
         final = self.final_url or "https://example.com/landing"
         self.urls[session_id] = final
         return {"url": final, "title": "Example title"}
@@ -81,6 +94,7 @@ class FakeDriver:
         boxes: bool = False,
     ) -> dict[str, Any]:
         self.calls.append(("snapshot", session_id, depth, boxes))
+        self._simulate_route_requests()
         return {
             "snapshot": "- button 'Submit' [ref=e1]",
             "refs": self.refs.get(
@@ -101,6 +115,7 @@ class FakeDriver:
         self.calls.append(("click", session_id, ref, selector))
         if self.click_sleep:
             await asyncio.sleep(self.click_sleep)
+        self._simulate_route_requests()
         return {
             "url": self.click_url or self.final_url or "https://example.com/after-click",
             "title": "After click",
@@ -116,6 +131,7 @@ class FakeDriver:
         text: str = "",
     ) -> dict[str, Any]:
         self.calls.append(("type_text", session_id, ref, selector, text))
+        self._simulate_route_requests()
         return {
             "url": self.type_url or self.urls.get(session_id, "https://example.com/"),
             "title": "Typed",
@@ -130,6 +146,7 @@ class FakeDriver:
         selector: str | None = None,
     ) -> str:
         self.calls.append(("read_text", session_id, ref, selector))
+        self._simulate_route_requests()
         if selector:
             return f"selector:{selector}"
         if ref:
@@ -138,6 +155,7 @@ class FakeDriver:
 
     async def screenshot(self, session_id: str, *, full_page: bool = False) -> bytes:
         self.calls.append(("screenshot", session_id, full_page))
+        self._simulate_route_requests()
         return PNG
 
     async def close_session(self, session_id: str) -> None:
@@ -696,3 +714,286 @@ async def test_browser_redirect_and_click_type_final_url_rechecked() -> None:
     assert typed.ok is False
     assert typed.error_code == "permission_denied"
     assert "SSRF" in (typed.error or "")
+
+
+class NoRouteDriver:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    async def start(self) -> None:
+        self.calls.append("start")
+
+    async def navigate(self, session_id: str, url: str) -> dict[str, Any]:
+        self.calls.append("navigate")
+        return {"url": url, "title": "x"}
+
+    async def snapshot(self, session_id: str) -> dict[str, Any]:
+        return {"snapshot": "", "refs": {}}
+
+    async def close(self) -> None:
+        return None
+
+
+async def test_browser_route_guard_blocks_subresources_redirect_and_dns_private() -> None:
+    # Subresource disallowed by allowlist during navigate.
+    driver = FakeDriver()
+    tool = BrowserTool(
+        driver=driver,
+        allowed_domains=("example.com",),
+        resolver=lambda host, port: ("93.184.216.34",),
+    )
+    driver.extra_requests = ["https://cdn.evil.com/script.js"]
+    result = await _call(
+        tool,
+        "browser.navigate",
+        {"session_id": "sub1", "url": "https://example.com/"},
+    )
+    assert result.ok is False
+    assert result.error_code == "permission_denied"
+    assert "allowlist" in (result.error or "")
+    assert "sub1" in driver.closed_sessions
+    assert "sub1" not in tool.sessions
+
+    # Subresource private IP denied by SSRF while allowlist wildcard allows host.
+    driver2 = FakeDriver()
+    tool2 = BrowserTool(
+        driver=driver2,
+        allowed_domains=("*",),
+        resolver=lambda host, port: ("93.184.216.34",),
+    )
+    driver2.extra_requests = ["http://10.0.0.8/internal"]
+    private_sub = await _call(
+        tool2,
+        "browser.navigate",
+        {"session_id": "sub2", "url": "https://example.com/"},
+    )
+    assert private_sub.ok is False
+    assert private_sub.error_code == "permission_denied"
+    assert "SSRF" in (private_sub.error or "")
+    assert "sub2" in driver2.closed_sessions
+
+    # DNS-resolved private subresource denied.
+    driver3 = FakeDriver()
+
+    def mixed_resolver(host: str, port: int) -> tuple[str, ...]:
+        if host == "cdn.example.com":
+            return ("127.0.0.1",)
+        return ("93.184.216.34",)
+
+    tool3 = BrowserTool(
+        driver=driver3,
+        allowed_domains=("*.example.com",),
+        resolver=mixed_resolver,
+    )
+    driver3.extra_requests = ["https://cdn.example.com/image.png"]
+    dns_private = await _call(
+        tool3,
+        "browser.navigate",
+        {"session_id": "sub3", "url": "https://example.com/"},
+    )
+    assert dns_private.ok is False
+    assert dns_private.error_code == "permission_denied"
+    assert "SSRF" in (dns_private.error or "")
+    assert "sub3" in driver3.closed_sessions
+
+    # Redirect request rejected by route guard during navigate.
+    driver4 = FakeDriver()
+    tool4 = BrowserTool(
+        driver=driver4,
+        allowed_domains=("*",),
+        resolver=lambda host, port: ("93.184.216.34",),
+    )
+    driver4.extra_requests = ["http://169.254.169.254/latest/meta-data"]
+    redirect = await _call(
+        tool4,
+        "browser.navigate",
+        {"session_id": "red", "url": "https://example.com/redirect"},
+    )
+    assert redirect.ok is False
+    assert redirect.error_code == "permission_denied"
+    assert "SSRF" in (redirect.error or "")
+    assert "red" in driver4.closed_sessions
+
+
+async def test_browser_route_guard_blocks_click_and_type_subresource() -> None:
+    ctx = _ctx()
+    driver = FakeDriver()
+    tool = BrowserTool(
+        driver=driver,
+        allowed_domains=("*",),
+        resolver=lambda host, port: ("93.184.216.34",),
+    )
+    nav = await _call(
+        tool,
+        "browser.navigate",
+        {"session_id": "s", "url": "https://example.com/"},
+        ctx=ctx,
+    )
+    assert nav.ok is True
+    driver.extra_requests = ["http://127.0.0.1/exfil"]
+    click = await _call(
+        tool,
+        "browser.click",
+        {"session_id": "s", "ref": "e1"},
+        ctx=ctx,
+    )
+    assert click.ok is False
+    assert click.error_code == "permission_denied"
+    assert "SSRF" in (click.error or "")
+    assert "s" in driver.closed_sessions
+    assert "s" not in tool.sessions
+
+    driver2 = FakeDriver()
+    tool2 = BrowserTool(
+        driver=driver2,
+        allowed_domains=("example.com",),
+        resolver=lambda host, port: ("93.184.216.34",),
+    )
+    nav2 = await _call(
+        tool2,
+        "browser.navigate",
+        {"session_id": "s2", "url": "https://example.com/"},
+        ctx=ctx,
+    )
+    assert nav2.ok is True
+    driver2.extra_requests = ["https://evil.com/beacon"]
+    typed = await _call(
+        tool2,
+        "browser.type",
+        {"session_id": "s2", "ref": "e1", "text": "x"},
+        ctx=ctx,
+    )
+    assert typed.ok is False
+    assert typed.error_code == "permission_denied"
+    assert "allowlist" in (typed.error or "")
+    assert "s2" in driver2.closed_sessions
+
+
+async def test_browser_driver_without_route_api_fail_closed() -> None:
+    driver = NoRouteDriver()
+    tool = BrowserTool(
+        driver=driver,
+        allowed_domains=("example.com",),
+        resolver=lambda host, port: ("93.184.216.34",),
+    )
+    result = await _call(
+        tool,
+        "browser.navigate",
+        {"session_id": "s", "url": "https://example.com/"},
+    )
+    assert result.ok is False
+    assert result.status is ToolResultStatus.OK
+    assert result.error_code == "browser_unavailable"
+    assert "route" in (result.error or "").lower()
+    assert "navigate" not in driver.calls
+
+
+class _FakeRequest:
+    def __init__(self, url: str) -> None:
+        self.url = url
+
+
+class _FakeRoute:
+    def __init__(self, request: _FakeRequest) -> None:
+        self.request = request
+        self.aborted = False
+        self.continued = False
+
+    async def abort(self, code: str | None = None) -> None:
+        self.aborted = True
+
+    async def continue_(self) -> None:
+        self.continued = True
+
+
+class _FakePage:
+    subresources: list[str] = []
+    last_page: _FakePage | None = None
+
+    def __init__(self) -> None:
+        _FakePage.last_page = self
+        self.url = ""
+        self.handler: Any = None
+        self.pattern: str | None = None
+        self.routes: list[_FakeRoute] = []
+        self.closed = False
+
+    def route(self, pattern: str, handler: Any) -> None:
+        self.pattern = pattern
+        self.handler = handler
+
+    async def goto(self, url: str, wait_until: str | None = None) -> None:
+        self.url = url
+        urls = [url, *self.subresources]
+        self.subresources = []
+        for target in urls:
+            route = _FakeRoute(_FakeRequest(target))
+            self.routes.append(route)
+            assert self.handler is not None
+            await self.handler(route, route.request)
+
+    async def title(self) -> str:
+        return "Fake"
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+class _FakeContext:
+    def __init__(self) -> None:
+        self.page = _FakePage()
+
+    async def new_page(self) -> _FakePage:
+        return self.page
+
+    async def close(self) -> None:
+        await self.page.close()
+
+
+class _FakeBrowser:
+    def __init__(self) -> None:
+        self.context = _FakeContext()
+
+    async def new_context(self) -> _FakeContext:
+        return self.context
+
+    async def close(self) -> None:
+        await self.context.close()
+
+
+class _FakeChromium:
+    async def launch(self, **kwargs: Any) -> _FakeBrowser:
+        return _FakeBrowser()
+
+
+class _FakePlaywright:
+    def __init__(self) -> None:
+        self.chromium = _FakeChromium()
+
+
+async def test_default_playwright_driver_installs_route_guard_and_aborts() -> None:
+    fake_pw = _FakePlaywright()
+    _FakePage.subresources = ["http://10.0.0.9/subresource"]
+    tool = BrowserTool(
+        driver=fake_pw,
+        allowed_domains=("*",),
+        resolver=lambda host, port: ("93.184.216.34",),
+    )
+    result = await _call(
+        tool,
+        "browser.navigate",
+        {"session_id": "pw", "url": "https://example.com/"},
+    )
+    assert result.ok is False
+    assert result.error_code == "permission_denied"
+    assert "SSRF" in (result.error or "")
+    page = _FakePage.last_page
+    assert page is not None
+    assert page.pattern == "**/*"
+    assert any(
+        route.request.url == "http://10.0.0.9/subresource" and route.aborted
+        for route in page.routes
+    )
+    assert any(
+        route.request.url == "https://example.com/" and route.continued for route in page.routes
+    )

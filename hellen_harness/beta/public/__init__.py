@@ -19,6 +19,7 @@ from hellen_harness.beta.public.browser import (
 from hellen_harness.beta.public.browser import BrowserBackend as BrowserBackend
 from hellen_harness.beta.public.browser import BrowserError as BrowserError
 from hellen_harness.beta.public.browser import BrowserPolicyError as BrowserPolicyError
+from hellen_harness.beta.public.browser import BrowserRouteGuard as BrowserRouteGuard
 from hellen_harness.beta.public.browser import BrowserSessionError as BrowserSessionError
 from hellen_harness.beta.public.browser import BrowserTool as BrowserTool
 from hellen_harness.beta.public.browser import (
@@ -31,6 +32,7 @@ from hellen_harness.beta.public.browser import (
     PlaywrightBrowserBackend as PlaywrightBrowserBackend,
 )
 from hellen_harness.beta.public.browser import browser_host_allowed as browser_host_allowed
+from hellen_harness.beta.public.browser import make_route_handler as make_route_handler
 from hellen_harness.beta.public.browser import validate_browser_url as validate_browser_url
 from hellen_harness.beta.public.builtin_tools import ArchiveTool as ArchiveTool
 from hellen_harness.beta.public.builtin_tools import ImageEditTool as ImageEditTool
@@ -181,6 +183,7 @@ from hellen_harness.beta.public.web_tools import WebSearchTool as WebSearchTool
 
 __all__ = [
     "browser_host_allowed",
+    "make_route_handler",
     "validate_browser_url",
     "PlaywrightBackend",
     "PlaywrightBrowserBackend",
@@ -189,6 +192,7 @@ __all__ = [
     "BrowserTool",
     "BrowserSessionError",
     "BrowserPolicyError",
+    "BrowserRouteGuard",
     "BrowserError",
     "BrowserBackend",
     "normalize_mcp_tool_name",
