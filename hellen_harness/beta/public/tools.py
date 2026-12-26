@@ -14,7 +14,7 @@ from typing import Any, Protocol, cast
 
 from hellen_storage.psi.contracts.alpha import IBlobStore
 
-from hellen_harness.beta.public.builtin_tools import ImageEditTool
+from hellen_harness.beta.public.builtin_tools import ImageEditTool, ImageReadTool
 from hellen_harness.beta.public.profile_tools import tool_visible_for_profile
 from hellen_harness.beta.public.redaction import redact_audit_input
 from hellen_harness.beta.public.tool_quota import ToolQuotaDecision, ToolQuotaPolicy
@@ -301,6 +301,8 @@ class ToolRegistry:
             raise ValueError("pass image_backend or backend, not both")
         resolved_backend = image_backend if image_backend is not None else backend
         all_builtins = list(builtins)
+        if blob_store is not None:
+            all_builtins.append(ImageReadTool(blob_store))
         if blob_store is not None and resolved_backend is not None:
             all_builtins.append(ImageEditTool(blob_store, resolved_backend))
         self._state = discover_tools(

@@ -49,6 +49,7 @@ from hellen_harness.beta.public.agent_store import AgentStoreError as AgentStore
 from hellen_harness.beta.public.approval_gate import HarnessApprovalGate as HarnessApprovalGate
 from hellen_harness.beta.public.builtin_tools import ArchiveTool as ArchiveTool
 from hellen_harness.beta.public.builtin_tools import ImageEditTool as ImageEditTool
+from hellen_harness.beta.public.builtin_tools import ImageReadTool as ImageReadTool
 from hellen_harness.beta.public.builtin_tools import WorkspaceTool as WorkspaceTool
 from hellen_harness.beta.public.history import FALLBACK_LIMIT as FALLBACK_LIMIT
 from hellen_harness.beta.public.history import active_pins as active_pins
@@ -145,6 +146,7 @@ __all__ = [
     "ImageBackendError",
     "ImageBackend",
     "ImageEditTool",
+    "ImageReadTool",
     "HttpModelProvider",
     "AgentStore",
     "AgentStoreError",

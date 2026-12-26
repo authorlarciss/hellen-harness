@@ -15,6 +15,7 @@ from hellen_harness.beta.public.archive_sessions import (
 )
 from hellen_harness.beta.public.builtin_tools import ArchiveTool as ArchiveTool
 from hellen_harness.beta.public.builtin_tools import ImageEditTool as ImageEditTool
+from hellen_harness.beta.public.builtin_tools import ImageReadTool as ImageReadTool
 from hellen_harness.beta.public.builtin_tools import WorkspaceTool as WorkspaceTool
 from hellen_harness.beta.public.context import assemble_prompt as assemble_prompt
 from hellen_harness.beta.public.context import assemble_range_prompt as assemble_range_prompt
@@ -114,6 +115,7 @@ __all__ = [
     "filter_tools_for_profile",
     "tool_visible_for_profile",
     "ImageEditTool",
+    "ImageReadTool",
     "AgentStore",
     "AgentStoreError",
     "HarnessApprovalGate",

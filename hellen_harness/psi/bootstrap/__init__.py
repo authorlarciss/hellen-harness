@@ -21,6 +21,7 @@ from hellen_harness.beta.public.archive_sessions import ArchiveSessionStore
 from hellen_harness.beta.public.builtin_tools import (
     ArchiveTool,
     ImageEditTool,
+    ImageReadTool,
     WebSearchTool,
     WorkspaceTool,
 )
@@ -75,7 +76,7 @@ async def build_runtime(
     if image_backend is not None and backend is not None and image_backend is not backend:
         raise ValueError("pass image_backend or backend, not both")
     resolved_image_backend = image_backend if image_backend is not None else backend
-    image_tool_enabled = blob_store is not None and resolved_image_backend is not None
+    image_tool_enabled = blob_store is not None
     resolver_storage = StorageResolver()
     storage = resolver_storage.make_json_storage(model_root)
     session_storage = resolver_storage.make_json_storage(ledger_root)
@@ -117,6 +118,8 @@ async def build_runtime(
             ArchiveTool(archive_engine),
             WorkspaceTool(),
         ]
+        if blob_store is not None:
+            builtins.append(ImageReadTool(blob_store))
         if blob_store is not None and resolved_image_backend is not None:
             builtins.append(ImageEditTool(blob_store, resolved_image_backend))
         if web_search_provider is not None:

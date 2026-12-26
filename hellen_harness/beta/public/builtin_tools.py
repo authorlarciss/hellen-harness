@@ -1173,7 +1173,263 @@ def _atomic_write(path: Path, data: bytes) -> None:
         raise
 
 
-__all__ = ["ArchiveTool", "ImageEditTool", "WebFetchTool", "WebSearchTool", "WorkspaceTool"]
+__all__ = [
+    "ArchiveTool",
+    "ImageEditTool",
+    "ImageReadTool",
+    "WebFetchTool",
+    "WebSearchTool",
+    "WorkspaceTool",
+]
+
+
+class ImageReadTool:
+    """Read image metadata от IBlobStore без base64/bytes в output."""
+
+    manifest = ToolManifest(
+        name="image.read",
+        description="Read image blob metadata and dimensions",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "blob": {
+                    "description": "blob://sha256, sha256 or BlobRef object",
+                    "anyOf": [{"type": "string"}, {"type": "object"}],
+                },
+                "sha256": {"type": "string", "description": "blob sha256 hex digest"},
+                "uri": {"type": "string", "description": "blob://sha256 URI"},
+                "blob_ref": {
+                    "description": "BlobRef object or blob://sha256",
+                    "anyOf": [{"type": "string"}, {"type": "object"}],
+                },
+                "max_bytes": {"type": "integer", "minimum": 1},
+            },
+            "anyOf": [
+                {"required": ["blob"]},
+                {"required": ["sha256"]},
+                {"required": ["uri"]},
+                {"required": ["blob_ref"]},
+            ],
+        },
+        risk=ToolRisk.READ,
+        requires_approval=False,
+        scopes=("image.read",),
+    )
+
+    def __init__(self, blob_store: IBlobStore) -> None:
+        if not all(callable(getattr(blob_store, method, None)) for method in ("stat", "get")):
+            raise ValueError("ImageReadTool requires IBlobStore-compatible store")
+        self._blob_store = blob_store
+
+    async def call(self, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
+        del context
+        sha256, supplied_ref = self._parse_reference(arguments)
+        max_bytes = self._parse_max_bytes(arguments)
+        stat_ref = await self._blob_store.stat(sha256)
+        if stat_ref is None:
+            raise ValueError(f"image.read blob {sha256!r} not found")
+        if not stat_ref.media_type.lower().startswith("image/"):
+            raise ValueError(
+                f"image.read blob media_type must be image/*, got {stat_ref.media_type!r}"
+            )
+        if supplied_ref is not None and (
+            supplied_ref.sha256 != stat_ref.sha256
+            or supplied_ref.media_type != stat_ref.media_type
+            or supplied_ref.size != stat_ref.size
+        ):
+            raise ValueError("image.read BlobRef does not match stored blob metadata")
+        if max_bytes is not None and stat_ref.size > max_bytes:
+            raise ValueError(f"image.read blob size {stat_ref.size} exceeds max_bytes {max_bytes}")
+        data = await self._blob_store.get(sha256)
+        if data is None:
+            raise ValueError(f"image.read blob {sha256!r} has no bytes")
+        payload = bytes(data)
+        if hashlib.sha256(payload).hexdigest() != sha256:
+            raise ValueError("image.read blob integrity check failed")
+        if len(payload) != stat_ref.size:
+            raise ValueError("image.read blob size mismatch")
+        if max_bytes is not None and len(payload) > max_bytes:
+            raise ValueError(f"image.read blob size {len(payload)} exceeds max_bytes {max_bytes}")
+        width, height = _image_dimensions(payload)
+        return ToolResult(
+            ok=True,
+            output={
+                "blob_ref": {
+                    "sha256": stat_ref.sha256,
+                    "media_type": stat_ref.media_type,
+                    "size": stat_ref.size,
+                },
+                "sha256": stat_ref.sha256,
+                "media_type": stat_ref.media_type,
+                "size": stat_ref.size,
+                "uri": f"blob://{stat_ref.sha256}",
+                "width": width,
+                "height": height,
+            },
+        )
+
+    def _parse_max_bytes(self, arguments: Mapping[str, Any]) -> int | None:
+        raw = arguments.get("max_bytes")
+        if raw is None:
+            return None
+        if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
+            raise ValueError("image.read max_bytes must be a positive integer")
+        return raw
+
+    def _parse_reference(self, arguments: Mapping[str, Any]) -> tuple[str, BlobRef | None]:
+        found: list[tuple[str, BlobRef | None]] = []
+        for key in ("blob", "sha256", "uri", "blob_ref"):
+            if key not in arguments or arguments[key] is None:
+                continue
+            found.append(self._parse_reference_value(key, arguments[key]))
+        if not found:
+            raise ValueError("image.read requires one of blob/sha256/uri/blob_ref")
+        first_sha, first_ref = found[0]
+        for sha, supplied in found[1:]:
+            if sha != first_sha:
+                raise ValueError("image.read conflicting blob references")
+            if supplied is not None:
+                if first_ref is None:
+                    first_ref = supplied
+                elif first_ref.media_type != supplied.media_type or first_ref.size != supplied.size:
+                    raise ValueError("image.read conflicting blob metadata")
+        return first_sha, first_ref
+
+    def _parse_reference_value(self, key: str, raw: Any) -> tuple[str, BlobRef | None]:
+        if key == "sha256":
+            if not isinstance(raw, str):
+                raise ValueError("image.read sha256 must be a string")
+            validate_sha256(raw)
+            return raw, None
+        if key == "uri":
+            if not isinstance(raw, str) or not raw.startswith("blob://"):
+                raise ValueError("image.read uri must be blob://sha256")
+            sha = raw[len("blob://") :].strip("/")
+            validate_sha256(sha)
+            return sha, None
+        if isinstance(raw, str):
+            value = raw[len("blob://") :].strip("/") if raw.startswith("blob://") else raw
+            validate_sha256(value)
+            return value, None
+        if isinstance(raw, BlobRef):
+            return raw.sha256, raw
+        if isinstance(raw, Mapping):
+            nested = raw.get("blob_ref")
+            if isinstance(nested, Mapping):
+                raw = nested
+            if not isinstance(raw, Mapping):
+                raise ValueError(f"image.read {key} must be blob://sha256 or BlobRef")
+            raw_sha = raw.get("sha256")
+            if not isinstance(raw_sha, str):
+                raise ValueError(f"image.read {key} object requires sha256")
+            validate_sha256(raw_sha)
+            supplied: BlobRef | None = None
+            if raw.get("media_type") is not None and raw.get("size") is not None:
+                raw_media_type = raw.get("media_type")
+                raw_size = raw.get("size")
+                if not isinstance(raw_media_type, str) or not raw_media_type.strip():
+                    raise ValueError("image.read BlobRef media_type must be a string")
+                if isinstance(raw_size, bool) or not isinstance(raw_size, int) or raw_size < 0:
+                    raise ValueError("image.read BlobRef size must be a non-negative integer")
+                supplied = BlobRef(
+                    sha256=raw_sha,
+                    media_type=raw_media_type,
+                    size=raw_size,
+                )
+            return raw_sha, supplied
+        raise ValueError(f"image.read {key} must be blob://sha256 or BlobRef")
+
+
+def _image_dimensions(data: bytes) -> tuple[int | None, int | None]:
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return _png_dimensions(data)
+    if data.startswith(b"\xff\xd8"):
+        return _jpeg_dimensions(data)
+    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        return _webp_dimensions(data)
+    return None, None
+
+
+def _png_dimensions(data: bytes) -> tuple[int | None, int | None]:
+    if len(data) < 24 or data[12:16] != b"IHDR":
+        return None, None
+    width = int.from_bytes(data[16:20], "big")
+    height = int.from_bytes(data[20:24], "big")
+    if width < 1 or height < 1:
+        return None, None
+    return width, height
+
+
+def _jpeg_dimensions(data: bytes) -> tuple[int | None, int | None]:
+    sof_markers = {
+        0xC0,
+        0xC1,
+        0xC2,
+        0xC3,
+        0xC5,
+        0xC6,
+        0xC7,
+        0xC9,
+        0xCA,
+        0xCB,
+        0xCD,
+        0xCE,
+        0xCF,
+    }
+    if len(data) < 4 or data[:2] != b"\xff\xd8":
+        return None, None
+    index = 2
+    while index + 1 < len(data):
+        if data[index] != 0xFF:
+            index += 1
+            continue
+        while index < len(data) and data[index] == 0xFF:
+            index += 1
+        if index >= len(data):
+            return None, None
+        marker = data[index]
+        index += 1
+        if marker in (0x01, 0xD8, 0xD9) or 0xD0 <= marker <= 0xD7:
+            continue
+        if index + 2 > len(data):
+            return None, None
+        segment_length = int.from_bytes(data[index : index + 2], "big")
+        if segment_length < 2 or index + segment_length > len(data):
+            return None, None
+        if marker in sof_markers:
+            if segment_length < 7:
+                return None, None
+            payload = index + 2
+            height = int.from_bytes(data[payload + 1 : payload + 3], "big")
+            width = int.from_bytes(data[payload + 3 : payload + 5], "big")
+            if width < 1 or height < 1:
+                return None, None
+            return width, height
+        if marker == 0xDA:
+            return None, None
+        index += segment_length
+    return None, None
+
+
+def _webp_dimensions(data: bytes) -> tuple[int | None, int | None]:
+    if len(data) < 16:
+        return None, None
+    chunk = data[12:16]
+    if chunk == b"VP8X" and len(data) >= 30:
+        width = int.from_bytes(data[24:27], "little") + 1
+        height = int.from_bytes(data[27:30], "little") + 1
+        return width, height
+    if chunk == b"VP8L" and len(data) >= 25 and data[20] == 0x2F:
+        bits = int.from_bytes(data[21:25], "little")
+        width = (bits & 0x3FFF) + 1
+        height = ((bits >> 14) & 0x3FFF) + 1
+        return width, height
+    if chunk == b"VP8 " and len(data) >= 30 and data[23:26] == b"\x9d\x01\x2a":
+        width = int.from_bytes(data[26:28], "little") & 0x3FFF
+        height = int.from_bytes(data[28:30], "little") & 0x3FFF
+        if width > 0 and height > 0:
+            return width, height
+    return None, None
 
 
 class ImageEditTool:
