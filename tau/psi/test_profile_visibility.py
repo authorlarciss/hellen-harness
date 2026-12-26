@@ -160,7 +160,12 @@ async def test_tool_loop_blocks_hidden_tool_execution(tmp_path: Path) -> None:
             ToolContext(scopes=frozenset({"workspace.write", "workspace.read"})),
         )
     assert not (root / "hidden.txt").exists()
-    assert {spec.name for spec in provider.requests[0].tools} == {"workspace.read"}
+    assert {spec.name for spec in provider.requests[0].tools} == {
+        "workspace.read",
+        "workspace.list",
+        "workspace.glob",
+        "workspace.grep",
+    }
 
 
 async def test_spawn_narrows_child_profile_and_enforces_depth(tmp_path: Path) -> None:

@@ -243,6 +243,10 @@ async def test_build_runtime_discover_plugins_builtins(tmp_path: Path) -> None:
     assert [spec.name for spec in runtime.tool_registry.tools] == [
         "archive",
         "echo",
+        "workspace.edit",
+        "workspace.glob",
+        "workspace.grep",
+        "workspace.list",
         "workspace.read",
         "workspace.write",
     ]
@@ -296,6 +300,10 @@ async def test_build_runtime_falls_back_to_echo_when_registries_empty(tmp_path: 
     assert [spec.name for spec in runtime.tool_registry.tools] == [
         "archive",
         "echo",
+        "workspace.edit",
+        "workspace.glob",
+        "workspace.grep",
+        "workspace.list",
         "workspace.read",
         "workspace.write",
     ]
