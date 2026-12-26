@@ -148,6 +148,8 @@ def _blob_ref_data(ref: BlobRef) -> dict[str, Any]:
 def _step_data(step: Any) -> dict[str, Any]:
     return {
         "iteration": step.iteration,
+        "status": step.tool_result.status.value,
+        "error_code": step.tool_result.error_code,
         "tool_call": _tool_call_data(step.tool_call),
         "tool_result": _tool_result_data(step.tool_result),
         "model_text": step.model_text,

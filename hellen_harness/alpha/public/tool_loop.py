@@ -6,7 +6,12 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from hellen_harness.alpha.public.chat import ResponderReply
-from hellen_harness.alpha.public.tools import ToolCall, ToolResult, ToolSpec
+from hellen_harness.alpha.public.tools import (
+    ToolCall,
+    ToolResult,
+    ToolResultStatus,
+    ToolSpec,
+)
 from hellen_harness.alpha.public.usage import TokenUsage
 
 
@@ -87,6 +92,14 @@ class ToolStep:
     @property
     def result(self) -> ToolResult:
         return self.tool_result
+
+    @property
+    def status(self) -> ToolResultStatus:
+        return self.tool_result.status
+
+    @property
+    def error_code(self) -> str | None:
+        return self.tool_result.error_code
 
 
 @dataclass(frozen=True, slots=True)

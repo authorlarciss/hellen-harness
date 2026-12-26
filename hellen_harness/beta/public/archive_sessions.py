@@ -40,6 +40,7 @@ from hellen_harness.psi.contracts.alpha import (
     SessionProfile,
     ToolCall,
     ToolResult,
+    ToolResultStatus,
     ToolStep,
     Turn,
     TurnAuthor,
@@ -321,6 +322,9 @@ class ArchiveSessionStore:
         facets["hellen.agent.step_description_source"] = (
             CategoricalValue(value=step.description_source.value),
         )
+        facets["hellen.agent.step_status"] = (CategoricalValue(value=result.status.value),)
+        if result.error_code is not None:
+            facets["hellen.agent.step_error_code"] = (TextValue(value=result.error_code),)
         if step.description is not None:
             facets["hellen.agent.step_description"] = (TextValue(value=step.description),)
         return Entity(
@@ -353,12 +357,19 @@ class ArchiveSessionStore:
         if not isinstance(arguments, dict):
             raise ArchiveSessionStoreError(f"step {entity.id!r}: input must be object")
         ok = (_categorical(entity, "hellen.agent.step_ok") or "false") == "true"
+        status_text = _categorical(entity, "hellen.agent.step_status") or "ok"
+        try:
+            result_status = ToolResultStatus(status_text)
+        except ValueError as error:
+            raise ArchiveSessionStoreError(f"step {entity.id!r}: invalid status") from error
         result = ToolResult(
             call_id=_text(entity, "hellen.agent.step_result_call_id") or call_id,
             name=_text(entity, "hellen.agent.step_result_name") or tool,
             ok=ok,
             output=output,
             error=_text(entity, "hellen.agent.step_error"),
+            status=result_status,
+            error_code=_text(entity, "hellen.agent.step_error_code"),
         )
         description = _text(entity, "hellen.agent.step_description")
         source_text = _categorical(entity, "hellen.agent.step_description_source") or "none"
