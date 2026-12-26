@@ -41,6 +41,8 @@ from hellen_harness.beta.public.profile_tools import (
 from hellen_harness.beta.public.profile_tools import (
     tool_visible_for_profile as tool_visible_for_profile,
 )
+from hellen_harness.beta.public.redaction import redact_audit_input as redact_audit_input
+from hellen_harness.beta.public.redaction import redact_tool_arguments as redact_tool_arguments
 from hellen_harness.beta.public.roles import KIND_POLICY as KIND_POLICY
 from hellen_harness.beta.public.roles import KIND_ROLE as KIND_ROLE
 from hellen_harness.beta.public.roles import POLICY_AXES as POLICY_AXES
@@ -59,9 +61,6 @@ from hellen_harness.beta.public.tool_description import (
 )
 from hellen_harness.beta.public.tool_description import (
     build_description_prompt as build_description_prompt,
-)
-from hellen_harness.beta.public.tool_description import (
-    redact_tool_arguments as redact_tool_arguments,
 )
 from hellen_harness.beta.public.tool_loop import ToolLoop as ToolLoop
 from hellen_harness.beta.public.tool_schema import ToolValidationError as ToolValidationError
@@ -90,6 +89,8 @@ from hellen_harness.beta.public.web_tools import WebSearchError as WebSearchErro
 from hellen_harness.beta.public.web_tools import WebSearchTool as WebSearchTool
 
 __all__ = [
+    "redact_audit_input",
+    "redact_tool_arguments",
     "WebFetchError",
     "WebFetchTool",
     "WebSearchError",

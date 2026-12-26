@@ -76,6 +76,8 @@ from hellen_harness.beta.public.profile_tools import (
 from hellen_harness.beta.public.profile_tools import (
     tool_visible_for_profile as tool_visible_for_profile,
 )
+from hellen_harness.beta.public.redaction import redact_audit_input as redact_audit_input
+from hellen_harness.beta.public.redaction import redact_tool_arguments as redact_tool_arguments
 from hellen_harness.beta.public.tool_description import (
     ToolDescriptionAuditEvent as ToolDescriptionAuditEvent,
 )
@@ -84,9 +86,6 @@ from hellen_harness.beta.public.tool_description import (
 )
 from hellen_harness.beta.public.tool_description import (
     build_description_prompt as build_description_prompt,
-)
-from hellen_harness.beta.public.tool_description import (
-    redact_tool_arguments as redact_tool_arguments,
 )
 from hellen_harness.beta.public.tool_loop import ToolLoop as ToolLoop
 from hellen_harness.beta.public.tool_schema import ToolValidationError as ToolValidationError
@@ -114,6 +113,8 @@ from hellen_harness.delta.public import ForgeImageBackend as ForgeImageBackend
 from hellen_harness.delta.public import HttpModelProvider as HttpModelProvider
 
 __all__ = [
+    "redact_audit_input",
+    "redact_tool_arguments",
     "ToolResultStatus",
     "ToolStatus",
     "WebSearchItem",

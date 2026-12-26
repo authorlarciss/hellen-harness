@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
-import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -15,6 +14,9 @@ from hellen_alphabet.psi.contracts.alpha import Actor, Kind, Provenance
 from hellen_axis.psi.contracts.alpha import Entity, EntityId
 
 from hellen_harness.beta.public.models import ModelRegistry
+from hellen_harness.beta.public.redaction import (
+    redact_tool_arguments as redact_tool_arguments,
+)
 from hellen_harness.psi.contracts.alpha import (
     ChatRequest,
     DescriptionSource,
@@ -29,25 +31,6 @@ from hellen_harness.psi.contracts.alpha import (
     TurnAuthor,
     TurnId,
 )
-
-_SECRET_KEY_PARTS = (
-    "secret",
-    "password",
-    "passwd",
-    "token",
-    "api_key",
-    "apikey",
-    "authorization",
-    "auth",
-    "cookie",
-    "credential",
-    "private_key",
-    "blob",
-    "base64",
-    "data_url",
-)
-_BASE64_RE = re.compile(r"[A-Za-z0-9+/=_-]{64,}")
-_MAX_ARGUMENT_STRING = 120
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,52 +50,6 @@ class ToolDescriptionAuditEvent:
     @property
     def tool(self) -> str:
         return self.tool_name
-
-
-def _is_sensitive_key(key: object) -> bool:
-    lowered = str(key).lower()
-    return any(part in lowered for part in _SECRET_KEY_PARTS)
-
-
-def _redact_string(value: str) -> str:
-    lowered = value.lower()
-    if (
-        lowered.startswith("data:")
-        or lowered.startswith("blob://")
-        or "base64" in lowered
-        or _BASE64_RE.fullmatch(value) is not None
-    ):
-        return "<redacted>"
-    if len(value) > _MAX_ARGUMENT_STRING:
-        return value[:_MAX_ARGUMENT_STRING] + "…"
-    return value
-
-
-def redact_tool_arguments(arguments: Mapping[str, Any]) -> dict[str, Any]:
-    """Убрать secrets/blob/base64 и обрезать длинные значения."""
-
-    def visit(value: Any, key: object | None = None) -> Any:
-        if key is not None and _is_sensitive_key(key):
-            return "<redacted>"
-        if isinstance(value, (bytes, bytearray, memoryview)):
-            return f"<bytes:{len(value)}>"
-        if isinstance(value, str):
-            return _redact_string(value)
-        if isinstance(value, Mapping):
-            result: dict[str, Any] = {}
-            for k, v in value.items():
-                safe_key = "<redacted>" if _is_sensitive_key(k) else str(k)
-                result[safe_key] = visit(v, k)
-            return result
-        if isinstance(value, (list, tuple)):
-            return [visit(item) for item in value]
-        return value
-
-    result: dict[str, Any] = {}
-    for key, value in arguments.items():
-        safe_key = "<redacted>" if _is_sensitive_key(key) else str(key)
-        result[safe_key] = visit(value, key)
-    return result
 
 
 def build_description_prompt(

@@ -382,6 +382,7 @@ class ToolAuditEvent:
     at: datetime = field(default_factory=lambda: datetime.now(UTC))
     status: ToolResultStatus | None = None
     error_code: str | None = None
+    input_redacted: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.decision, ToolAuditDecision):
@@ -397,6 +398,12 @@ class ToolAuditEvent:
             not isinstance(self.error_code, str) or not self.error_code.strip()
         ):
             raise ValueError("tool audit error_code must be non-empty string or None")
+        if self.input_redacted is not None and not isinstance(self.input_redacted, str):
+            raise ValueError("tool audit input_redacted must be a string or None")
+
+    @property
+    def input_preview(self) -> str | None:
+        return self.input_redacted
 
 
 @runtime_checkable

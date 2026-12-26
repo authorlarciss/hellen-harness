@@ -16,6 +16,7 @@ from hellen_storage.psi.contracts.alpha import IBlobStore
 
 from hellen_harness.beta.public.builtin_tools import ImageEditTool
 from hellen_harness.beta.public.profile_tools import tool_visible_for_profile
+from hellen_harness.beta.public.redaction import redact_audit_input
 from hellen_harness.beta.public.tool_schema import ToolValidationError, validate_tool_arguments
 from hellen_harness.psi.contracts.alpha import (
     TOOL_CONTRACT,
@@ -478,6 +479,7 @@ class ToolDispatcher:
         raw_arguments = dict(call.arguments)
         call = normalize_tool_call_description(call)
         input_hash = _payload_hash(call.arguments)
+        input_redacted = redact_audit_input(raw_arguments)
         try:
             registration = self._registry.get(call.name)
         except ToolNotFoundError:
@@ -489,6 +491,7 @@ class ToolDispatcher:
                     decision=ToolAuditDecision.DENIED,
                     reason="unknown tool",
                     input_hash=input_hash,
+                    input_redacted=input_redacted,
                     error_code="unknown_tool",
                     status=ToolResultStatus.OK,
                     at=self._clock(),
@@ -506,6 +509,7 @@ class ToolDispatcher:
                     decision=ToolAuditDecision.DENIED,
                     reason="tool not visible in profile",
                     input_hash=input_hash,
+                    input_redacted=input_redacted,
                     error_code="permission_denied",
                     status=ToolResultStatus.OK,
                     at=self._clock(),
@@ -536,6 +540,7 @@ class ToolDispatcher:
                     decision=ToolAuditDecision.ERROR,
                     reason="invalid arguments",
                     input_hash=input_hash,
+                    input_redacted=input_redacted,
                     error=message,
                     status=result.status,
                     error_code=result.error_code,
@@ -553,6 +558,7 @@ class ToolDispatcher:
                     decision=ToolAuditDecision.DENIED,
                     reason=f"missing scopes: {', '.join(missing)}",
                     input_hash=input_hash,
+                    input_redacted=input_redacted,
                     error_code="permission_denied",
                     status=ToolResultStatus.OK,
                     at=self._clock(),
@@ -570,6 +576,7 @@ class ToolDispatcher:
                     decision=ToolAuditDecision.DENIED,
                     reason=decision.reason,
                     input_hash=input_hash,
+                    input_redacted=input_redacted,
                     error_code="permission_denied",
                     status=ToolResultStatus.OK,
                     at=self._clock(),
@@ -589,6 +596,7 @@ class ToolDispatcher:
                         decision=ToolAuditDecision.APPROVAL_REQUIRED,
                         reason="approval required",
                         input_hash=input_hash,
+                        input_redacted=input_redacted,
                         error_code="permission_denied",
                         status=ToolResultStatus.OK,
                         at=self._clock(),
@@ -609,6 +617,7 @@ class ToolDispatcher:
                         decision=ToolAuditDecision.APPROVAL_REQUIRED,
                         reason=str(error),
                         input_hash=input_hash,
+                        input_redacted=input_redacted,
                         error=str(error),
                         error_code="permission_denied",
                         status=ToolResultStatus.OK,
@@ -625,6 +634,7 @@ class ToolDispatcher:
                         decision=ToolAuditDecision.DENIED,
                         reason=str(error),
                         input_hash=input_hash,
+                        input_redacted=input_redacted,
                         error=str(error),
                         error_code="permission_denied",
                         status=ToolResultStatus.OK,
@@ -641,6 +651,7 @@ class ToolDispatcher:
                         decision=ToolAuditDecision.APPROVAL_REQUIRED,
                         reason="approval required",
                         input_hash=input_hash,
+                        input_redacted=input_redacted,
                         error_code="permission_denied",
                         status=ToolResultStatus.OK,
                         at=self._clock(),
@@ -660,6 +671,7 @@ class ToolDispatcher:
                     decision=ToolAuditDecision.ERROR,
                     reason="tool has no executable handler",
                     input_hash=input_hash,
+                    input_redacted=input_redacted,
                     error="not executable",
                     error_code="handler_error",
                     status=ToolResultStatus.UNKNOWN,
@@ -702,6 +714,7 @@ class ToolDispatcher:
                             decision=ToolAuditDecision.ERROR,
                             reason="timeout",
                             input_hash=input_hash,
+                            input_redacted=input_redacted,
                             error=timeout_message,
                             error_code=result.error_code,
                             status=result.status,
@@ -729,6 +742,7 @@ class ToolDispatcher:
                     decision=ToolAuditDecision.ERROR,
                     reason="handler error",
                     input_hash=input_hash,
+                    input_redacted=input_redacted,
                     error=str(error),
                     error_code=result.error_code,
                     status=result.status,
@@ -745,6 +759,7 @@ class ToolDispatcher:
                 decision=ToolAuditDecision.OK if result.ok else ToolAuditDecision.ERROR,
                 reason=decision.reason,
                 input_hash=input_hash,
+                input_redacted=input_redacted,
                 output_hash=_payload_hash(result.output),
                 error=result.error,
                 status=result.status,
