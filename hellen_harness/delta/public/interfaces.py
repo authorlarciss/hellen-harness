@@ -20,6 +20,7 @@ from hellen_harness.psi.contracts.alpha import (
     ContextMode,
     ContextSettings,
     DynId,
+    DynOwner,
     DynStatus,
     DynTurn,
     FinishReason,
@@ -123,7 +124,12 @@ class ISessionLog(Protocol):
         turn_id: TurnId | None = None,
     ) -> tuple[UserInputStep, ...]: ...
 
-    async def dyn(self, session_id: SessionId) -> tuple[DynTurn, ...]: ...
+    async def dyn(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+    ) -> tuple[DynTurn, ...]: ...
 
     async def write_dyn(
         self,
@@ -141,6 +147,7 @@ class ISessionLog(Protocol):
         now: datetime,
         status: DynStatus | str = DynStatus.ACTIVE,
         supersedes: DynId | str | None = None,
+        owner: DynOwner | str | None = None,
     ) -> DynTurn: ...
 
     async def release(
@@ -250,7 +257,12 @@ class IAgentRuntime(Protocol):
         **kwargs: Any,
     ) -> DynTurn: ...
 
-    async def summaries(self, session_id: SessionId) -> tuple[DynTurn, ...]: ...
+    async def summaries(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+    ) -> tuple[DynTurn, ...]: ...
 
     async def steps(
         self,

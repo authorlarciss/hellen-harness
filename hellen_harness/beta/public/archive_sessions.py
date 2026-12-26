@@ -34,6 +34,7 @@ from hellen_harness.psi.contracts.alpha import (
     DescriptionSource,
     DynAuthor,
     DynId,
+    DynOwner,
     DynStatus,
     DynTurn,
     FinishReason,
@@ -217,15 +218,25 @@ class ArchiveSessionStore:
             raise ArchiveSessionStoreError("dyn disappeared after write")
         return self._dyn_from_entity(stored)
 
-    async def list_dyn(self, session_id: SessionId) -> tuple[DynTurn, ...]:
+    async def list_dyn(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+    ) -> tuple[DynTurn, ...]:
+        resolved_owner = None if owner is None else DynOwner.coerce(owner)
         entities = await self._engine.list()
-        dyns = [
-            self._dyn_from_entity(entity)
-            for entity in entities
-            if entity.kind == SUMMARY_KIND
-            and _categorical(entity, "hellen.agent.summary_kind") == "dyn"
-            and _reference(entity, "hellen.agent.summary_session") == str(session_id)
-        ]
+        dyns: list[DynTurn] = []
+        for entity in entities:
+            if entity.kind != SUMMARY_KIND:
+                continue
+            if _categorical(entity, "hellen.agent.summary_kind") != "dyn":
+                continue
+            if _reference(entity, "hellen.agent.summary_session") != str(session_id):
+                continue
+            dyn = self._dyn_from_entity(entity)
+            if resolved_owner is None or dyn.owner == resolved_owner:
+                dyns.append(dyn)
         dyns.sort(key=lambda item: (item.created_at, str(item.id)))
         return tuple(dyns)
 
@@ -900,6 +911,7 @@ class ArchiveSessionStore:
     def _dyn_entity(self, dyn: DynTurn) -> Entity:
         facets: dict[str, tuple[FacetValue, ...]] = {
             "hellen.agent.summary_kind": (CategoricalValue(value="dyn"),),
+            "hellen.agent.summary_owner": (TextValue(value=str(dyn.owner)),),
             "hellen.agent.summary_session": (ReferenceValue(target=EntityId(str(dyn.session_id))),),
             "hellen.agent.summary_covers": (
                 ReferenceValue(target=EntityId(str(dyn.static_turn_id))),
@@ -952,6 +964,11 @@ class ArchiveSessionStore:
             status = DynStatus(status_text)
         except ValueError as error:
             raise ArchiveSessionStoreError(f"dyn {entity.id!r}: invalid status") from error
+        owner_text = _text(entity, "hellen.agent.summary_owner") or "shared"
+        try:
+            owner = DynOwner(owner_text)
+        except ValueError as error:
+            raise ArchiveSessionStoreError(f"dyn {entity.id!r}: invalid owner") from error
         return DynTurn(
             id=DynId(str(entity.id)),
             session_id=SessionId(session_text),
@@ -974,6 +991,7 @@ class ArchiveSessionStore:
             start_turn_id=TurnId(start_text) if start_text is not None else TurnId(static_text),
             end_turn_id=TurnId(end_text) if end_text is not None else TurnId(static_text),
             status=status,
+            owner=owner,
         )
 
 

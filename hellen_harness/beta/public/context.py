@@ -15,6 +15,7 @@ from hellen_harness.psi.contracts.alpha import (
     AgentRole,
     ContextMode,
     DynAuthor,
+    DynOwner,
     DynTurn,
     Effect,
     Pin,
@@ -76,6 +77,9 @@ def assemble_prompt(
     summaries: tuple[Summary, ...] = (),
     role_identity: AgentRole | None = None,
     profile: SessionProfile | None = None,
+    owner: DynOwner | str | None = None,
+    participant_id: str | None = None,
+    context_owner: DynOwner | str | None = None,
 ) -> str:
     """Детерминированный текст: роль, пины, эффекты, история, запрос.
 
@@ -161,12 +165,24 @@ def assemble_prompt(
     # Dyn range projection (ADR-0011): per-turn compatibility + whole-turn ranges.
     dyn_range_at: dict[int, tuple[DynTurn, int]] = {}
     dyn_per_turn_at: dict[int, DynTurn] = {}
+    if context_owner is not None:
+        resolved_alias = DynOwner.coerce(context_owner)
+        if owner is not None and DynOwner.coerce(owner) != resolved_alias:
+            raise ValueError("context owner conflicts with context_owner")
+        owner = resolved_alias
+    if participant_id is not None:
+        if owner is not None and DynOwner.coerce(owner) != DynOwner.SHARED:
+            raise ValueError("context owner conflicts with participant_id")
+        context_owner = DynOwner.participant(participant_id)
+    else:
+        context_owner = DynOwner.SHARED if owner is None else DynOwner.coerce(owner)
     if mode is ContextMode.DYNAMIC and dyn:
         id_to_index = {turn.id: index for index, turn in enumerate(history)}
-        superseded_ids = {str(item.supersedes) for item in dyn if item.supersedes is not None}
+        owner_dyn = [item for item in dyn if item.owner == context_owner]
+        superseded_ids = {str(item.supersedes) for item in owner_dyn if item.supersedes is not None}
         active_dyn = [
             item
-            for item in dyn
+            for item in owner_dyn
             if item.author is DynAuthor.AGENT
             and item.status in DYN_APPLICABLE_STATUSES
             and str(item.id) not in superseded_ids

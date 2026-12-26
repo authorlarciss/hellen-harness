@@ -208,6 +208,7 @@ from hellen_harness.beta.public.web_tools import WebSearchTool as WebSearchTool
 from hellen_harness.delta.public import ForgeImageBackend as ForgeImageBackend
 from hellen_harness.delta.public import HttpModelProvider as HttpModelProvider
 from hellen_harness.psi.contracts.alpha import DescriptionSource as DescriptionSource
+from hellen_harness.psi.contracts.alpha import DynOwner as DynOwner
 from hellen_harness.psi.contracts.alpha import InputStep as InputStep
 from hellen_harness.psi.contracts.alpha import Step as Step
 from hellen_harness.psi.contracts.alpha import StepInput as StepInput
@@ -217,6 +218,7 @@ from hellen_harness.psi.contracts.alpha import UserInputStatus as UserInputStatu
 from hellen_harness.psi.contracts.alpha import UserInputStep as UserInputStep
 
 __all__ = [
+    "DynOwner",
     "DescriptionSource",
     "ToolStep",
     "UserInputStep",

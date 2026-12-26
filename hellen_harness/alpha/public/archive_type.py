@@ -283,6 +283,7 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
         strict=True,
         values=("agent", "fallback"),
     ),
+    AxisDefinition(name="summary_owner", kind=AxisKind.TEXT, searchable=True),
     AxisDefinition(name="summary_covers_from", kind=AxisKind.MEASURABLE),
     AxisDefinition(name="summary_covers_to", kind=AxisKind.MEASURABLE),
     AxisDefinition(

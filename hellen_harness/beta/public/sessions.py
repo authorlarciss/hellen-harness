@@ -37,6 +37,7 @@ from hellen_harness.psi.contracts.alpha import (
     ContextMode,
     ContextSettings,
     DynId,
+    DynOwner,
     DynStatus,
     DynTurn,
     Effect,
@@ -806,6 +807,7 @@ class SessionService:
         covers_to: int | None = None,
         status: DynStatus | str = DynStatus.ACTIVE,
         supersedes: DynId | str | None = None,
+        owner: DynOwner | str | None = None,
     ) -> DynTurn:
         """Записать agent-выжимку турна или range; static-сессия отвергается."""
         if text is None or not text.strip():
@@ -848,6 +850,7 @@ class SessionService:
                     now=now,
                     status=status,
                     supersedes=supersedes,
+                    owner=owner,
                 )
             else:
                 dyn = await self._log.write_dyn(
@@ -862,11 +865,21 @@ class SessionService:
                     now=now,
                     status=status,
                     supersedes=supersedes,
+                    owner=owner,
                 )
         return dyn
 
-    async def summaries(self, session_id: SessionId) -> tuple[DynTurn, ...]:
-        return await self._log.dyn(session_id)
+    async def summaries(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+    ) -> tuple[DynTurn, ...]:
+        try:
+            await self._log.session(session_id)
+        except UnknownSessionError as error:
+            raise SessionNotFoundError(f"session {session_id!r} not found") from error
+        return await self._log.dyn(session_id, owner=owner)
 
     async def session(self, session_id: SessionId) -> Session:
         try:

@@ -55,6 +55,7 @@ from hellen_harness.alpha.public.image import ImageBackend as ImageBackend
 from hellen_harness.alpha.public.image import ImageBackendError as ImageBackendError
 from hellen_harness.alpha.public.model import AGENT_TURN_STATUSES as AGENT_TURN_STATUSES
 from hellen_harness.alpha.public.model import USER_TURN_STATUSES as USER_TURN_STATUSES
+from hellen_harness.alpha.public.model import DynOwner as DynOwner
 from hellen_harness.alpha.public.model import FinishReason as FinishReason
 from hellen_harness.alpha.public.model import TurnFinishReason as TurnFinishReason
 from hellen_harness.alpha.public.model import TurnStatus as TurnStatus
@@ -126,6 +127,7 @@ from hellen_harness.alpha.public.web import WebSearchItem as WebSearchItem
 from hellen_harness.alpha.public.web import WebSearchProvider as WebSearchProvider
 
 __all__ = [
+    "DynOwner",
     "UserInputStep",
     "UserInputStatus",
     "InputStep",

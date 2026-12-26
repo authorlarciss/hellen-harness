@@ -135,6 +135,7 @@ from hellen_harness.alpha.public.model import ClientId as ClientId
 from hellen_harness.alpha.public.model import ContextMode as ContextMode
 from hellen_harness.alpha.public.model import DynAuthor as DynAuthor
 from hellen_harness.alpha.public.model import DynId as DynId
+from hellen_harness.alpha.public.model import DynOwner as DynOwner
 from hellen_harness.alpha.public.model import DynStatus as DynStatus
 from hellen_harness.alpha.public.model import DynSummary as DynSummary
 from hellen_harness.alpha.public.model import DynTurn as DynTurn

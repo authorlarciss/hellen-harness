@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, NewType
+from typing import TYPE_CHECKING, Any, ClassVar, NewType
 
 from hellen_alphabet.psi.contracts.alpha import Address, Kind
 from hellen_storage.psi.contracts.alpha import BlobRef
@@ -293,6 +293,66 @@ class DynStatus(StrEnum):
 DYN_APPLICABLE_STATUSES = frozenset({DynStatus.ACTIVE, DynStatus.COMPLETE, DynStatus.OK})
 
 
+class DynOwner(str):
+    """Владелец/видимость dyn-выжимки: shared или participant:<id>."""
+
+    SHARED: ClassVar[DynOwner]
+    PARTICIPANT_PREFIX: ClassVar[str] = "participant:"
+
+    def __new__(cls, value: object = "shared") -> DynOwner:
+        if isinstance(value, DynOwner):
+            return value
+        if value is None:
+            return str.__new__(cls, "shared")
+        if not isinstance(value, str):
+            raise ValueError("dyn owner must be a string")
+        if value == "shared":
+            return str.__new__(cls, "shared")
+        if value.startswith(cls.PARTICIPANT_PREFIX):
+            participant_id = value[len(cls.PARTICIPANT_PREFIX) :]
+            if not participant_id or participant_id != participant_id.strip():
+                raise ValueError("dyn owner participant id must be non-empty")
+            if any(character.isspace() for character in participant_id):
+                raise ValueError("dyn owner participant id must not contain whitespace")
+            return str.__new__(cls, f"{cls.PARTICIPANT_PREFIX}{participant_id}")
+        raise ValueError("dyn owner must be 'shared' or 'participant:<id>'")
+
+    @classmethod
+    def shared(cls) -> DynOwner:
+        return cls("shared")
+
+    @classmethod
+    def participant(cls, participant_id: str) -> DynOwner:
+        if not isinstance(participant_id, str):
+            raise ValueError("participant id must be a string")
+        return cls(f"{cls.PARTICIPANT_PREFIX}{participant_id}")
+
+    @classmethod
+    def coerce(cls, value: object) -> DynOwner:
+        return value if isinstance(value, DynOwner) else cls(value)
+
+    @property
+    def value(self) -> str:
+        return str(self)
+
+    @property
+    def is_shared(self) -> bool:
+        return str(self) == "shared"
+
+    @property
+    def participant_id(self) -> str | None:
+        if self.is_shared:
+            return None
+        return str(self)[len(self.PARTICIPANT_PREFIX) :]
+
+    @property
+    def visibility(self) -> str:
+        return "shared" if self.is_shared else "participant"
+
+
+DynOwner.SHARED = DynOwner("shared")
+
+
 @dataclass(frozen=True, slots=True)
 class DynTurn:
     id: DynId
@@ -308,6 +368,7 @@ class DynTurn:
     start_turn_id: TurnId | None = None
     end_turn_id: TurnId | None = None
     status: DynStatus = DynStatus.ACTIVE
+    owner: DynOwner = DynOwner.SHARED
 
     def __post_init__(self) -> None:
         for name, value in (
@@ -348,6 +409,13 @@ class DynTurn:
             object.__setattr__(self, "status", DynStatus.ACTIVE)
         elif not isinstance(self.status, DynStatus):
             object.__setattr__(self, "status", DynStatus(self.status))
+        if self.owner is None:
+            object.__setattr__(self, "owner", DynOwner.SHARED)
+        elif not isinstance(self.owner, DynOwner):
+            try:
+                object.__setattr__(self, "owner", DynOwner(self.owner))
+            except ValueError as error:
+                raise ValueError(f"invalid dyn owner: {self.owner!r}") from error
 
     @property
     def start_turn(self) -> TurnId:
@@ -364,6 +432,14 @@ class DynTurn:
     @property
     def applicable(self) -> bool:
         return self.status in DYN_APPLICABLE_STATUSES
+
+    @property
+    def owner_participant_id(self) -> str | None:
+        return self.owner.participant_id
+
+    @property
+    def is_shared_owner(self) -> bool:
+        return self.owner.is_shared
 
 
 DynSummary = DynTurn
@@ -568,6 +644,7 @@ __all__ = [
     "DynId",
     "DynTurn",
     "DynSummary",
+    "DynOwner",
     "EFFECT",
     "ERROR",
     "EVENT",

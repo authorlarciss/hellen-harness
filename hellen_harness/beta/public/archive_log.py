@@ -23,6 +23,7 @@ from hellen_harness.psi.contracts.alpha import (
     ClientId,
     DynAuthor,
     DynId,
+    DynOwner,
     DynStatus,
     DynTurn,
     FinishReason,
@@ -312,8 +313,13 @@ class ArchiveSessionLog:
         await self.session(session_id)
         return await self._store.list_user_inputs(session_id, turn_id=turn_id)
 
-    async def dyn(self, session_id: SessionId) -> tuple[DynTurn, ...]:
-        return await self._store.list_dyn(session_id)
+    async def dyn(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+    ) -> tuple[DynTurn, ...]:
+        return await self._store.list_dyn(session_id, owner=owner)
 
     async def write_dyn(
         self,
@@ -331,6 +337,7 @@ class ArchiveSessionLog:
         now: datetime,
         status: DynStatus | str = DynStatus.ACTIVE,
         supersedes: DynId | str | None = None,
+        owner: DynOwner | str | None = None,
     ) -> DynTurn:
         self._require_lease(session_id, client_id)
         session = await self.session(session_id)
@@ -376,10 +383,20 @@ class ArchiveSessionLog:
             resolved_status = status if isinstance(status, DynStatus) else DynStatus(status)
         except ValueError as error:
             raise ValueError(f"invalid dyn status: {status!r}") from error
+        resolved_owner = DynOwner.SHARED if owner is None else DynOwner.coerce(owner)
         supersedes_id: DynId | None = None if supersedes is None else DynId(str(supersedes))
         new_positions = set(range(start_pos, end_pos + 1))
         existing_dyns = await self._store.list_dyn(session_id)
+        if supersedes_id is not None:
+            target = next(
+                (item for item in existing_dyns if str(item.id) == str(supersedes_id)),
+                None,
+            )
+            if target is not None and target.owner != resolved_owner:
+                raise ValueError("dyn cannot supersede a summary owned by another owner")
         for existing in existing_dyns:
+            if existing.owner != resolved_owner:
+                continue
             ex_start_indices = [
                 index for index, turn in enumerate(history) if turn.id == existing.start_turn
             ]
@@ -412,6 +429,7 @@ class ArchiveSessionLog:
             start_turn_id=start_id,
             end_turn_id=end_id,
             status=resolved_status,
+            owner=resolved_owner,
         )
         return await self._store.append_dyn(dyn)
 

@@ -32,6 +32,7 @@ from hellen_harness.psi.contracts.alpha import (
     ContentBlock,
     ContextMode,
     ContextSettings,
+    DynOwner,
     DynTurn,
     PolicySpec,
     ReviewReport,
@@ -256,8 +257,13 @@ class AgentRuntime:
             **kwargs,
         )
 
-    async def summaries(self, session_id: SessionId) -> tuple[DynTurn, ...]:
-        return await self.sessions.summaries(session_id)
+    async def summaries(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+    ) -> tuple[DynTurn, ...]:
+        return await self.sessions.summaries(session_id, owner=owner)
 
     async def line(self, session_id: SessionId) -> tuple[Turn, ...]:
         return await self.sessions.line(session_id)

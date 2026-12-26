@@ -14,6 +14,7 @@ from hellen_harness.psi.contracts.alpha import (
     TURN_KINDS,
     DynAuthor,
     DynId,
+    DynOwner,
     DynStatus,
     DynTurn,
     Effect,
@@ -132,6 +133,7 @@ def dyn_from(record: LogRecord, session_id: SessionId) -> DynTurn:
             start_turn_id=(static_turn_id if start_raw is None else TurnId(str(start_raw))),
             end_turn_id=(static_turn_id if end_raw is None else TurnId(str(end_raw))),
             status=DynStatus(str(status_raw)),
+            owner=DynOwner(payload.get("owner", "shared")),
         )
     except (TypeError, ValueError) as error:
         from hellen_harness.psi.contracts.alpha import RecordDecodeError
