@@ -8,9 +8,10 @@ Lease и dyn пока in-memory; это явно отмечено в docstring �
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime
+from typing import Any
 
 from hellen_storage.psi.contracts.alpha import BlobRef
 
@@ -32,6 +33,8 @@ from hellen_harness.psi.contracts.alpha import (
     LogRecord,
     Participant,
     ParticipantStatus,
+    Pin,
+    PinId,
     Session,
     SessionBusyError,
     SessionId,
@@ -122,6 +125,26 @@ class ArchiveSessionLog:
             include_implicit_legacy=include_implicit_legacy,
         )
 
+    async def update_participant(
+        self,
+        session_id: SessionId,
+        participant_id: str,
+        status: ParticipantStatus | str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+        *,
+        client_id: ClientId,
+        now: datetime,
+    ) -> Participant:
+        self._require_lease(session_id, client_id)
+        await self.session(session_id)
+        return await self._store.update_participant(
+            session_id,
+            participant_id,
+            status=status,
+            metadata=metadata,
+            updated_at=now,
+        )
+
     async def update_participant_status(
         self,
         session_id: SessionId,
@@ -138,6 +161,41 @@ class ArchiveSessionLog:
             participant_id,
             status,
             updated_at=now,
+        )
+
+    async def append_pin(
+        self,
+        session_id: SessionId,
+        pin: Pin,
+        *,
+        client_id: ClientId,
+        now: datetime,
+    ) -> Pin:
+        self._require_lease(session_id, client_id)
+        if pin.session_id != session_id:
+            raise ValueError("pin session_id does not match session")
+        return await self._store.append_pin(
+            session_id,
+            pin,
+            created_at=now,
+        )
+
+    async def get_pin(self, session_id: SessionId, pin_id: PinId) -> Pin | None:
+        await self.session(session_id)
+        return await self._store.get_pin(session_id, pin_id)
+
+    async def list_pins(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+        active_only: bool = False,
+    ) -> tuple[Pin, ...]:
+        await self.session(session_id)
+        return await self._store.list_pins(
+            session_id,
+            owner=owner,
+            active_only=active_only,
         )
 
     async def read(self, session_id: SessionId) -> tuple[LogRecord, ...]:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -36,6 +36,9 @@ from hellen_harness.psi.contracts.alpha import (
     DynTurn,
     Participant,
     ParticipantStatus,
+    Pin,
+    PinAuthor,
+    PinId,
     PolicySpec,
     ReviewReport,
     ReviewRequest,
@@ -362,6 +365,87 @@ class AgentRuntime:
             participant_id,
             status,
         )
+
+    async def update_participant(
+        self,
+        session_id: SessionId,
+        participant_id: str,
+        status: ParticipantStatus | str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> Participant:
+        return await self.sessions.update_participant(
+            session_id,
+            participant_id,
+            status,
+            metadata,
+        )
+
+    async def append_pin(
+        self,
+        session_id: SessionId,
+        pin: Pin | str,
+        *,
+        pin_id: PinId | None = None,
+        author: PinAuthor | str = PinAuthor.USER,
+        supersedes: PinId | str | None = None,
+        owner: DynOwner | str | None = None,
+    ) -> Pin:
+        return await self.sessions.append_pin(
+            session_id,
+            pin,
+            pin_id=pin_id,
+            author=author,
+            supersedes=supersedes,
+            owner=owner,
+        )
+
+    async def write_pin(
+        self,
+        session_id: SessionId,
+        text: str,
+        *,
+        pin_id: PinId | None = None,
+        author: PinAuthor | str = PinAuthor.USER,
+        supersedes: PinId | str | None = None,
+        owner: DynOwner | str | None = None,
+    ) -> Pin:
+        return await self.sessions.write_pin(
+            session_id,
+            text,
+            pin_id=pin_id,
+            author=author,
+            supersedes=supersedes,
+            owner=owner,
+        )
+
+    async def pins(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+        active_only: bool = True,
+    ) -> tuple[Pin, ...]:
+        return await self.sessions.pins(
+            session_id,
+            owner=owner,
+            active_only=active_only,
+        )
+
+    async def list_pins(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+        active_only: bool = True,
+    ) -> tuple[Pin, ...]:
+        return await self.sessions.list_pins(
+            session_id,
+            owner=owner,
+            active_only=active_only,
+        )
+
+    async def get_pin(self, session_id: SessionId, pin_id: PinId) -> Pin | None:
+        return await self.sessions.get_pin(session_id, pin_id)
 
     async def list_sessions(self) -> tuple[Session, ...]:
         return await self.sessions.sessions()

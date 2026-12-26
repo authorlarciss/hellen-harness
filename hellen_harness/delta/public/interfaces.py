@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
 
@@ -28,6 +28,9 @@ from hellen_harness.psi.contracts.alpha import (
     LogRecord,
     Participant,
     ParticipantStatus,
+    Pin,
+    PinAuthor,
+    PinId,
     ResponderReply,
     Session,
     SessionId,
@@ -154,6 +157,17 @@ class ISessionLog(Protocol):
         include_implicit_legacy: bool = True,
     ) -> tuple[Participant, ...]: ...
 
+    async def update_participant(
+        self,
+        session_id: SessionId,
+        participant_id: str,
+        status: ParticipantStatus | str | None = None,
+        metadata: Mapping[str, object] | None = None,
+        *,
+        client_id: ClientId,
+        now: datetime,
+    ) -> Participant: ...
+
     async def update_participant_status(
         self,
         session_id: SessionId,
@@ -163,6 +177,25 @@ class ISessionLog(Protocol):
         client_id: ClientId,
         now: datetime,
     ) -> Participant: ...
+
+    async def append_pin(
+        self,
+        session_id: SessionId,
+        pin: Pin,
+        *,
+        client_id: ClientId,
+        now: datetime,
+    ) -> Pin: ...
+
+    async def get_pin(self, session_id: SessionId, pin_id: PinId) -> Pin | None: ...
+
+    async def list_pins(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+        active_only: bool = False,
+    ) -> tuple[Pin, ...]: ...
 
     async def dyn(
         self,
@@ -301,6 +334,44 @@ class IAgentRuntime(Protocol):
     ) -> ChatResult: ...
 
     async def list_roles(self) -> tuple[Entity, ...]: ...
+    async def update_participant(
+        self,
+        session_id: SessionId,
+        participant_id: str,
+        status: ParticipantStatus | str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> Participant: ...
+
+    async def append_pin(
+        self,
+        session_id: SessionId,
+        pin: Pin | str,
+        *,
+        pin_id: PinId | None = None,
+        author: PinAuthor | str = PinAuthor.USER,
+        supersedes: PinId | str | None = None,
+        owner: DynOwner | str | None = None,
+    ) -> Pin: ...
+    async def write_pin(
+        self,
+        session_id: SessionId,
+        text: str,
+        *,
+        pin_id: PinId | None = None,
+        author: PinAuthor | str = PinAuthor.USER,
+        supersedes: PinId | str | None = None,
+        owner: DynOwner | str | None = None,
+    ) -> Pin: ...
+
+    async def pins(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+        active_only: bool = True,
+    ) -> tuple[Pin, ...]: ...
+
+    async def get_pin(self, session_id: SessionId, pin_id: PinId) -> Pin | None: ...
 
     async def write_summary(
         self,

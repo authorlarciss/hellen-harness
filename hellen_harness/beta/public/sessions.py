@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import os
 import socket
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from typing import Any
 from uuid import uuid4
 
 from hellen_alphabet.psi.contracts.alpha import Actor, Address
@@ -51,6 +52,8 @@ from hellen_harness.psi.contracts.alpha import (
     ParticipantNotFoundError,
     ParticipantStatus,
     Pin,
+    PinAuthor,
+    PinId,
     PolicyDeniedError,
     ResponderError,
     RoleNotFoundError,
@@ -77,7 +80,7 @@ from hellen_harness.psi.contracts.alpha import (
     UserInputStep,
 )
 from hellen_harness.psi.contracts.delta import IResponder, ISessionLog, IStreamingResponder
-from hellen_harness.psi.contracts.iota import frame_id, new_client_id, new_session_id
+from hellen_harness.psi.contracts.iota import frame_id, new_client_id, new_pin_id, new_session_id
 
 
 def _clock() -> datetime:
@@ -237,6 +240,27 @@ class SessionService:
         self._lease_ttl = lease_ttl
         self._heartbeat_interval_s = heartbeat_interval_s
         self._tool_loop = tool_loop
+
+    async def _load_active_pins(
+        self,
+        records: tuple[Any, ...],
+        session_id: SessionId,
+    ) -> tuple[Pin, ...]:
+        pins = list(active_pins(records, session_id))
+        lister = getattr(self._log, "list_pins", None)
+        if callable(lister):
+            try:
+                stored = await lister(session_id, active_only=True)
+            except TypeError:
+                stored = await lister(session_id)
+            except UnknownSessionError as error:
+                raise SessionNotFoundError(f"session {session_id!r} not found") from error
+            existing = {str(pin.id) for pin in pins}
+            for pin in stored:
+                if str(pin.id) not in existing:
+                    pins.append(pin)
+                    existing.add(str(pin.id))
+        return tuple(pins)
 
     @property
     def tool_loop(self) -> ToolLoop | None:
@@ -528,7 +552,7 @@ class SessionService:
         if role is None:
             raise RoleNotFoundError(f"role {role_id!r} not found")
         history = line(turns, tip=target.parent_id) if target.parent_id is not None else ()
-        pins = active_pins(records, session_id)
+        pins = await self._load_active_pins(records, session_id)
         effects = effects_from(records, session_id)
         dyn = await self._log.dyn(session_id)
         settings = await self._context.get(session_id, session.context_mode)
@@ -613,7 +637,7 @@ class SessionService:
             if is_participant
             else history_full
         )
-        pins = active_pins(records, session_id)
+        pins = await self._load_active_pins(records, session_id)
         effects = effects_from(records, session_id)
         dyn = await self._log.dyn(session_id)
         settings = await self._context.get(session_id, session.context_mode)
@@ -708,7 +732,7 @@ class SessionService:
             if is_participant
             else all_turns
         )
-        pins = active_pins(records, session_id)
+        pins = await self._load_active_pins(records, session_id)
         effects = effects_from(records, session_id)
         dyn = await self._log.dyn(session_id)
         settings = await self._context.get(session_id, session.context_mode)
@@ -909,7 +933,7 @@ class SessionService:
             if is_participant
             else all_turns
         )
-        pins = active_pins(records, session_id)
+        pins = await self._load_active_pins(records, session_id)
         effects = effects_from(records, session_id)
         dyn = await self._log.dyn(session_id)
         settings = await self._context.get(session_id, session.context_mode)
@@ -1171,6 +1195,131 @@ class SessionService:
                 now=now,
             )
         return updated
+
+    async def update_participant(
+        self,
+        session_id: SessionId,
+        participant_id: str,
+        status: ParticipantStatus | str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> Participant:
+        try:
+            await self._log.session(session_id)
+        except UnknownSessionError as error:
+            raise SessionNotFoundError(f"session {session_id!r} not found") from error
+        client_id = new_client_id()
+        now = self._clock()
+        async with self._lease_keeper(session_id, client_id):
+            updated = await self._log.update_participant(
+                session_id,
+                participant_id,
+                status=status,
+                metadata=metadata,
+                client_id=client_id,
+                now=now,
+            )
+        return updated
+
+    async def append_pin(
+        self,
+        session_id: SessionId,
+        pin: Pin | str,
+        *,
+        pin_id: PinId | None = None,
+        author: PinAuthor | str = PinAuthor.USER,
+        supersedes: PinId | str | None = None,
+        owner: DynOwner | str | None = None,
+    ) -> Pin:
+        try:
+            await self._log.session(session_id)
+        except UnknownSessionError as error:
+            raise SessionNotFoundError(f"session {session_id!r} not found") from error
+        if isinstance(pin, Pin):
+            if pin.session_id != session_id:
+                raise ValueError("pin session_id does not match session")
+            if owner is not None and DynOwner.coerce(owner) != pin.owner:
+                raise ValueError("pin owner conflicts with existing Pin")
+            resolved_pin = pin
+        else:
+            if not isinstance(pin, str) or not pin.strip():
+                raise ValueError("pin text must be non-empty")
+            resolved_owner = DynOwner.SHARED if owner is None else DynOwner.coerce(owner)
+            resolved_supersedes: PinId | None = (
+                None if supersedes is None else PinId(str(supersedes))
+            )
+            resolved_pin = Pin(
+                id=pin_id if pin_id is not None else new_pin_id(),
+                session_id=session_id,
+                text=pin,
+                created_at=self._clock(),
+                author=author if isinstance(author, PinAuthor) else PinAuthor(author),
+                supersedes=resolved_supersedes,
+                owner=resolved_owner,
+            )
+        client_id = new_client_id()
+        now = self._clock()
+        async with self._lease_keeper(session_id, client_id):
+            appended = await self._log.append_pin(
+                session_id,
+                resolved_pin,
+                client_id=client_id,
+                now=now,
+            )
+        return appended
+
+    async def write_pin(
+        self,
+        session_id: SessionId,
+        text: str,
+        *,
+        pin_id: PinId | None = None,
+        author: PinAuthor | str = PinAuthor.USER,
+        supersedes: PinId | str | None = None,
+        owner: DynOwner | str | None = None,
+    ) -> Pin:
+        return await self.append_pin(
+            session_id,
+            text,
+            pin_id=pin_id,
+            author=author,
+            supersedes=supersedes,
+            owner=owner,
+        )
+
+    async def pins(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+        active_only: bool = True,
+    ) -> tuple[Pin, ...]:
+        try:
+            return await self._log.list_pins(
+                session_id,
+                owner=owner,
+                active_only=active_only,
+            )
+        except UnknownSessionError as error:
+            raise SessionNotFoundError(f"session {session_id!r} not found") from error
+
+    async def list_pins(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+        active_only: bool = True,
+    ) -> tuple[Pin, ...]:
+        return await self.pins(
+            session_id,
+            owner=owner,
+            active_only=active_only,
+        )
+
+    async def get_pin(self, session_id: SessionId, pin_id: PinId) -> Pin | None:
+        try:
+            return await self._log.get_pin(session_id, pin_id)
+        except UnknownSessionError as error:
+            raise SessionNotFoundError(f"session {session_id!r} not found") from error
 
     async def write_summary(
         self,

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -42,6 +42,9 @@ from hellen_harness.psi.contracts.alpha import (
     Participant,
     ParticipantKind,
     ParticipantStatus,
+    Pin,
+    PinAuthor,
+    PinId,
     Session,
     SessionId,
     SessionProfile,
@@ -62,6 +65,7 @@ from hellen_harness.psi.contracts.alpha import (
 
 SESSION_KIND = Kind("hellen.agent.session")
 PARTICIPANT_KIND = Kind("hellen.agent.participant")
+PIN_KIND = Kind("hellen.agent.pin")
 TURN_KIND = Kind("hellen.agent.turn")
 SUMMARY_KIND = Kind("hellen.agent.summary")
 STEP_KIND = Kind("hellen.agent.step")
@@ -252,6 +256,9 @@ class ArchiveSessionStore:
         session = await self.get_session(owner_session)
         if session is None:
             raise ArchiveSessionStoreError(f"participant owner session {owner_session!r} not found")
+        sanitized_metadata = _safe_participant_metadata(participant.metadata)
+        if sanitized_metadata != participant.metadata:
+            participant = replace(participant, metadata=sanitized_metadata)
         existing = await self._participant_entities(owner_session)
         if any(
             _text(entity, "hellen.agent.participant_id") == participant.participant_id
@@ -326,20 +333,27 @@ class ArchiveSessionStore:
             return ()
         return (Participant.default_user(session_id),)
 
-    async def update_participant_status(
+    async def update_participant(
         self,
         session_id: SessionId,
         participant_id: str,
-        status: ParticipantStatus | str,
+        status: ParticipantStatus | str | None = None,
+        metadata: Mapping[str, Any] | None = None,
         *,
         updated_at: datetime | None = None,
     ) -> Participant:
-        try:
-            resolved_status = (
-                status if isinstance(status, ParticipantStatus) else ParticipantStatus(status)
-            )
-        except ValueError as error:
-            raise ValueError(f"invalid participant status: {status!r}") from error
+        """Update status and/or metadata with session owner checks."""
+        resolved_status: ParticipantStatus | None = None
+        if status is not None:
+            try:
+                resolved_status = (
+                    status if isinstance(status, ParticipantStatus) else ParticipantStatus(status)
+                )
+            except ValueError as error:
+                raise ValueError(f"invalid participant status: {status!r}") from error
+        sanitized_metadata: dict[str, Any] | None = None
+        if metadata is not None:
+            sanitized_metadata = _safe_participant_metadata(metadata)
         session = await self.get_session(session_id)
         if session is None:
             raise ArchiveSessionStoreError(f"session {session_id!r} not found")
@@ -355,11 +369,18 @@ class ArchiveSessionStore:
         if target is None:
             raise ArchiveSessionStoreError(f"participant {participant_id!r} not found in session")
         existing = self._participant_from_entity(target)
+        if resolved_status is None and sanitized_metadata is None:
+            return existing
         order = int(_number(target, "hellen.agent.participant_order") or 0)
         created_at = _date(target, "hellen.agent.participant_created_at") or target.provenance.at
         now = updated_at or self._clock()
+        updated = replace(
+            existing,
+            status=resolved_status if resolved_status is not None else existing.status,
+            metadata=(sanitized_metadata if sanitized_metadata is not None else existing.metadata),
+        )
         entity = self._participant_entity(
-            replace(existing, status=resolved_status),
+            updated,
             order=order,
             created_at=created_at,
             updated_at=now,
@@ -370,6 +391,21 @@ class ArchiveSessionStore:
         if stored is None or stored.kind != PARTICIPANT_KIND:
             raise ArchiveSessionStoreError("participant disappeared after update")
         return self._participant_from_entity(stored)
+
+    async def update_participant_status(
+        self,
+        session_id: SessionId,
+        participant_id: str,
+        status: ParticipantStatus | str,
+        *,
+        updated_at: datetime | None = None,
+    ) -> Participant:
+        return await self.update_participant(
+            session_id,
+            participant_id,
+            status=status,
+            updated_at=updated_at,
+        )
 
     async def set_participant_status(
         self,
@@ -487,6 +523,166 @@ class ArchiveSessionStore:
             profile_key=_text(entity, "hellen.agent.participant_profile_key"),
             status=status,
             metadata=metadata,
+        )
+
+    async def append_pin(
+        self,
+        session_id: SessionId | Pin | None = None,
+        pin: Pin | None = None,
+        *,
+        created_at: datetime | None = None,
+    ) -> Pin:
+        if isinstance(session_id, Pin):
+            if pin is not None:
+                raise ValueError("ambiguous append_pin arguments")
+            pin = session_id
+            owner_session = pin.session_id
+        elif pin is None:
+            raise ValueError("append_pin requires Pin")
+        elif session_id is None:
+            owner_session = pin.session_id
+        elif isinstance(session_id, str):
+            owner_session = SessionId(session_id)
+        else:
+            raise ValueError("append_pin session_id must be a string or None")
+        if pin.session_id != owner_session:
+            raise ArchiveSessionStoreError("pin session_id does not match owner session")
+        session = await self.get_session(owner_session)
+        if session is None:
+            raise ArchiveSessionStoreError(f"pin owner session {owner_session!r} not found")
+        entity_id = EntityId(str(pin.id))
+        existing_entity = await self._engine.get(entity_id)
+        if existing_entity is not None:
+            raise ArchiveSessionStoreError(f"pin {pin.id!r} already exists")
+        if pin.supersedes is not None:
+            target = await self.get_pin(owner_session, pin.supersedes)
+            if target is None:
+                raise ArchiveSessionStoreError(
+                    f"pin supersedes target {pin.supersedes!r} not found"
+                )
+            if target.owner != pin.owner:
+                raise ArchiveSessionStoreError("pin cannot supersede a pin owned by another owner")
+        existing_pins = await self._pin_entities(owner_session)
+        next_order = (
+            max(
+                (_number(entity, "hellen.agent.pin_order") or 0 for entity in existing_pins),
+                default=0,
+            )
+            + 1
+        )
+        now = created_at or pin.created_at
+        entity = self._pin_entity(
+            pin,
+            order=next_order,
+            created_at=pin.created_at,
+            updated_at=now,
+        )
+        errors = await self._engine.append(entity, _USER_CONTEXT)
+        _raise_errors(errors, "pin")
+        stored = await self._engine.get(entity_id)
+        if stored is None or stored.kind != PIN_KIND:
+            raise ArchiveSessionStoreError("pin disappeared after write")
+        return self._pin_from_entity(stored)
+
+    async def get_pin(self, session_id: SessionId, pin_id: PinId) -> Pin | None:
+        entity = await self._engine.get(EntityId(str(pin_id)))
+        if (
+            entity is None
+            or entity.kind != PIN_KIND
+            or entity.deleted_at is not None
+            or _reference(entity, "hellen.agent.pin_session") != str(session_id)
+        ):
+            return None
+        return self._pin_from_entity(entity)
+
+    async def list_pins(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+        active_only: bool = False,
+    ) -> tuple[Pin, ...]:
+        resolved_owner = None if owner is None else DynOwner.coerce(owner)
+        entities = await self._pin_entities(session_id)
+        ordered = sorted(
+            entities,
+            key=lambda entity: (
+                _number(entity, "hellen.agent.pin_order") or 0,
+                _date(entity, "hellen.agent.pin_created_at") or entity.provenance.at,
+                str(entity.id),
+            ),
+        )
+        pins = tuple(self._pin_from_entity(entity) for entity in ordered)
+        if resolved_owner is not None:
+            pins = tuple(pin for pin in pins if pin.owner == resolved_owner)
+        if active_only:
+            superseded = {str(pin.supersedes) for pin in pins if pin.supersedes is not None}
+            pins = tuple(pin for pin in pins if str(pin.id) not in superseded)
+        return pins
+
+    async def _pin_entities(self, session_id: SessionId) -> list[Entity]:
+        return [
+            entity
+            for entity in await self._engine.list()
+            if entity.kind == PIN_KIND
+            and entity.deleted_at is None
+            and _reference(entity, "hellen.agent.pin_session") == str(session_id)
+        ]
+
+    def _pin_entity(
+        self,
+        pin: Pin,
+        *,
+        order: int,
+        created_at: datetime,
+        updated_at: datetime,
+    ) -> Entity:
+        facets: dict[str, tuple[FacetValue, ...]] = {
+            "hellen.agent.pin_session": (ReferenceValue(target=EntityId(str(pin.session_id))),),
+            "hellen.agent.pin_text": (TextValue(value=pin.text),),
+            "hellen.agent.pin_owner": (TextValue(value=str(pin.owner)),),
+            "hellen.agent.pin_author": (CategoricalValue(value=pin.author.value),),
+            "hellen.agent.pin_order": (MeasurableValue(value=float(order)),),
+            "hellen.agent.pin_created_at": (DateValue(value=_ms(created_at)),),
+            "hellen.agent.pin_updated_at": (DateValue(value=_ms(updated_at)),),
+        }
+        if pin.supersedes is not None:
+            facets["hellen.agent.pin_supersedes"] = (
+                ReferenceValue(target=EntityId(str(pin.supersedes))),
+            )
+        return Entity(
+            id=EntityId(str(pin.id)),
+            kind=PIN_KIND,
+            provenance=Provenance(actor=Actor.USER, source="harness", at=created_at),
+            capabilities=_EDITABLE,
+            facets=facets,
+        )
+
+    def _pin_from_entity(self, entity: Entity) -> Pin:
+        session_text = _reference(entity, "hellen.agent.pin_session")
+        text = _text(entity, "hellen.agent.pin_text")
+        created_at = _date(entity, "hellen.agent.pin_created_at") or entity.provenance.at
+        if session_text is None or text is None:
+            raise ArchiveSessionStoreError(f"pin {entity.id!r}: missing required axes")
+        owner_text = _text(entity, "hellen.agent.pin_owner") or "shared"
+        try:
+            owner = DynOwner(owner_text)
+        except ValueError as error:
+            raise ArchiveSessionStoreError(f"pin {entity.id!r}: invalid owner") from error
+        author_text = _categorical(entity, "hellen.agent.pin_author") or "user"
+        try:
+            author = PinAuthor(author_text)
+        except ValueError as error:
+            raise ArchiveSessionStoreError(f"pin {entity.id!r}: invalid author") from error
+        supersedes_text = _reference(entity, "hellen.agent.pin_supersedes")
+        return Pin(
+            id=PinId(str(entity.id)),
+            session_id=SessionId(session_text),
+            text=text,
+            created_at=created_at,
+            author=author,
+            supersedes=PinId(supersedes_text) if supersedes_text is not None else None,
+            owner=owner,
         )
 
     async def append_turn(self, turn: Turn) -> Turn:
@@ -1341,6 +1537,52 @@ class ArchiveSessionStore:
             status=status,
             owner=owner,
         )
+
+
+_SENSITIVE_PARTICIPANT_PARTS = (
+    "secret",
+    "token",
+    "password",
+    "passwd",
+    "api_key",
+    "apikey",
+    "authorization",
+    "credential",
+    "private_key",
+)
+
+
+def _safe_participant_metadata_value(value: Any, *, depth: int = 0) -> Any:
+    if depth > 8:
+        return "<truncated>"
+    if isinstance(value, Mapping):
+        result: dict[str, Any] = {}
+        for key, item in value.items():
+            if not isinstance(key, str) or not key.strip():
+                raise ValueError("participant metadata keys must be non-empty strings")
+            lowered = key.lower()
+            if lowered == "key" or any(part in lowered for part in _SENSITIVE_PARTICIPANT_PARTS):
+                result[key] = "<redacted>"
+            else:
+                result[key] = _safe_participant_metadata_value(item, depth=depth + 1)
+        return result
+    if isinstance(value, list | tuple):
+        return [_safe_participant_metadata_value(item, depth=depth + 1) for item in value]
+    if value is None or isinstance(value, bool | int | float | str):
+        return value
+    raise ValueError("participant metadata must be JSON-safe")
+
+
+def _safe_participant_metadata(value: Mapping[str, Any]) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        raise ValueError("participant metadata must be an object")
+    sanitized = _safe_participant_metadata_value(value)
+    assert isinstance(sanitized, dict)
+    try:
+        json.dumps(sanitized, ensure_ascii=False, sort_keys=True, allow_nan=False)
+    except (TypeError, ValueError) as error:
+        raise ValueError("participant metadata must be JSON-serializable") from error
+    return sanitized
 
 
 def _profile_data(profile: SessionProfile) -> dict[str, Any]:

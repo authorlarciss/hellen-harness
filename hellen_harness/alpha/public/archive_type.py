@@ -282,6 +282,18 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
         target=Kind("hellen.agent.turn"),
     ),
     AxisDefinition(name="pin_text", kind=AxisKind.TEXT, searchable=True),
+    AxisDefinition(name="pin_owner", kind=AxisKind.TEXT, searchable=True),
+    AxisDefinition(
+        name="pin_author",
+        kind=AxisKind.CATEGORICAL,
+        strict=True,
+        values=("user", "agent"),
+    ),
+    AxisDefinition(
+        name="pin_supersedes",
+        kind=AxisKind.REFERENCE,
+        target=Kind("hellen.agent.pin"),
+    ),
     AxisDefinition(name="pin_priority", kind=AxisKind.MEASURABLE, sortable=True),
     AxisDefinition(name="pin_order", kind=AxisKind.MEASURABLE, sortable=True),
     AxisDefinition(name="pin_created_at", kind=AxisKind.DATE, sortable=True),
