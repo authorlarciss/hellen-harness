@@ -185,6 +185,15 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
         values=("stop", "max_output", "interrupted", "error", "budget_exhausted"),
     ),
     AxisDefinition(name="turn_error_code", kind=AxisKind.TEXT),
+    AxisDefinition(
+        name="turn_kind",
+        kind=AxisKind.CATEGORICAL,
+        strict=True,
+        values=("user_message", "agent_run"),
+    ),
+    AxisDefinition(name="turn_owner", kind=AxisKind.TEXT, searchable=True),
+    AxisDefinition(name="turn_sender_participant_id", kind=AxisKind.TEXT),
+    AxisDefinition(name="turn_target_participant_id", kind=AxisKind.TEXT),
     # Step
     AxisDefinition(
         name="step_session",

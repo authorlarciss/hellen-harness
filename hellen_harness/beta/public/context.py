@@ -86,6 +86,20 @@ def assemble_prompt(
     Новый путь (`role_identity`/`profile`) не печатает model/provider:
     backend скрыт, агент видит только role и technical profile.
     """
+    if context_owner is not None:
+        resolved_alias = DynOwner.coerce(context_owner)
+        if owner is not None and DynOwner.coerce(owner) != resolved_alias:
+            raise ValueError("context owner conflicts with context_owner")
+        owner = resolved_alias
+    if participant_id is not None:
+        if owner is not None and DynOwner.coerce(owner) != DynOwner.SHARED:
+            raise ValueError("context owner conflicts with participant_id")
+        context_owner_resolved = DynOwner.participant(participant_id)
+    else:
+        context_owner_resolved = DynOwner.SHARED if owner is None else DynOwner.coerce(owner)
+    history = tuple(
+        turn for turn in history if turn.owner.is_shared or turn.owner == context_owner_resolved
+    )
     if role_identity is not None:
         lines = [
             "HELLEN CONTEXT v2",
@@ -170,15 +184,9 @@ def assemble_prompt(
         if owner is not None and DynOwner.coerce(owner) != resolved_alias:
             raise ValueError("context owner conflicts with context_owner")
         owner = resolved_alias
-    if participant_id is not None:
-        if owner is not None and DynOwner.coerce(owner) != DynOwner.SHARED:
-            raise ValueError("context owner conflicts with participant_id")
-        context_owner = DynOwner.participant(participant_id)
-    else:
-        context_owner = DynOwner.SHARED if owner is None else DynOwner.coerce(owner)
     if mode is ContextMode.DYNAMIC and dyn:
         id_to_index = {turn.id: index for index, turn in enumerate(history)}
-        owner_dyn = [item for item in dyn if item.owner == context_owner]
+        owner_dyn = [item for item in dyn if item.owner == context_owner_resolved]
         superseded_ids = {str(item.supersedes) for item in owner_dyn if item.supersedes is not None}
         active_dyn = [
             item

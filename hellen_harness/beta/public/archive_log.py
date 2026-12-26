@@ -38,6 +38,7 @@ from hellen_harness.psi.contracts.alpha import (
     Turn,
     TurnAuthor,
     TurnId,
+    TurnKind,
     TurnStatus,
     UnknownSessionError,
     UserInputStep,
@@ -103,6 +104,7 @@ class ArchiveSessionLog:
             )
         ]
         for index, turn in enumerate(turns, start=2):
+            assert turn.kind is not None
             records.append(
                 LogRecord(
                     seq=index,
@@ -124,6 +126,11 @@ class ArchiveSessionLog:
                             for ref in turn.attachments
                         ],
                         "status": turn.status.value,
+                        "kind": turn.kind.value,
+                        "owner": str(turn.owner),
+                        "sender_participant_id": turn.sender_participant_id,
+                        "target_participant_id": turn.target_participant_id,
+                        "exchange_id": turn.exchange_id,
                         **(
                             {"finish_reason": turn.finish_reason.value}
                             if turn.finish_reason is not None
@@ -208,6 +215,11 @@ class ArchiveSessionLog:
         status: TurnStatus | str = TurnStatus.COMPLETE,
         finish_reason: FinishReason | str | None = None,
         error_code: str | None = None,
+        kind: TurnKind | str | None = None,
+        owner: DynOwner | str | None = None,
+        sender_participant_id: str | None = None,
+        target_participant_id: str | None = None,
+        exchange_id: str | None = None,
     ) -> Turn:
         self._require_lease(session_id, client_id)
         history = await self._store.history(session_id)
@@ -221,6 +233,10 @@ class ArchiveSessionLog:
                 else FinishReason(finish_reason)
             )
         )
+        resolved_kind = (
+            None if kind is None else (kind if isinstance(kind, TurnKind) else TurnKind(kind))
+        )
+        resolved_owner: DynOwner = DynOwner.SHARED if owner is None else DynOwner.coerce(owner)
         turn = Turn(
             id=new_turn_id(),
             session_id=session_id,
@@ -234,6 +250,11 @@ class ArchiveSessionLog:
             status=resolved_status,
             finish_reason=resolved_finish,
             error_code=error_code,
+            kind=resolved_kind,
+            owner=resolved_owner,
+            sender_participant_id=sender_participant_id,
+            target_participant_id=target_participant_id,
+            exchange_id=exchange_id,
         )
         return await self._store.append_turn(turn)
 

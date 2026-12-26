@@ -167,6 +167,7 @@ from hellen_harness.alpha.public.model import Turn as Turn
 from hellen_harness.alpha.public.model import TurnAuthor as TurnAuthor
 from hellen_harness.alpha.public.model import TurnFinishReason as TurnFinishReason
 from hellen_harness.alpha.public.model import TurnId as TurnId
+from hellen_harness.alpha.public.model import TurnKind as TurnKind
 from hellen_harness.alpha.public.model import TurnStatus as TurnStatus
 from hellen_harness.alpha.public.model import UnknownSessionError as UnknownSessionError
 from hellen_harness.alpha.public.model import UnknownSummaryError as UnknownSummaryError
@@ -176,6 +177,7 @@ from hellen_harness.alpha.public.model import summary_address as summary_address
 from hellen_harness.alpha.public.model import turn_address as turn_address
 
 __all__ = [
+    "TurnKind",
     "ParticipantStatus",
     "ParticipantKind",
     "Participant",

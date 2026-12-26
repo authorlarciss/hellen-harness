@@ -192,11 +192,13 @@ from hellen_harness.psi.contracts.alpha import StepInput as StepInput
 from hellen_harness.psi.contracts.alpha import StepKind as StepKind
 from hellen_harness.psi.contracts.alpha import ToolStep as ToolStep
 from hellen_harness.psi.contracts.alpha import TurnFinishReason as TurnFinishReason
+from hellen_harness.psi.contracts.alpha import TurnKind as TurnKind
 from hellen_harness.psi.contracts.alpha import TurnStatus as TurnStatus
 from hellen_harness.psi.contracts.alpha import UserInputStatus as UserInputStatus
 from hellen_harness.psi.contracts.alpha import UserInputStep as UserInputStep
 
 __all__ = [
+    "TurnKind",
     "ParticipantStatus",
     "ParticipantKind",
     "Participant",

@@ -29,6 +29,7 @@ from hellen_harness.psi.contracts.alpha import (
     Turn,
     TurnAuthor,
     TurnId,
+    TurnKind,
     TurnStatus,
 )
 
@@ -61,10 +62,25 @@ def turn_from(record: LogRecord, session_id: SessionId) -> Turn:
         raw_error = payload.get("error_code")
         if raw_error is not None and (not isinstance(raw_error, str) or not raw_error.strip()):
             raise ValueError("payload field 'error_code' must be non-empty string")
+        author_text = _text(payload, "author")
+        author = TurnAuthor(author_text)
+        kind_raw = payload.get("kind")
+        kind: TurnKind | None = None
+        if kind_raw is not None:
+            kind = kind_raw if isinstance(kind_raw, TurnKind) else TurnKind(str(kind_raw))
+        owner_raw = payload.get("owner", "shared")
+        owner = (
+            owner_raw
+            if isinstance(owner_raw, DynOwner)
+            else DynOwner("shared" if owner_raw is None else str(owner_raw))
+        )
+        raw_sender = payload.get("sender_participant_id")
+        raw_target = payload.get("target_participant_id")
+        raw_exchange = payload.get("exchange_id")
         return Turn(
             id=TurnId(_text(payload, "turn_id")),
             session_id=session_id,
-            author=TurnAuthor(_text(payload, "author")),
+            author=author,
             text=raw_text,
             parent_id=(
                 None if payload.get("parent_id") is None else TurnId(str(payload["parent_id"]))
@@ -76,6 +92,11 @@ def turn_from(record: LogRecord, session_id: SessionId) -> Turn:
             status=status,
             finish_reason=finish_reason,
             error_code=raw_error,
+            kind=kind,
+            owner=owner,
+            sender_participant_id=(None if raw_sender is None else str(raw_sender)),
+            target_participant_id=(None if raw_target is None else str(raw_target)),
+            exchange_id=(None if raw_exchange is None else str(raw_exchange)),
         )
     except (TypeError, ValueError) as error:
         from hellen_harness.psi.contracts.alpha import RecordDecodeError

@@ -37,6 +37,7 @@ from hellen_harness.psi.contracts.alpha import (
     Turn,
     TurnAuthor,
     TurnId,
+    TurnKind,
     TurnStatus,
     UserInputStep,
 )
@@ -86,6 +87,11 @@ class ISessionLog(Protocol):
         status: TurnStatus | str = TurnStatus.COMPLETE,
         finish_reason: FinishReason | str | None = None,
         error_code: str | None = None,
+        kind: TurnKind | str | None = None,
+        owner: DynOwner | str | None = None,
+        sender_participant_id: str | None = None,
+        target_participant_id: str | None = None,
+        exchange_id: str | None = None,
     ) -> Turn: ...
 
     async def append_steps(

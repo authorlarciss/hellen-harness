@@ -54,6 +54,7 @@ from hellen_harness.psi.contracts.alpha import (
     Turn,
     TurnAuthor,
     TurnId,
+    TurnKind,
     TurnStatus,
     UserInputStatus,
     UserInputStep,
@@ -490,6 +491,12 @@ class ArchiveSessionStore:
 
     async def append_turn(self, turn: Turn) -> Turn:
         existing = await self.history(turn.session_id)
+        if turn.exchange_id is not None:
+            await self._ensure_exchange_owner(
+                turn.session_id,
+                turn.exchange_id,
+                created_at=turn.created_at,
+            )
         entity = self._turn_entity(turn, seq=len(existing) + 1)
         errors = await self._engine.append(entity, _AGENT_CONTEXT)
         _raise_errors(errors, "turn")
@@ -1155,6 +1162,21 @@ class ArchiveSessionStore:
                 ),
             )
         facets["hellen.agent.turn_status"] = (CategoricalValue(value=turn.status.value),)
+        assert turn.kind is not None
+        facets["hellen.agent.turn_kind"] = (CategoricalValue(value=turn.kind.value),)
+        facets["hellen.agent.turn_owner"] = (TextValue(value=str(turn.owner)),)
+        if turn.sender_participant_id is not None:
+            facets["hellen.agent.turn_sender_participant_id"] = (
+                TextValue(value=turn.sender_participant_id),
+            )
+        if turn.target_participant_id is not None:
+            facets["hellen.agent.turn_target_participant_id"] = (
+                TextValue(value=turn.target_participant_id),
+            )
+        if turn.exchange_id is not None:
+            facets["hellen.agent.turn_exchange"] = (
+                ReferenceValue(target=EntityId(turn.exchange_id)),
+            )
         if turn.finish_reason is not None:
             facets["hellen.agent.turn_finish_reason"] = (
                 CategoricalValue(value=turn.finish_reason.value),
@@ -1188,6 +1210,23 @@ class ArchiveSessionStore:
             raise ArchiveSessionStoreError(f"turn {entity.id!r}: missing required axes")
         branch_text = _text(entity, "hellen.agent.turn_branch") or "0"
         parent_text = _reference(entity, "hellen.agent.turn_parent")
+        default_kind = "user_message" if author == TurnAuthor.USER.value else "agent_run"
+        kind_text = _categorical(entity, "hellen.agent.turn_kind") or default_kind
+        try:
+            kind = TurnKind(kind_text)
+        except ValueError as error:
+            raise ArchiveSessionStoreError(f"turn {entity.id!r}: invalid kind") from error
+        owner_text = _text(entity, "hellen.agent.turn_owner") or "shared"
+        try:
+            owner = DynOwner(owner_text)
+        except ValueError as error:
+            raise ArchiveSessionStoreError(f"turn {entity.id!r}: invalid owner") from error
+        default_sender = "user" if author == TurnAuthor.USER.value else "agent"
+        sender_participant_id = (
+            _text(entity, "hellen.agent.turn_sender_participant_id") or default_sender
+        )
+        target_participant_id = _text(entity, "hellen.agent.turn_target_participant_id")
+        exchange_id = _reference(entity, "hellen.agent.turn_exchange")
         finish_text = _categorical(entity, "hellen.agent.turn_finish_reason")
         finish_reason: FinishReason | None = None
         if finish_text is not None:
@@ -1210,6 +1249,11 @@ class ArchiveSessionStore:
             status=status,
             finish_reason=finish_reason,
             error_code=_text(entity, "hellen.agent.turn_error_code"),
+            kind=kind,
+            owner=owner,
+            sender_participant_id=sender_participant_id,
+            target_participant_id=target_participant_id,
+            exchange_id=exchange_id,
         )
 
     def _dyn_entity(self, dyn: DynTurn) -> Entity:

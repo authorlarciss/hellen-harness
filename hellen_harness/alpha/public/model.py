@@ -267,117 +267,6 @@ class TurnAuthor(StrEnum):
     AGENT = "agent"
 
 
-class TurnStatus(StrEnum):
-    COMPLETE = "complete"
-    PARTIAL = "partial"
-    INTERRUPTED = "interrupted"
-    FAILED = "failed"
-
-
-class FinishReason(StrEnum):
-    STOP = "stop"
-    MAX_OUTPUT = "max_output"
-    INTERRUPTED = "interrupted"
-    ERROR = "error"
-    BUDGET_EXHAUSTED = "budget_exhausted"
-
-
-TurnFinishReason = FinishReason
-
-USER_TURN_STATUSES = frozenset({TurnStatus.COMPLETE})
-AGENT_TURN_STATUSES = frozenset(
-    {
-        TurnStatus.COMPLETE,
-        TurnStatus.PARTIAL,
-        TurnStatus.INTERRUPTED,
-        TurnStatus.FAILED,
-    }
-)
-
-
-@dataclass(frozen=True, slots=True)
-class Turn:
-    id: TurnId
-    session_id: SessionId
-    author: TurnAuthor
-    text: str
-    created_at: datetime
-    parent_id: TurnId | None = None
-    branch: int = 0
-    frame_id: str | None = None
-    attachments: tuple[BlobRef, ...] = ()
-    status: TurnStatus = TurnStatus.COMPLETE
-    finish_reason: FinishReason | None = None
-    error_code: str | None = None
-
-    def __post_init__(self) -> None:
-        if not str(self.id):
-            raise ValueError("turn id must be non-empty")
-        if not str(self.session_id):
-            raise ValueError("turn session_id must be non-empty")
-        if not isinstance(self.author, TurnAuthor):
-            object.__setattr__(self, "author", TurnAuthor(self.author))
-        if self.status is None:
-            object.__setattr__(self, "status", TurnStatus.COMPLETE)
-        elif not isinstance(self.status, TurnStatus):
-            object.__setattr__(self, "status", TurnStatus(self.status))
-        if self.author is TurnAuthor.USER and self.status not in USER_TURN_STATUSES:
-            raise ValueError("user turn status must be complete")
-        if self.author is TurnAuthor.AGENT and self.status not in AGENT_TURN_STATUSES:
-            raise ValueError("invalid agent turn status")
-        if not isinstance(self.text, str):
-            raise ValueError("turn text must be a string")
-        if self.status is TurnStatus.COMPLETE and not self.text.strip():
-            raise ValueError("complete turn text must be non-empty")
-        if self.created_at.tzinfo is None or self.created_at.utcoffset() is None:
-            raise ValueError("turn created_at must be timezone-aware")
-        object.__setattr__(self, "created_at", self.created_at.astimezone(UTC))
-        if self.finish_reason is not None and not isinstance(self.finish_reason, FinishReason):
-            object.__setattr__(self, "finish_reason", FinishReason(self.finish_reason))
-        if self.error_code is not None and (
-            not isinstance(self.error_code, str) or not self.error_code.strip()
-        ):
-            raise ValueError("turn error_code must be non-empty string or None")
-        if self.parent_id == self.id:
-            raise ValueError("turn cannot be its own parent")
-        if isinstance(self.branch, bool) or not isinstance(self.branch, int) or self.branch < 0:
-            raise ValueError("turn branch must be a non-negative integer")
-        if self.author is TurnAuthor.AGENT and self.frame_id is None:
-            raise ValueError("agent turn requires frame_id")
-        if self.author is TurnAuthor.USER and self.frame_id is not None:
-            raise ValueError("user turn cannot carry frame_id")
-        attachments = () if self.attachments is None else tuple(self.attachments)
-        for attachment in attachments:
-            if not isinstance(attachment, BlobRef):
-                raise ValueError("turn attachments must contain BlobRef")
-        object.__setattr__(self, "attachments", attachments)
-
-    @property
-    def address(self) -> Address:
-        return turn_address(self.id)
-
-
-# ------------------------------------------------------------------ dyn
-class DynAuthor(StrEnum):
-    AGENT = "agent"
-    FALLBACK = "fallback"
-
-
-class DynStatus(StrEnum):
-    """Статус dyn-выжимки (ADR-0011)."""
-
-    ACTIVE = "active"
-    COMPLETE = "complete"
-    OK = "ok"
-    PARTIAL = "partial"
-    STALE = "stale"
-    SUPERSEDED = "superseded"
-    UNKNOWN = "unknown"
-
-
-DYN_APPLICABLE_STATUSES = frozenset({DynStatus.ACTIVE, DynStatus.COMPLETE, DynStatus.OK})
-
-
 class DynOwner(str):
     """Владелец/видимость dyn-выжимки: shared или participant:<id>."""
 
@@ -436,6 +325,184 @@ class DynOwner(str):
 
 
 DynOwner.SHARED = DynOwner("shared")
+
+
+class TurnStatus(StrEnum):
+    COMPLETE = "complete"
+    PARTIAL = "partial"
+    INTERRUPTED = "interrupted"
+    FAILED = "failed"
+
+
+class FinishReason(StrEnum):
+    STOP = "stop"
+    MAX_OUTPUT = "max_output"
+    INTERRUPTED = "interrupted"
+    ERROR = "error"
+    BUDGET_EXHAUSTED = "budget_exhausted"
+
+
+TurnFinishReason = FinishReason
+
+USER_TURN_STATUSES = frozenset({TurnStatus.COMPLETE})
+AGENT_TURN_STATUSES = frozenset(
+    {
+        TurnStatus.COMPLETE,
+        TurnStatus.PARTIAL,
+        TurnStatus.INTERRUPTED,
+        TurnStatus.FAILED,
+    }
+)
+
+
+class TurnKind(StrEnum):
+    USER_MESSAGE = "user_message"
+    AGENT_RUN = "agent_run"
+
+
+@dataclass(frozen=True, slots=True)
+class Turn:
+    id: TurnId
+    session_id: SessionId
+    author: TurnAuthor
+    text: str
+    created_at: datetime
+    parent_id: TurnId | None = None
+    branch: int = 0
+    frame_id: str | None = None
+    attachments: tuple[BlobRef, ...] = ()
+    status: TurnStatus = TurnStatus.COMPLETE
+    finish_reason: FinishReason | None = None
+    error_code: str | None = None
+    kind: TurnKind | None = None
+    owner: DynOwner = DynOwner.SHARED
+    sender_participant_id: str | None = None
+    target_participant_id: str | None = None
+    exchange_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if not str(self.id):
+            raise ValueError("turn id must be non-empty")
+        if not str(self.session_id):
+            raise ValueError("turn session_id must be non-empty")
+        if not isinstance(self.author, TurnAuthor):
+            object.__setattr__(self, "author", TurnAuthor(self.author))
+        if self.status is None:
+            object.__setattr__(self, "status", TurnStatus.COMPLETE)
+        elif not isinstance(self.status, TurnStatus):
+            object.__setattr__(self, "status", TurnStatus(self.status))
+        if self.author is TurnAuthor.USER and self.status not in USER_TURN_STATUSES:
+            raise ValueError("user turn status must be complete")
+        if self.author is TurnAuthor.AGENT and self.status not in AGENT_TURN_STATUSES:
+            raise ValueError("invalid agent turn status")
+        default_kind = (
+            TurnKind.USER_MESSAGE if self.author is TurnAuthor.USER else TurnKind.AGENT_RUN
+        )
+        if self.kind is None:
+            resolved_kind = default_kind
+        elif not isinstance(self.kind, TurnKind):
+            resolved_kind = TurnKind(self.kind)
+        else:
+            resolved_kind = self.kind
+        if self.author is TurnAuthor.USER and resolved_kind is not TurnKind.USER_MESSAGE:
+            raise ValueError("user_message turn kind requires user author")
+        if self.author is TurnAuthor.AGENT and resolved_kind is not TurnKind.AGENT_RUN:
+            raise ValueError("agent_run turn kind requires agent author")
+        object.__setattr__(self, "kind", resolved_kind)
+        if self.owner is None:
+            resolved_owner = DynOwner.SHARED
+        elif isinstance(self.owner, DynOwner):
+            resolved_owner = self.owner
+        else:
+            try:
+                resolved_owner = DynOwner(self.owner)
+            except ValueError as error:
+                raise ValueError(f"invalid turn owner: {self.owner!r}") from error
+        object.__setattr__(self, "owner", resolved_owner)
+        default_sender = "user" if self.author is TurnAuthor.USER else "agent"
+        sender = (
+            default_sender if self.sender_participant_id is None else self.sender_participant_id
+        )
+        if (
+            not isinstance(sender, str)
+            or not sender.strip()
+            or sender != sender.strip()
+            or any(character.isspace() for character in sender)
+        ):
+            raise ValueError("turn sender_participant_id must be a non-empty id")
+        object.__setattr__(self, "sender_participant_id", sender)
+        for field_name, value in (
+            ("target_participant_id", self.target_participant_id),
+            ("exchange_id", self.exchange_id),
+        ):
+            if value is None:
+                continue
+            if (
+                not isinstance(value, str)
+                or not value.strip()
+                or value != value.strip()
+                or any(character.isspace() for character in value)
+            ):
+                raise ValueError(f"turn {field_name} must be a non-empty id or None")
+        if not isinstance(self.text, str):
+            raise ValueError("turn text must be a string")
+        if self.status is TurnStatus.COMPLETE and not self.text.strip():
+            raise ValueError("complete turn text must be non-empty")
+        if self.created_at.tzinfo is None or self.created_at.utcoffset() is None:
+            raise ValueError("turn created_at must be timezone-aware")
+        object.__setattr__(self, "created_at", self.created_at.astimezone(UTC))
+        if self.finish_reason is not None and not isinstance(self.finish_reason, FinishReason):
+            object.__setattr__(self, "finish_reason", FinishReason(self.finish_reason))
+        if self.error_code is not None and (
+            not isinstance(self.error_code, str) or not self.error_code.strip()
+        ):
+            raise ValueError("turn error_code must be non-empty string or None")
+        if self.parent_id == self.id:
+            raise ValueError("turn cannot be its own parent")
+        if isinstance(self.branch, bool) or not isinstance(self.branch, int) or self.branch < 0:
+            raise ValueError("turn branch must be a non-negative integer")
+        if self.author is TurnAuthor.AGENT and self.frame_id is None:
+            raise ValueError("agent turn requires frame_id")
+        if self.author is TurnAuthor.USER and self.frame_id is not None:
+            raise ValueError("user turn cannot carry frame_id")
+        attachments = () if self.attachments is None else tuple(self.attachments)
+        for attachment in attachments:
+            if not isinstance(attachment, BlobRef):
+                raise ValueError("turn attachments must contain BlobRef")
+        object.__setattr__(self, "attachments", attachments)
+
+    @property
+    def address(self) -> Address:
+        return turn_address(self.id)
+
+    @property
+    def is_shared_owner(self) -> bool:
+        return self.owner.is_shared
+
+    @property
+    def owner_participant_id(self) -> str | None:
+        return self.owner.participant_id
+
+
+# ------------------------------------------------------------------ dyn
+class DynAuthor(StrEnum):
+    AGENT = "agent"
+    FALLBACK = "fallback"
+
+
+class DynStatus(StrEnum):
+    """Статус dyn-выжимки (ADR-0011)."""
+
+    ACTIVE = "active"
+    COMPLETE = "complete"
+    OK = "ok"
+    PARTIAL = "partial"
+    STALE = "stale"
+    SUPERSEDED = "superseded"
+    UNKNOWN = "unknown"
+
+
+DYN_APPLICABLE_STATUSES = frozenset({DynStatus.ACTIVE, DynStatus.COMPLETE, DynStatus.OK})
 
 
 @dataclass(frozen=True, slots=True)
@@ -765,6 +832,7 @@ __all__ = [
     "TURN_USER",
     "Turn",
     "TurnAuthor",
+    "TurnKind",
     "TurnStatus",
     "FinishReason",
     "TurnFinishReason",
