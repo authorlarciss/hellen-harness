@@ -44,7 +44,7 @@ from hellen_harness.beta.public.sessions import SessionService
 from hellen_harness.beta.public.summaries import SummaryRepository
 from hellen_harness.beta.public.tool_description import ToolDescriptionGenerator
 from hellen_harness.beta.public.tool_loop import DEFAULT_MAX_RESULT_TOKENS, ToolLoop
-from hellen_harness.beta.public.tools import ToolDispatcher, ToolRegistry
+from hellen_harness.beta.public.tools import ToolAuditSink, ToolDispatcher, ToolRegistry
 from hellen_harness.beta.public.usage import UsageRepository
 from hellen_harness.delta.public import AgentResolver, IResponder, ISessionLeaseBackend
 from hellen_harness.psi.contracts.alpha import ImageBackend, IModelProvider, WebSearchProvider
@@ -81,6 +81,7 @@ async def build_runtime(
     description_generator: ToolDescriptionGenerator | None = None,
     max_result_tokens: int | None = DEFAULT_MAX_RESULT_TOKENS,
     web_search_provider: WebSearchProvider | None = None,
+    audit_sink: ToolAuditSink | None = None,
     clock: Callable[[], datetime] = _clock,
 ) -> AgentRuntime:
     """Собрать рантайм; схема ролей дополняется при первом запуске."""
@@ -128,6 +129,7 @@ async def build_runtime(
         or browser_tool is not None
         or description_generator is not None
         or web_search_provider is not None
+        or audit_sink is not None
     )
 
     def _builtin_tools() -> list[object]:
@@ -203,6 +205,7 @@ async def build_runtime(
             dispatcher = ToolDispatcher(
                 tool_registry,
                 approval_gate=HarnessApprovalGate(approvals, policy),
+                audit_sink=audit_sink,
             )
         if model_provider is None:
             if model_registry is not None:
