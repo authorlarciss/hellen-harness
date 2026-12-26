@@ -22,6 +22,7 @@ from hellen_harness.psi.contracts.alpha import (
     SessionProfile,
     Summary,
     Turn,
+    TurnStatus,
 )
 from hellen_harness.psi.contracts.iota import line_hash
 
@@ -37,6 +38,21 @@ def _text(entity: Entity, axis: str) -> str:
 def _tools(entity: Entity) -> str:
     values = entity.facets.get("tool", ())
     return ", ".join(value.value for value in values if isinstance(value, CategoricalValue))
+
+
+def _turn_meta_suffix(turn: Turn) -> str:
+    parts: list[str] = []
+    if (
+        turn.status is not TurnStatus.COMPLETE
+        or turn.finish_reason is not None
+        or turn.error_code is not None
+    ):
+        parts.append(f"status={turn.status.value}")
+    if turn.finish_reason is not None:
+        parts.append(f"finish_reason={turn.finish_reason.value}")
+    if turn.error_code is not None:
+        parts.append(f"error_code={turn.error_code}")
+    return f" [{' '.join(parts)}]" if parts else ""
 
 
 def _number(entity: Entity, axis: str) -> str:
@@ -164,6 +180,9 @@ def assemble_prompt(
                 index = id_to_index.get(item.static_turn_id)
                 if index is None:
                     continue
+                # Non-complete/interrupted turns are never covered by active dyn.
+                if history[index].status is not TurnStatus.COMPLETE:
+                    continue
                 # Legacy per-turn summaries keep compatibility regardless of covers.
                 if index < tail_start:
                     per_turn_candidates[index] = item
@@ -175,6 +194,11 @@ def assemble_prompt(
             if item.covers_from != start_index or item.covers_to != end_index:
                 continue
             if end_index >= tail_start:
+                continue
+            if any(
+                history[pos].status is not TurnStatus.COMPLETE
+                for pos in range(start_index, end_index + 1)
+            ):
                 continue
             range_candidates.append((start_index, end_index, item))
         entries: list[tuple[set[int], str, object]] = []
@@ -218,9 +242,9 @@ def assemble_prompt(
         if dyn_per_turn_summary is not None:
             lines.append(f"{turn.author.value} [summary]: {dyn_per_turn_summary.text}")
         else:
-            lines.append(f"{turn.author.value}: {turn.text}")
+            lines.append(f"{turn.author.value}: {turn.text}{_turn_meta_suffix(turn)}")
         index += 1
-    lines.extend(("current user:", user_turn.text))
+    lines.extend(("current user:", f"{user_turn.text}{_turn_meta_suffix(user_turn)}"))
     return "\n".join(lines)
 
 
@@ -265,7 +289,7 @@ def assemble_range_prompt(
     for index, turn in enumerate(line):
         if index == start:
             lines.append("[[SELECTED START]]")
-        lines.append(f"{index}:{turn.author.value}: {turn.text}")
+        lines.append(f"{index}:{turn.author.value}: {turn.text}{_turn_meta_suffix(turn)}")
         if index == end:
             lines.append("[[SELECTED END]]")
     lines.extend(

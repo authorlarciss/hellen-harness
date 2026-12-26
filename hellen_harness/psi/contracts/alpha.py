@@ -107,6 +107,7 @@ from hellen_harness.alpha.public import (
     resolve_tool_step_description as resolve_tool_step_description,
 )
 from hellen_harness.alpha.public import serialize_blocks as serialize_blocks
+from hellen_harness.alpha.public.model import AGENT_TURN_STATUSES as AGENT_TURN_STATUSES
 from hellen_harness.alpha.public.model import ATTACHMENT as ATTACHMENT
 from hellen_harness.alpha.public.model import BUILTIN_KINDS as BUILTIN_KINDS
 from hellen_harness.alpha.public.model import DYN as DYN
@@ -122,6 +123,7 @@ from hellen_harness.alpha.public.model import SESSION_CREATED as SESSION_CREATED
 from hellen_harness.alpha.public.model import TURN_AGENT as TURN_AGENT
 from hellen_harness.alpha.public.model import TURN_KINDS as TURN_KINDS
 from hellen_harness.alpha.public.model import TURN_USER as TURN_USER
+from hellen_harness.alpha.public.model import USER_TURN_STATUSES as USER_TURN_STATUSES
 from hellen_harness.alpha.public.model import Budget as Budget
 from hellen_harness.alpha.public.model import ClientId as ClientId
 from hellen_harness.alpha.public.model import ContextMode as ContextMode
@@ -133,6 +135,7 @@ from hellen_harness.alpha.public.model import DynTurn as DynTurn
 from hellen_harness.alpha.public.model import Effect as Effect
 from hellen_harness.alpha.public.model import EffectId as EffectId
 from hellen_harness.alpha.public.model import EffectKind as EffectKind
+from hellen_harness.alpha.public.model import FinishReason as FinishReason
 from hellen_harness.alpha.public.model import Lease as Lease
 from hellen_harness.alpha.public.model import LeaseEvent as LeaseEvent
 from hellen_harness.alpha.public.model import LeaseMismatchError as LeaseMismatchError
@@ -152,7 +155,9 @@ from hellen_harness.alpha.public.model import Summary as Summary
 from hellen_harness.alpha.public.model import SummaryId as SummaryId
 from hellen_harness.alpha.public.model import Turn as Turn
 from hellen_harness.alpha.public.model import TurnAuthor as TurnAuthor
+from hellen_harness.alpha.public.model import TurnFinishReason as TurnFinishReason
 from hellen_harness.alpha.public.model import TurnId as TurnId
+from hellen_harness.alpha.public.model import TurnStatus as TurnStatus
 from hellen_harness.alpha.public.model import UnknownSessionError as UnknownSessionError
 from hellen_harness.alpha.public.model import UnknownSummaryError as UnknownSummaryError
 from hellen_harness.alpha.public.model import is_builtin as is_builtin
@@ -161,6 +166,11 @@ from hellen_harness.alpha.public.model import summary_address as summary_address
 from hellen_harness.alpha.public.model import turn_address as turn_address
 
 __all__ = [
+    "USER_TURN_STATUSES",
+    "AGENT_TURN_STATUSES",
+    "TurnFinishReason",
+    "FinishReason",
+    "TurnStatus",
     "GrantAuditEvent",
     "GrantAuditEventType",
     "GrantScope",

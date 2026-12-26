@@ -180,8 +180,14 @@ from hellen_harness.beta.public.web_tools import WebFetchError as WebFetchError
 from hellen_harness.beta.public.web_tools import WebFetchTool as WebFetchTool
 from hellen_harness.beta.public.web_tools import WebSearchError as WebSearchError
 from hellen_harness.beta.public.web_tools import WebSearchTool as WebSearchTool
+from hellen_harness.psi.contracts.alpha import FinishReason as FinishReason
+from hellen_harness.psi.contracts.alpha import TurnFinishReason as TurnFinishReason
+from hellen_harness.psi.contracts.alpha import TurnStatus as TurnStatus
 
 __all__ = [
+    "TurnFinishReason",
+    "FinishReason",
+    "TurnStatus",
     "browser_host_allowed",
     "make_route_handler",
     "validate_browser_url",

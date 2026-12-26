@@ -22,6 +22,7 @@ from hellen_harness.psi.contracts.alpha import (
     DynId,
     DynStatus,
     DynTurn,
+    FinishReason,
     Lease,
     LogRecord,
     ResponderReply,
@@ -35,6 +36,7 @@ from hellen_harness.psi.contracts.alpha import (
     Turn,
     TurnAuthor,
     TurnId,
+    TurnStatus,
 )
 
 
@@ -79,6 +81,9 @@ class ISessionLog(Protocol):
         parent_id: TurnId | None = None,
         frame_id: str | None = None,
         attachments: tuple[BlobRef, ...] = (),
+        status: TurnStatus | str = TurnStatus.COMPLETE,
+        finish_reason: FinishReason | str | None = None,
+        error_code: str | None = None,
     ) -> Turn: ...
 
     async def append_steps(

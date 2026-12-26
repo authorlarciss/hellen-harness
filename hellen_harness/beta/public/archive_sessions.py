@@ -36,6 +36,7 @@ from hellen_harness.psi.contracts.alpha import (
     DynId,
     DynStatus,
     DynTurn,
+    FinishReason,
     Session,
     SessionId,
     SessionProfile,
@@ -46,6 +47,7 @@ from hellen_harness.psi.contracts.alpha import (
     Turn,
     TurnAuthor,
     TurnId,
+    TurnStatus,
 )
 
 SESSION_KIND = Kind("hellen.agent.session")
@@ -473,11 +475,12 @@ class ArchiveSessionStore:
         facets: dict[str, tuple[FacetValue, ...]] = {
             "hellen.agent.turn_session": (ReferenceValue(target=EntityId(str(turn.session_id))),),
             "hellen.agent.turn_author": (CategoricalValue(value=author),),
-            "hellen.agent.turn_text": (TextValue(value=turn.text),),
             "hellen.agent.turn_seq": (MeasurableValue(value=float(seq)),),
             "hellen.agent.turn_branch": (TextValue(value=str(turn.branch)),),
             "hellen.agent.turn_created_at": (DateValue(value=_ms(turn.created_at)),),
         }
+        if turn.text.strip():
+            facets["hellen.agent.turn_text"] = (TextValue(value=turn.text),)
         if turn.parent_id is not None:
             facets["hellen.agent.turn_parent"] = (
                 ReferenceValue(target=EntityId(str(turn.parent_id))),
@@ -499,6 +502,13 @@ class ArchiveSessionStore:
                     )
                 ),
             )
+        facets["hellen.agent.turn_status"] = (CategoricalValue(value=turn.status.value),)
+        if turn.finish_reason is not None:
+            facets["hellen.agent.turn_finish_reason"] = (
+                CategoricalValue(value=turn.finish_reason.value),
+            )
+        if turn.error_code is not None:
+            facets["hellen.agent.turn_error_code"] = (TextValue(value=turn.error_code),)
         actor = Actor.USER if turn.author is TurnAuthor.USER else Actor.AGENT
         return Entity(
             id=EntityId(str(turn.id)),
@@ -511,12 +521,30 @@ class ArchiveSessionStore:
     def _turn_from_entity(self, entity: Entity) -> Turn:
         session_text = _reference(entity, "hellen.agent.turn_session")
         author = _categorical(entity, "hellen.agent.turn_author")
-        text = _text(entity, "hellen.agent.turn_text")
         created_at = _date(entity, "hellen.agent.turn_created_at")
-        if session_text is None or author is None or text is None or created_at is None:
+        status_text = _categorical(entity, "hellen.agent.turn_status") or TurnStatus.COMPLETE.value
+        try:
+            status = TurnStatus(status_text)
+        except ValueError as error:
+            raise ArchiveSessionStoreError(f"turn {entity.id!r}: invalid status") from error
+        text = _text(entity, "hellen.agent.turn_text")
+        if text is None:
+            if status is TurnStatus.COMPLETE:
+                raise ArchiveSessionStoreError(f"turn {entity.id!r}: missing required axes")
+            text = ""
+        if session_text is None or author is None or created_at is None:
             raise ArchiveSessionStoreError(f"turn {entity.id!r}: missing required axes")
         branch_text = _text(entity, "hellen.agent.turn_branch") or "0"
         parent_text = _reference(entity, "hellen.agent.turn_parent")
+        finish_text = _categorical(entity, "hellen.agent.turn_finish_reason")
+        finish_reason: FinishReason | None = None
+        if finish_text is not None:
+            try:
+                finish_reason = FinishReason(finish_text)
+            except ValueError as error:
+                raise ArchiveSessionStoreError(
+                    f"turn {entity.id!r}: invalid finish_reason"
+                ) from error
         return Turn(
             id=TurnId(str(entity.id)),
             session_id=SessionId(session_text),
@@ -527,6 +555,9 @@ class ArchiveSessionStore:
             branch=int(branch_text),
             frame_id=_text(entity, "hellen.agent.turn_frame_id"),
             attachments=_attachments_from_text(_text(entity, "hellen.agent.turn_attachments")),
+            status=status,
+            finish_reason=finish_reason,
+            error_code=_text(entity, "hellen.agent.turn_error_code"),
         )
 
     def _dyn_entity(self, dyn: DynTurn) -> Entity:

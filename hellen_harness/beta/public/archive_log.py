@@ -25,6 +25,7 @@ from hellen_harness.psi.contracts.alpha import (
     DynId,
     DynStatus,
     DynTurn,
+    FinishReason,
     Lease,
     LeaseMismatchError,
     LogRecord,
@@ -35,6 +36,7 @@ from hellen_harness.psi.contracts.alpha import (
     Turn,
     TurnAuthor,
     TurnId,
+    TurnStatus,
     UnknownSessionError,
 )
 from hellen_harness.psi.contracts.delta import ISessionLeaseBackend
@@ -118,6 +120,13 @@ class ArchiveSessionLog:
                             }
                             for ref in turn.attachments
                         ],
+                        "status": turn.status.value,
+                        **(
+                            {"finish_reason": turn.finish_reason.value}
+                            if turn.finish_reason is not None
+                            else {}
+                        ),
+                        **({"error_code": turn.error_code} if turn.error_code is not None else {}),
                     },
                 )
             )
@@ -193,9 +202,22 @@ class ArchiveSessionLog:
         parent_id: TurnId | None = None,
         frame_id: str | None = None,
         attachments: tuple[BlobRef, ...] = (),
+        status: TurnStatus | str = TurnStatus.COMPLETE,
+        finish_reason: FinishReason | str | None = None,
+        error_code: str | None = None,
     ) -> Turn:
         self._require_lease(session_id, client_id)
         history = await self._store.history(session_id)
+        resolved_status = status if isinstance(status, TurnStatus) else TurnStatus(status)
+        resolved_finish = (
+            None
+            if finish_reason is None
+            else (
+                finish_reason
+                if isinstance(finish_reason, FinishReason)
+                else FinishReason(finish_reason)
+            )
+        )
         turn = Turn(
             id=new_turn_id(),
             session_id=session_id,
@@ -206,6 +228,9 @@ class ArchiveSessionLog:
             branch=next_branch(history, parent_id),
             frame_id=frame_id,
             attachments=attachments,
+            status=resolved_status,
+            finish_reason=resolved_finish,
+            error_code=error_code,
         )
         return await self._store.append_turn(turn)
 

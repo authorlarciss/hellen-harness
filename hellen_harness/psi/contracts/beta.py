@@ -2,6 +2,9 @@
 
 from hellen_harness.alpha.public.image import ImageBackend as ImageBackend
 from hellen_harness.alpha.public.image import ImageBackendError as ImageBackendError
+from hellen_harness.alpha.public.model import FinishReason as FinishReason
+from hellen_harness.alpha.public.model import TurnFinishReason as TurnFinishReason
+from hellen_harness.alpha.public.model import TurnStatus as TurnStatus
 from hellen_harness.alpha.public.models import MODEL_CONTRACT as MODEL_CONTRACT
 from hellen_harness.alpha.public.models import MODEL_CONTRACT_RANGE as MODEL_CONTRACT_RANGE
 from hellen_harness.alpha.public.models import MODEL_ENTRY_GROUP as MODEL_ENTRY_GROUP
@@ -206,6 +209,9 @@ from hellen_harness.delta.public import ForgeImageBackend as ForgeImageBackend
 from hellen_harness.delta.public import HttpModelProvider as HttpModelProvider
 
 __all__ = [
+    "TurnFinishReason",
+    "FinishReason",
+    "TurnStatus",
     "browser_host_allowed",
     "make_route_handler",
     "validate_browser_url",

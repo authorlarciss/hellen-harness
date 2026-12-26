@@ -53,6 +53,11 @@ from hellen_harness.alpha.public.identity import ModelBinding as ModelBinding
 from hellen_harness.alpha.public.identity import SessionProfile as SessionProfile
 from hellen_harness.alpha.public.image import ImageBackend as ImageBackend
 from hellen_harness.alpha.public.image import ImageBackendError as ImageBackendError
+from hellen_harness.alpha.public.model import AGENT_TURN_STATUSES as AGENT_TURN_STATUSES
+from hellen_harness.alpha.public.model import USER_TURN_STATUSES as USER_TURN_STATUSES
+from hellen_harness.alpha.public.model import FinishReason as FinishReason
+from hellen_harness.alpha.public.model import TurnFinishReason as TurnFinishReason
+from hellen_harness.alpha.public.model import TurnStatus as TurnStatus
 from hellen_harness.alpha.public.models import MODEL_CONTRACT as MODEL_CONTRACT
 from hellen_harness.alpha.public.models import MODEL_CONTRACT_RANGE as MODEL_CONTRACT_RANGE
 from hellen_harness.alpha.public.models import MODEL_ENTRY_GROUP as MODEL_ENTRY_GROUP
@@ -115,6 +120,11 @@ from hellen_harness.alpha.public.web import WebSearchItem as WebSearchItem
 from hellen_harness.alpha.public.web import WebSearchProvider as WebSearchProvider
 
 __all__ = [
+    "USER_TURN_STATUSES",
+    "AGENT_TURN_STATUSES",
+    "TurnFinishReason",
+    "FinishReason",
+    "TurnStatus",
     "GrantAuditEvent",
     "GrantAuditEventType",
     "GrantScope",

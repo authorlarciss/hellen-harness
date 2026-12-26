@@ -145,6 +145,19 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
     AxisDefinition(name="turn_frame_id", kind=AxisKind.TEXT),
     AxisDefinition(name="turn_created_at", kind=AxisKind.DATE, sortable=True),
     AxisDefinition(name="turn_attachments", kind=AxisKind.TEXT),
+    AxisDefinition(
+        name="turn_status",
+        kind=AxisKind.CATEGORICAL,
+        strict=True,
+        values=("complete", "partial", "interrupted", "failed"),
+    ),
+    AxisDefinition(
+        name="turn_finish_reason",
+        kind=AxisKind.CATEGORICAL,
+        strict=True,
+        values=("stop", "max_output", "interrupted", "error", "budget_exhausted"),
+    ),
+    AxisDefinition(name="turn_error_code", kind=AxisKind.TEXT),
     # Step
     AxisDefinition(
         name="step_session",

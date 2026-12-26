@@ -19,6 +19,7 @@ from hellen_harness.psi.contracts.alpha import (
     Effect,
     EffectId,
     EffectKind,
+    FinishReason,
     LogRecord,
     Pin,
     PinAuthor,
@@ -27,6 +28,7 @@ from hellen_harness.psi.contracts.alpha import (
     Turn,
     TurnAuthor,
     TurnId,
+    TurnStatus,
 )
 
 FALLBACK_LIMIT = 400
@@ -42,11 +44,27 @@ def _text(payload: dict[str, Any], key: str) -> str:
 def turn_from(record: LogRecord, session_id: SessionId) -> Turn:
     payload = record.payload
     try:
+        raw_text = payload.get("text")
+        if not isinstance(raw_text, str):
+            raise ValueError("payload field 'text' must be a string")
+        status_raw = payload.get("status", TurnStatus.COMPLETE.value)
+        status = status_raw if isinstance(status_raw, TurnStatus) else TurnStatus(str(status_raw))
+        finish_raw = payload.get("finish_reason")
+        finish_reason: FinishReason | None = None
+        if finish_raw is not None:
+            finish_reason = (
+                finish_raw
+                if isinstance(finish_raw, FinishReason)
+                else FinishReason(str(finish_raw))
+            )
+        raw_error = payload.get("error_code")
+        if raw_error is not None and (not isinstance(raw_error, str) or not raw_error.strip()):
+            raise ValueError("payload field 'error_code' must be non-empty string")
         return Turn(
             id=TurnId(_text(payload, "turn_id")),
             session_id=session_id,
             author=TurnAuthor(_text(payload, "author")),
-            text=_text(payload, "text"),
+            text=raw_text,
             parent_id=(
                 None if payload.get("parent_id") is None else TurnId(str(payload["parent_id"]))
             ),
@@ -54,6 +72,9 @@ def turn_from(record: LogRecord, session_id: SessionId) -> Turn:
             frame_id=None if payload.get("frame_id") is None else str(payload["frame_id"]),
             created_at=record.at,
             attachments=_attachments_from_payload(payload.get("attachments")),
+            status=status,
+            finish_reason=finish_reason,
+            error_code=raw_error,
         )
     except (TypeError, ValueError) as error:
         from hellen_harness.psi.contracts.alpha import RecordDecodeError

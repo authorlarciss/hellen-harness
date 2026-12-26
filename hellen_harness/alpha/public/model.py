@@ -182,6 +182,34 @@ class TurnAuthor(StrEnum):
     AGENT = "agent"
 
 
+class TurnStatus(StrEnum):
+    COMPLETE = "complete"
+    PARTIAL = "partial"
+    INTERRUPTED = "interrupted"
+    FAILED = "failed"
+
+
+class FinishReason(StrEnum):
+    STOP = "stop"
+    MAX_OUTPUT = "max_output"
+    INTERRUPTED = "interrupted"
+    ERROR = "error"
+    BUDGET_EXHAUSTED = "budget_exhausted"
+
+
+TurnFinishReason = FinishReason
+
+USER_TURN_STATUSES = frozenset({TurnStatus.COMPLETE})
+AGENT_TURN_STATUSES = frozenset(
+    {
+        TurnStatus.COMPLETE,
+        TurnStatus.PARTIAL,
+        TurnStatus.INTERRUPTED,
+        TurnStatus.FAILED,
+    }
+)
+
+
 @dataclass(frozen=True, slots=True)
 class Turn:
     id: TurnId
@@ -193,19 +221,38 @@ class Turn:
     branch: int = 0
     frame_id: str | None = None
     attachments: tuple[BlobRef, ...] = ()
+    status: TurnStatus = TurnStatus.COMPLETE
+    finish_reason: FinishReason | None = None
+    error_code: str | None = None
 
     def __post_init__(self) -> None:
         if not str(self.id):
             raise ValueError("turn id must be non-empty")
         if not str(self.session_id):
             raise ValueError("turn session_id must be non-empty")
-        if not self.text.strip():
-            raise ValueError("turn text must be non-empty")
+        if not isinstance(self.author, TurnAuthor):
+            object.__setattr__(self, "author", TurnAuthor(self.author))
+        if self.status is None:
+            object.__setattr__(self, "status", TurnStatus.COMPLETE)
+        elif not isinstance(self.status, TurnStatus):
+            object.__setattr__(self, "status", TurnStatus(self.status))
+        if self.author is TurnAuthor.USER and self.status not in USER_TURN_STATUSES:
+            raise ValueError("user turn status must be complete")
+        if self.author is TurnAuthor.AGENT and self.status not in AGENT_TURN_STATUSES:
+            raise ValueError("invalid agent turn status")
+        if not isinstance(self.text, str):
+            raise ValueError("turn text must be a string")
+        if self.status is TurnStatus.COMPLETE and not self.text.strip():
+            raise ValueError("complete turn text must be non-empty")
         if self.created_at.tzinfo is None or self.created_at.utcoffset() is None:
             raise ValueError("turn created_at must be timezone-aware")
         object.__setattr__(self, "created_at", self.created_at.astimezone(UTC))
-        if not isinstance(self.author, TurnAuthor):
-            object.__setattr__(self, "author", TurnAuthor(self.author))
+        if self.finish_reason is not None and not isinstance(self.finish_reason, FinishReason):
+            object.__setattr__(self, "finish_reason", FinishReason(self.finish_reason))
+        if self.error_code is not None and (
+            not isinstance(self.error_code, str) or not self.error_code.strip()
+        ):
+            raise ValueError("turn error_code must be non-empty string or None")
         if self.parent_id == self.id:
             raise ValueError("turn cannot be its own parent")
         if isinstance(self.branch, bool) or not isinstance(self.branch, int) or self.branch < 0:
@@ -553,6 +600,11 @@ __all__ = [
     "TURN_USER",
     "Turn",
     "TurnAuthor",
+    "TurnStatus",
+    "FinishReason",
+    "TurnFinishReason",
+    "USER_TURN_STATUSES",
+    "AGENT_TURN_STATUSES",
     "TurnId",
     "UnknownSessionError",
     "UnknownSummaryError",
