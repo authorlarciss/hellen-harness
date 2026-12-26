@@ -50,6 +50,28 @@ from hellen_harness.beta.public.line_state import KIND_LINE as KIND_LINE
 from hellen_harness.beta.public.line_state import LINE_AXES as LINE_AXES
 from hellen_harness.beta.public.line_state import LineStateRepository as LineStateRepository
 from hellen_harness.beta.public.locks import SessionLeaseKeeper as SessionLeaseKeeper
+from hellen_harness.beta.public.mcp import DEFAULT_MCP_TIMEOUT_S as DEFAULT_MCP_TIMEOUT_S
+from hellen_harness.beta.public.mcp import MCP_PROTOCOL_VERSION as MCP_PROTOCOL_VERSION
+from hellen_harness.beta.public.mcp import McpClient as McpClient
+from hellen_harness.beta.public.mcp import McpError as McpError
+from hellen_harness.beta.public.mcp import McpNameCollisionError as McpNameCollisionError
+from hellen_harness.beta.public.mcp import McpNameError as McpNameError
+from hellen_harness.beta.public.mcp import McpProtocolError as McpProtocolError
+from hellen_harness.beta.public.mcp import McpRpcError as McpRpcError
+from hellen_harness.beta.public.mcp import McpServer as McpServer
+from hellen_harness.beta.public.mcp import MCPServerConfig as MCPServerConfig
+from hellen_harness.beta.public.mcp import McpServerConfig as McpServerConfig
+from hellen_harness.beta.public.mcp import McpServerNotAllowedError as McpServerNotAllowedError
+from hellen_harness.beta.public.mcp import MCPStdioClient as MCPStdioClient
+from hellen_harness.beta.public.mcp import McpStdioClient as McpStdioClient
+from hellen_harness.beta.public.mcp import McpTimeoutError as McpTimeoutError
+from hellen_harness.beta.public.mcp import MCPToolAdapter as MCPToolAdapter
+from hellen_harness.beta.public.mcp import McpToolAdapter as McpToolAdapter
+from hellen_harness.beta.public.mcp import McpToolInfo as McpToolInfo
+from hellen_harness.beta.public.mcp import McpUnavailableError as McpUnavailableError
+from hellen_harness.beta.public.mcp import normalize_mcp_name as normalize_mcp_name
+from hellen_harness.beta.public.mcp import normalize_mcp_segment as normalize_mcp_segment
+from hellen_harness.beta.public.mcp import normalize_mcp_tool_name as normalize_mcp_tool_name
 from hellen_harness.beta.public.models import ModelEntryPointLike as ModelEntryPointLike
 from hellen_harness.beta.public.models import ModelRegistration as ModelRegistration
 from hellen_harness.beta.public.models import ModelRegistry as ModelRegistry
@@ -139,6 +161,28 @@ from hellen_harness.beta.public.web_tools import WebSearchError as WebSearchErro
 from hellen_harness.beta.public.web_tools import WebSearchTool as WebSearchTool
 
 __all__ = [
+    "normalize_mcp_tool_name",
+    "normalize_mcp_segment",
+    "normalize_mcp_name",
+    "McpUnavailableError",
+    "McpToolInfo",
+    "McpToolAdapter",
+    "McpTimeoutError",
+    "McpStdioClient",
+    "McpServerNotAllowedError",
+    "McpServerConfig",
+    "McpServer",
+    "McpRpcError",
+    "McpProtocolError",
+    "McpNameError",
+    "McpNameCollisionError",
+    "McpError",
+    "McpClient",
+    "MCPServerConfig",
+    "MCPToolAdapter",
+    "MCPStdioClient",
+    "MCP_PROTOCOL_VERSION",
+    "DEFAULT_MCP_TIMEOUT_S",
     "ToolGrant",
     "GrantScope",
     "GrantAuditEventType",

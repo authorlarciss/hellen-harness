@@ -74,6 +74,7 @@ class ToolSpec:
     idempotent: bool = False
     description_required: bool = False
     destructive: bool = False
+    metadata: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         _validate_name(self.name, what="tool")
@@ -90,6 +91,9 @@ class ToolSpec:
             raise ValueError("tool description_required must be bool")
         if not isinstance(self.destructive, bool):
             raise ValueError("tool destructive must be bool")
+        if not isinstance(self.metadata, Mapping):
+            raise ValueError("tool metadata must be an object")
+        object.__setattr__(self, "metadata", dict(self.metadata))
         object.__setattr__(self, "scopes", _validate_scopes(self.scopes))
         if self.timeout_s is not None:
             if (
@@ -122,6 +126,7 @@ class ToolManifest:
     idempotent: bool = False
     description_required: bool = False
     destructive: bool = False
+    metadata: dict[str, Any] = field(default_factory=dict)
     requires_contract: str = TOOL_CONTRACT_RANGE
     tools: tuple[ToolSpec, ...] = ()
     version: str = "1"
@@ -130,6 +135,9 @@ class ToolManifest:
         _validate_name(self.name, what="tool manifest")
         if not isinstance(self.requires_contract, str) or not self.requires_contract.strip():
             raise ValueError("tool requires_contract must be non-empty")
+        if not isinstance(self.metadata, Mapping):
+            raise ValueError("tool metadata must be an object")
+        object.__setattr__(self, "metadata", dict(self.metadata))
         if not isinstance(self.version, str) or not self.version.strip():
             raise ValueError("tool version must be non-empty")
         tools = tuple(self.tools)
@@ -156,6 +164,7 @@ class ToolManifest:
             idempotent=self.idempotent,
             description_required=self.description_required,
             destructive=self.destructive,
+            metadata=self.metadata,
         )
         object.__setattr__(self, "description", spec.description)
         object.__setattr__(self, "input_schema", spec.input_schema)
@@ -180,6 +189,7 @@ class ToolManifest:
                 idempotent=self.idempotent,
                 description_required=self.description_required,
                 destructive=self.destructive,
+                metadata=self.metadata,
             ),
         )
 

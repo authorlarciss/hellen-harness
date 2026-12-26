@@ -170,6 +170,7 @@ def _manifest_from_spec(spec: ToolSpec) -> ToolManifest:
         idempotent=spec.idempotent,
         description_required=spec.description_required,
         destructive=spec.destructive,
+        metadata=spec.metadata,
     )
 
 
@@ -185,6 +186,7 @@ def _manifest_from_mapping(data: Mapping[str, Any]) -> ToolManifest:
         "idempotent",
         "description_required",
         "destructive",
+        "metadata",
         "requires_contract",
         "tools",
         "version",
@@ -250,6 +252,16 @@ def discover_tools(
             return
         specs = manifest.specs
         names = [spec.name for spec in specs]
+        if any(name.startswith("mcp.") for name in names) and not getattr(
+            loaded, "is_mcp_adapter", False
+        ):
+            rejected.append(
+                RejectedToolPlugin(
+                    plugin_name,
+                    "mcp. namespace is reserved for MCPToolAdapter",
+                )
+            )
+            return
         if any(name in seen_tools for name in names) or len(set(names)) != len(names):
             rejected.append(RejectedToolPlugin(plugin_name, "duplicate tool name"))
             return
@@ -313,6 +325,7 @@ class ToolRegistry:
         shell_sandbox: SandboxBackend | None = None,
         shell_root: Path | str | None = None,
         sandbox: SandboxBackend | None = None,
+        mcp_adapters: Iterable[Any] = (),
     ) -> None:
         if shell_sandbox is not None and sandbox is not None:
             raise ValueError("pass shell_sandbox or sandbox, not both")
@@ -327,6 +340,8 @@ class ToolRegistry:
             all_builtins.append(ImageEditTool(blob_store, resolved_backend))
         if resolved_shell_sandbox is not None:
             all_builtins.append(ShellExecTool(shell_root, sandbox=resolved_shell_sandbox))
+        self._mcp_adapters = tuple(mcp_adapters)
+        all_builtins.extend(self._mcp_adapters)
         self._state = discover_tools(
             entry_points_iter,
             core_contract=core_contract,
@@ -348,6 +363,18 @@ class ToolRegistry:
 
     def list_tools(self) -> tuple[ToolSpec, ...]:
         return self.tools
+
+    @property
+    def mcp_adapters(self) -> tuple[Any, ...]:
+        return self._mcp_adapters
+
+    async def aclose(self) -> None:
+        for adapter in self._mcp_adapters:
+            close = getattr(adapter, "close", None)
+            if callable(close):
+                result = close()
+                if inspect.isawaitable(result):
+                    await result
 
     @property
     def manifests(self) -> tuple[ToolManifest, ...]:
@@ -373,6 +400,39 @@ class ToolRegistry:
 
     def __len__(self) -> int:
         return len(self._by_name)
+
+    @classmethod
+    async def from_mcp(
+        cls,
+        servers: Iterable[Any],
+        *,
+        allowed_servers: Iterable[str] | None = None,
+        timeout_s: float | None = None,
+        protocol_version: str | None = None,
+        client_factory: Any = None,
+        entry_points_iter: Iterable[EntryPointLike] | None = None,
+        core_contract: str = TOOL_CONTRACT,
+        builtins: Iterable[Any] = (),
+        **kwargs: Any,
+    ) -> ToolRegistry:
+        from hellen_harness.beta.public.mcp import McpToolAdapter
+
+        adapter = McpToolAdapter(
+            servers,
+            allowed_servers=allowed_servers,
+            timeout_s=timeout_s,
+            protocol_version=protocol_version,
+            client_factory=client_factory,
+        )
+        await adapter.discover()
+        registry = cls(
+            entry_points_iter,
+            core_contract=core_contract,
+            builtins=builtins,
+            mcp_adapters=(adapter,),
+            **kwargs,
+        )
+        return registry
 
 
 class ToolPolicy(Protocol):
