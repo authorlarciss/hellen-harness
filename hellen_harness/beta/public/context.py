@@ -80,6 +80,7 @@ def assemble_prompt(
     owner: DynOwner | str | None = None,
     participant_id: str | None = None,
     context_owner: DynOwner | str | None = None,
+    include_shared_dyn: bool = False,
 ) -> str:
     """Детерминированный текст: роль, пины, эффекты, история, запрос.
 
@@ -147,9 +148,12 @@ def assemble_prompt(
             "persona:",
             _text(role, "persona") or "-",
         ]
-    if pins:
+    visible_pins = tuple(
+        pin for pin in pins if pin.owner.is_shared or pin.owner == context_owner_resolved
+    )
+    if visible_pins:
         lines.append("pins:")
-        lines.extend(f"- {pin.text}" for pin in pins)
+        lines.extend(f"- {pin.text}" for pin in visible_pins)
     if effects:
         lines.append("effects:")
         for effect in effects:
@@ -180,6 +184,9 @@ def assemble_prompt(
     # Dyn range projection (ADR-0011): per-turn compatibility + whole-turn ranges.
     dyn_range_at: dict[int, tuple[DynTurn, int]] = {}
     dyn_per_turn_at: dict[int, DynTurn] = {}
+    shared_range_at: dict[int, str] = {}
+    shared_per_turn_at: dict[int, DynTurn] = {}
+    shared_skip: set[int] = set()
     if mode is ContextMode.DYNAMIC and dyn:
         id_to_index = {turn.id: index for index, turn in enumerate(history)}
         full_id_to_index = {turn.id: index for index, turn in enumerate(all_history)}
@@ -256,6 +263,115 @@ def assemble_prompt(
                     range_end - range_start + 1,
                 )
 
+    if (
+        mode is ContextMode.DYNAMIC
+        and dyn
+        and include_shared_dyn
+        and not context_owner_resolved.is_shared
+    ):
+        shared_history = tuple(turn for turn in all_history if turn.owner.is_shared)
+        shared_id_to_index = {turn.id: index for index, turn in enumerate(shared_history)}
+        visible_id_to_index = {turn.id: index for index, turn in enumerate(history)}
+        full_id_to_index = {turn.id: index for index, turn in enumerate(all_history)}
+        shared_owner_dyn = [item for item in dyn if item.owner.is_shared]
+        shared_superseded = {
+            str(item.supersedes) for item in shared_owner_dyn if item.supersedes is not None
+        }
+        shared_active = [
+            item
+            for item in shared_owner_dyn
+            if item.author is DynAuthor.AGENT
+            and item.status in DYN_APPLICABLE_STATUSES
+            and str(item.id) not in shared_superseded
+        ]
+        shared_per_turn_candidates: dict[int, DynTurn] = {}
+        shared_range_candidates: list[tuple[int, int, DynTurn]] = []
+        for item in sorted(shared_active, key=lambda entry: (entry.created_at, str(entry.id))):
+            start_turn = item.start_turn
+            end_turn = item.end_turn
+            if start_turn == end_turn:
+                shared_index = shared_id_to_index.get(item.static_turn_id)
+                if shared_index is None:
+                    continue
+                if shared_history[shared_index].status is not TurnStatus.COMPLETE:
+                    continue
+                visible_index = visible_id_to_index.get(item.static_turn_id)
+                if visible_index is None or visible_index >= tail_start:
+                    continue
+                shared_per_turn_candidates[visible_index] = item
+                continue
+            shared_start = shared_id_to_index.get(start_turn)
+            shared_end = shared_id_to_index.get(end_turn)
+            if shared_start is None or shared_end is None or shared_start > shared_end:
+                continue
+            full_start = full_id_to_index.get(start_turn)
+            full_end = full_id_to_index.get(end_turn)
+            visible_range = item.covers_from == shared_start and item.covers_to == shared_end
+            full_range = (
+                full_start is not None
+                and full_end is not None
+                and full_start <= full_end
+                and item.covers_from == full_start
+                and item.covers_to == full_end
+            )
+            if not (visible_range or full_range):
+                continue
+            covered_visible = [
+                index
+                for pos in range(shared_start, shared_end + 1)
+                for index in [visible_id_to_index.get(shared_history[pos].id)]
+                if index is not None
+            ]
+            if not covered_visible:
+                continue
+            if max(covered_visible) >= tail_start:
+                continue
+            if any(
+                shared_history[pos].status is not TurnStatus.COMPLETE
+                for pos in range(shared_start, shared_end + 1)
+            ):
+                continue
+            shared_range_candidates.append((shared_start, shared_end, item))
+        participant_covered: set[int] = set()
+        for start_index, (_, length) in dyn_range_at.items():
+            participant_covered.update(range(start_index, start_index + length))
+        participant_covered.update(dyn_per_turn_at)
+        shared_entries: list[tuple[set[int], str, object]] = []
+        for visible_index, item in shared_per_turn_candidates.items():
+            shared_entries.append(({visible_index}, "turn", (visible_index, item)))
+        for shared_start, shared_end, item in shared_range_candidates:
+            covered = {
+                index
+                for pos in range(shared_start, shared_end + 1)
+                for index in [visible_id_to_index.get(shared_history[pos].id)]
+                if index is not None
+            }
+            shared_entries.append((covered, "range", (covered, item)))
+        shared_invalid: set[int] = set()
+        for left in range(len(shared_entries)):
+            for right in range(left + 1, len(shared_entries)):
+                if shared_entries[left][0] & shared_entries[right][0]:
+                    shared_invalid.add(left)
+                    shared_invalid.add(right)
+        for entry_index, (coverage, kind, payload) in enumerate(shared_entries):
+            if entry_index in shared_invalid:
+                continue
+            if coverage & participant_covered:
+                continue
+            if kind == "turn":
+                turn_index, turn_item = cast(tuple[int, DynTurn], payload)
+                shared_per_turn_at[turn_index] = turn_item
+                shared_skip.add(turn_index)
+            else:
+                covered_indices, range_item = cast(tuple[set[int], DynTurn], payload)
+                if not covered_indices:
+                    continue
+                first_index = min(covered_indices)
+                if first_index in shared_range_at:
+                    continue
+                shared_range_at[first_index] = range_item.text
+                shared_skip.update(covered_indices)
+
     index = 0
     while index < len(history):
         if index in range_at:
@@ -268,10 +384,22 @@ def assemble_prompt(
             lines.append(f"[range summary]: {dyn_range_summary.text}")
             index += length
             continue
+        if index in shared_range_at:
+            lines.append(f"[range summary]: {shared_range_at[index]}")
+            index += 1
+            continue
         turn = history[index]
+        shared_turn_summary = shared_per_turn_at.get(index)
+        if shared_turn_summary is not None:
+            lines.append(f"{turn.author.value} [summary]: {shared_turn_summary.text}")
+            index += 1
+            continue
         dyn_per_turn_summary = dyn_per_turn_at.get(index)
         if dyn_per_turn_summary is not None:
             lines.append(f"{turn.author.value} [summary]: {dyn_per_turn_summary.text}")
+        elif index in shared_skip:
+            index += 1
+            continue
         else:
             lines.append(f"{turn.author.value}: {turn.text}{_turn_meta_suffix(turn)}")
         index += 1

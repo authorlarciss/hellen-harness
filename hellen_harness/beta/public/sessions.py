@@ -5,7 +5,9 @@ from __future__ import annotations
 import os
 import socket
 from collections.abc import AsyncIterator, Callable, Sequence
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from uuid import uuid4
 
 from hellen_alphabet.psi.contracts.alpha import Actor, Address
 from hellen_axis.psi.contracts.alpha import CategoricalValue, Entity
@@ -15,7 +17,7 @@ from hellen_harness.beta.public.approvals import ApprovalRepository
 from hellen_harness.beta.public.context import assemble_prompt
 from hellen_harness.beta.public.context_config import ContextConfigRepository
 from hellen_harness.beta.public.history import active_pins, effects_from, line, turns_from
-from hellen_harness.beta.public.identity import profile_from_entity
+from hellen_harness.beta.public.identity import profile_from_entity, role_from_entity
 from hellen_harness.beta.public.line_state import LineStateRepository
 from hellen_harness.beta.public.locks import SessionLeaseKeeper
 from hellen_harness.beta.public.policy import PolicyEngine
@@ -25,6 +27,7 @@ from hellen_harness.beta.public.summaries import SummaryRepository
 from hellen_harness.beta.public.tool_loop import ToolLoop
 from hellen_harness.beta.public.usage import UsageRepository
 from hellen_harness.psi.contracts.alpha import (
+    AgentRole,
     ApprovalRequiredError,
     ApprovalStatus,
     BlobRefBlock,
@@ -41,6 +44,12 @@ from hellen_harness.psi.contracts.alpha import (
     DynStatus,
     DynTurn,
     Effect,
+    Participant,
+    ParticipantDisabledError,
+    ParticipantKind,
+    ParticipantNotAgentError,
+    ParticipantNotFoundError,
+    ParticipantStatus,
     Pin,
     PolicyDeniedError,
     ResponderError,
@@ -63,6 +72,7 @@ from hellen_harness.psi.contracts.alpha import (
     Turn,
     TurnAuthor,
     TurnId,
+    TurnKind,
     UnknownSessionError,
     UserInputStep,
 )
@@ -135,6 +145,61 @@ def _user_blocks(
     return (TextBlock(prompt),) + tuple(BlobRefBlock(blob_ref=ref) for ref in attachments)
 
 
+@dataclass(frozen=True, slots=True)
+class _RunSelection:
+    participant: Participant | None
+    role: Entity
+    role_id: str
+    effective_profile: SessionProfile
+    run_session: Session
+    role_override: bool
+    role_identity: AgentRole | None
+    profile_arg: SessionProfile | None
+    exchange_id: str | None
+
+
+def _coalesce_participant_selection(
+    participant_id: str | None,
+    target_participant_id: str | None,
+) -> str | None:
+    if (
+        participant_id is not None
+        and target_participant_id is not None
+        and participant_id != target_participant_id
+    ):
+        raise ValueError("participant_id and target_participant_id differ")
+    selected = participant_id if participant_id is not None else target_participant_id
+    if selected is None:
+        return None
+    if (
+        not isinstance(selected, str)
+        or not selected.strip()
+        or selected != selected.strip()
+        or any(character.isspace() for character in selected)
+    ):
+        raise ValueError("participant_id must be a non-empty id without whitespace")
+    return selected
+
+
+def _resolve_exchange_id(
+    exchange_id: str | None,
+    *,
+    participant_selected: bool,
+) -> str | None:
+    if exchange_id is None:
+        return f"ex-{uuid4().hex}" if participant_selected else None
+    if (
+        not isinstance(exchange_id, str)
+        or not exchange_id.strip()
+        or exchange_id != exchange_id.strip()
+        or any(character.isspace() for character in exchange_id)
+    ):
+        raise ValueError("exchange_id must be a non-empty id without whitespace")
+    if not participant_selected:
+        raise ValueError("exchange_id requires participant_id")
+    return exchange_id
+
+
 class SessionService:
     """Создание сессии и один чат-цикл; запись — только держатель lease."""
 
@@ -176,6 +241,102 @@ class SessionService:
     @property
     def tool_loop(self) -> ToolLoop | None:
         return self._tool_loop
+
+    async def _select_run(
+        self,
+        session: Session,
+        *,
+        participant_id: str | None,
+        target_participant_id: str | None,
+        exchange_id: str | None,
+    ) -> _RunSelection:
+        selected_id = _coalesce_participant_selection(
+            participant_id,
+            target_participant_id,
+        )
+        participant: Participant | None = None
+        if selected_id is not None:
+            try:
+                participant = await self._log.get_participant(
+                    session.id,
+                    selected_id,
+                )
+            except UnknownSessionError as error:
+                raise SessionNotFoundError(f"session {session.id!r} not found") from error
+            if participant is None:
+                raise ParticipantNotFoundError(f"participant {selected_id!r} not found")
+            if participant.status is not ParticipantStatus.ACTIVE:
+                raise ParticipantDisabledError(f"participant {selected_id!r} is disabled")
+            if participant.kind is not ParticipantKind.AGENT:
+                raise ParticipantNotAgentError(f"participant {selected_id!r} is not an agent")
+        resolved_exchange = _resolve_exchange_id(
+            exchange_id,
+            participant_selected=participant is not None,
+        )
+        if participant is None:
+            role_id = _role_id(session)
+            role = await self._roles.get_role(role_id)
+            if role is None:
+                raise RoleNotFoundError(f"role {role_id!r} not found")
+            effective_profile = session.profile or profile_from_entity(role)
+            return _RunSelection(
+                participant=None,
+                role=role,
+                role_id=role_id,
+                effective_profile=effective_profile,
+                run_session=session,
+                role_override=False,
+                role_identity=None,
+                profile_arg=None,
+                exchange_id=None,
+            )
+        role_id = participant.role_id or _role_id(session)
+        role = await self._roles.get_role(role_id)
+        if role is None and participant.role_id is not None:
+            try:
+                parsed_role_id = Address.parse(participant.role_id).id
+            except ValueError:
+                parsed_role_id = None
+            if parsed_role_id is not None:
+                role = await self._roles.get_role(parsed_role_id)
+                if role is not None:
+                    role_id = parsed_role_id
+        if role is None:
+            raise RoleNotFoundError(f"role {role_id!r} not found")
+        if participant.profile_key is not None:
+            profile_role = await self._roles.get_role(participant.profile_key)
+            if profile_role is not None and str(profile_role.kind) == "role":
+                effective_profile = profile_from_entity(profile_role)
+            elif participant.role_id is not None:
+                effective_profile = profile_from_entity(role)
+            else:
+                effective_profile = session.profile or profile_from_entity(role)
+        elif participant.role_id is not None:
+            effective_profile = profile_from_entity(role)
+        else:
+            effective_profile = session.profile or profile_from_entity(role)
+        role_override = participant.role_id is not None or participant.profile_key is not None
+        run_session = (
+            replace(
+                session,
+                role=str(role.address),
+                role_rev=role.rev,
+                profile=effective_profile,
+            )
+            if role_override
+            else session
+        )
+        return _RunSelection(
+            participant=participant,
+            role=role,
+            role_id=role_id,
+            effective_profile=effective_profile,
+            run_session=run_session,
+            role_override=role_override,
+            role_identity=role_from_entity(role) if role_override else None,
+            profile_arg=effective_profile if role_override else None,
+            exchange_id=resolved_exchange,
+        )
 
     def _lease_keeper(self, session_id: SessionId, client_id: ClientId) -> SessionLeaseKeeper:
         return SessionLeaseKeeper(
@@ -279,6 +440,15 @@ class SessionService:
         settings: ContextSettings,
         summaries: tuple[Summary, ...],
         client_id: ClientId,
+        role_identity: AgentRole | None = None,
+        profile_arg: SessionProfile | None = None,
+        participant_id: str | None = None,
+        include_shared_dyn: bool = False,
+        turn_kind: TurnKind | None = None,
+        turn_owner: DynOwner | None = None,
+        sender_participant_id: str | None = None,
+        target_participant_id: str | None = None,
+        exchange_id: str | None = None,
     ) -> tuple[Turn, str]:
         prompt = assemble_prompt(
             session,
@@ -291,6 +461,10 @@ class SessionService:
             mode=settings.mode,
             raw_tail=settings.raw_tail,
             summaries=summaries,
+            role_identity=role_identity,
+            profile=profile_arg,
+            participant_id=participant_id,
+            include_shared_dyn=include_shared_dyn,
         )
         frame = frame_id(
             session_id=str(session.id),
@@ -323,6 +497,11 @@ class SessionService:
             client_id=client_id,
             parent_id=user_turn.id,
             frame_id=frame,
+            kind=turn_kind,
+            owner=turn_owner,
+            sender_participant_id=sender_participant_id,
+            target_participant_id=target_participant_id,
+            exchange_id=exchange_id,
         )
         if reply.usage is not None:
             await self._usage.record(session.id, agent_turn.id, reply.usage)
@@ -391,8 +570,26 @@ class SessionService:
         turn_id: TurnId,
         *,
         actor: Actor = Actor.USER,
+        participant_id: str | None = None,
+        target_participant_id: str | None = None,
+        exchange_id: str | None = None,
     ) -> ChatResult:
         session = await self.session(session_id)
+        selection = await self._select_run(
+            session,
+            participant_id=participant_id,
+            target_participant_id=target_participant_id,
+            exchange_id=exchange_id,
+        )
+        role_id = selection.role_id
+        role = selection.role
+        run_session = selection.run_session
+        is_participant = selection.participant is not None
+        participant_owner = (
+            DynOwner.participant(selection.participant.participant_id)
+            if selection.participant is not None
+            else None
+        )
         records = await self._log.read(session_id)
         turns = turns_from(records, session_id)
         target = next((turn for turn in turns if turn.id == turn_id), None)
@@ -403,11 +600,19 @@ class SessionService:
         user_turn = next((turn for turn in turns if turn.id == target.parent_id), None)
         if user_turn is None or user_turn.author is not TurnAuthor.USER:
             raise ValueError("regenerate parent must be a user turn")
-        role_id = _role_id(session)
-        role = await self._roles.get_role(role_id)
-        if role is None:
-            raise RoleNotFoundError(f"role {role_id!r} not found")
-        history = line(turns, tip=user_turn.parent_id) if user_turn.parent_id is not None else ()
+        history_full = (
+            line(turns, tip=user_turn.parent_id) if user_turn.parent_id is not None else ()
+        )
+        history = (
+            tuple(
+                turn
+                for turn in history_full
+                if participant_owner is not None
+                and (turn.owner.is_shared or turn.owner == participant_owner)
+            )
+            if is_participant
+            else history_full
+        )
         pins = active_pins(records, session_id)
         effects = effects_from(records, session_id)
         dyn = await self._log.dyn(session_id)
@@ -416,11 +621,14 @@ class SessionService:
         decision = await self._policy.decide(role, actor, session.budget)
         if not decision.allowed:
             raise PolicyDeniedError(f"role {role_id!r}: {decision.reason}")
+        resolved_exchange = selection.exchange_id
+        if is_participant and exchange_id is None and user_turn.exchange_id is not None:
+            resolved_exchange = user_turn.exchange_id
 
         client_id = new_client_id()
         async with self._lease_keeper(session_id, client_id):
             agent_turn, frame = await self._generate(
-                session,
+                run_session if is_participant else session,
                 role,
                 history,
                 user_turn,
@@ -430,6 +638,23 @@ class SessionService:
                 settings=settings,
                 summaries=summaries,
                 client_id=client_id,
+                role_identity=selection.role_identity,
+                profile_arg=selection.profile_arg,
+                participant_id=(
+                    selection.participant.participant_id
+                    if selection.participant is not None
+                    else None
+                ),
+                include_shared_dyn=is_participant,
+                turn_kind=TurnKind.AGENT_RUN if is_participant else None,
+                turn_owner=DynOwner.SHARED if is_participant else None,
+                sender_participant_id=(
+                    selection.participant.participant_id
+                    if selection.participant is not None
+                    else None
+                ),
+                target_participant_id="user" if is_participant else None,
+                exchange_id=resolved_exchange if is_participant else None,
             )
             await self._line_state.set(session_id, agent_turn.id)
         return ChatResult(user_turn=user_turn, agent_turn=agent_turn, frame_id=frame)
@@ -443,6 +668,9 @@ class SessionService:
         approval_id: str | None = None,
         blocks: Sequence[ContentBlock] | None = None,
         attachments: Sequence[BlobRef] | None = None,
+        participant_id: str | None = None,
+        target_participant_id: str | None = None,
+        exchange_id: str | None = None,
     ) -> ChatResult:
         """Один запрос/ответ без SSE; для обычного HTTP."""
         normalized_blocks = _normalize_blocks(blocks)
@@ -451,15 +679,35 @@ class SessionService:
             session = await self._log.session(session_id)
         except UnknownSessionError as error:
             raise SessionNotFoundError(f"session {session_id!r} not found") from error
-        role_id = _role_id(session)
-        role = await self._roles.get_role(role_id)
-        if role is None:
-            raise RoleNotFoundError(f"role {role_id!r} not found")
-        effective_profile = session.profile or profile_from_entity(role)
+        selection = await self._select_run(
+            session,
+            participant_id=participant_id,
+            target_participant_id=target_participant_id,
+            exchange_id=exchange_id,
+        )
+        participant = selection.participant
+        is_participant = participant is not None
+        role_id = selection.role_id
+        role = selection.role
+        effective_profile = selection.effective_profile
+        run_session = selection.run_session
+        participant_owner = (
+            DynOwner.participant(participant.participant_id) if participant is not None else None
+        )
 
         records = await self._log.read(session_id)
         tip = await self._line_state.get(session_id)
-        turns = line(turns_from(records, session_id), tip=tip)
+        all_turns = line(turns_from(records, session_id), tip=tip)
+        turns = (
+            tuple(
+                turn
+                for turn in all_turns
+                if participant_owner is not None
+                and (turn.owner.is_shared or turn.owner == participant_owner)
+            )
+            if is_participant
+            else all_turns
+        )
         pins = active_pins(records, session_id)
         effects = effects_from(records, session_id)
         dyn = await self._log.dyn(session_id)
@@ -468,10 +716,11 @@ class SessionService:
         decision = await self._policy.decide(role, actor, session.budget)
         if not decision.allowed:
             raise PolicyDeniedError(f"role {role_id!r}: {decision.reason}")
+        budget_turn_count = len(all_turns) if is_participant else len(turns)
         if (
             session.budget is not None
             and session.budget.turns is not None
-            and len(turns) >= session.budget.turns
+            and budget_turn_count >= session.budget.turns
         ):
             raise BudgetExceededError(f"session {session_id!r} turns budget exhausted")
         if session.budget is not None and session.budget.tokens_in is not None:
@@ -491,9 +740,16 @@ class SessionService:
                 client_id=client_id,
                 parent_id=parent,
                 attachments=turn_attachments,
+                kind=TurnKind.USER_MESSAGE if is_participant else None,
+                owner=DynOwner.SHARED if is_participant else None,
+                sender_participant_id="user" if is_participant else None,
+                target_participant_id=(
+                    participant.participant_id if participant is not None else None
+                ),
+                exchange_id=selection.exchange_id if is_participant else None,
             )
             prompt = assemble_prompt(
-                session,
+                run_session,
                 role,
                 turns,
                 user_turn,
@@ -503,11 +759,15 @@ class SessionService:
                 mode=settings.mode,
                 raw_tail=settings.raw_tail,
                 summaries=summaries,
+                role_identity=selection.role_identity,
+                profile=selection.profile_arg,
+                participant_id=(participant.participant_id if participant is not None else None),
+                include_shared_dyn=is_participant,
             )
             frame = frame_id(
                 session_id=str(session.id),
-                role=session.role,
-                role_rev=session.role_rev,
+                role=run_session.role,
+                role_rev=run_session.role_rev,
                 user_turn_id=str(user_turn.id),
                 user_text=user_turn.text,
                 history_ids=tuple(str(turn.id) for turn in turns),
@@ -515,7 +775,7 @@ class SessionService:
             )
             request_blocks = _user_blocks(prompt, normalized_blocks, turn_attachments)
             request = ChatRequest(
-                session=session,
+                session=run_session,
                 user_turn=user_turn,
                 role=role,
                 history=turns,
@@ -540,10 +800,10 @@ class SessionService:
                         actor=actor,
                         scopes=_role_scopes(role),
                         session_id=session_id,
-                        cwd=session.cwd,
-                        role=session.role,
-                        project=session.project,
-                        context_mode=session.context_mode,
+                        cwd=run_session.cwd,
+                        role=run_session.role,
+                        project=run_session.project,
+                        context_mode=run_session.context_mode,
                         approval_id=approval_id,
                         allowed_tools=(
                             frozenset(effective_profile.tools) if effective_profile.tools else None
@@ -568,6 +828,13 @@ class SessionService:
                 client_id=client_id,
                 parent_id=user_turn.id,
                 frame_id=frame,
+                kind=TurnKind.AGENT_RUN if is_participant else None,
+                owner=DynOwner.SHARED if is_participant else None,
+                sender_participant_id=(
+                    participant.participant_id if participant is not None else None
+                ),
+                target_participant_id="user" if is_participant else None,
+                exchange_id=selection.exchange_id if is_participant else None,
             )
             if tool_loop_result is not None and tool_steps:
                 appended_steps = await self._log.append_steps(
@@ -576,6 +843,7 @@ class SessionService:
                     tool_steps,
                     client_id=client_id,
                     now=self._clock(),
+                    exchange_id=selection.exchange_id if is_participant else None,
                 )
                 tool_steps = tuple(step for step in appended_steps if isinstance(step, ToolStep))
             if usage is not None:
@@ -601,6 +869,9 @@ class SessionService:
         blocks: Sequence[ContentBlock] | None = None,
         attachments: Sequence[BlobRef] | None = None,
         tool_loop: ToolLoop | None = None,
+        participant_id: str | None = None,
+        target_participant_id: str | None = None,
+        exchange_id: str | None = None,
     ) -> AsyncIterator[StreamEvent]:
         """Поток: user-turn → delta* → agent-turn; lease держится до конца."""
         normalized_blocks = _normalize_blocks(blocks)
@@ -609,15 +880,35 @@ class SessionService:
             session = await self._log.session(session_id)
         except UnknownSessionError as error:
             raise SessionNotFoundError(f"session {session_id!r} not found") from error
-        role_id = _role_id(session)
-        role = await self._roles.get_role(role_id)
-        if role is None:
-            raise RoleNotFoundError(f"role {role_id!r} not found")
-        effective_profile = session.profile or profile_from_entity(role)
+        selection = await self._select_run(
+            session,
+            participant_id=participant_id,
+            target_participant_id=target_participant_id,
+            exchange_id=exchange_id,
+        )
+        participant = selection.participant
+        is_participant = participant is not None
+        role_id = selection.role_id
+        role = selection.role
+        effective_profile = selection.effective_profile
+        run_session = selection.run_session
+        participant_owner = (
+            DynOwner.participant(participant.participant_id) if participant is not None else None
+        )
 
         records = await self._log.read(session_id)
         tip = await self._line_state.get(session_id)
-        turns = line(turns_from(records, session_id), tip=tip)
+        all_turns = line(turns_from(records, session_id), tip=tip)
+        turns = (
+            tuple(
+                turn
+                for turn in all_turns
+                if participant_owner is not None
+                and (turn.owner.is_shared or turn.owner == participant_owner)
+            )
+            if is_participant
+            else all_turns
+        )
         pins = active_pins(records, session_id)
         effects = effects_from(records, session_id)
         dyn = await self._log.dyn(session_id)
@@ -627,10 +918,11 @@ class SessionService:
         if not decision.allowed:
             raise PolicyDeniedError(f"role {role_id!r}: {decision.reason}")
         # Approval применён при создании сессии; турны его не переспрашивают.
+        budget_turn_count = len(all_turns) if is_participant else len(turns)
         if (
             session.budget is not None
             and session.budget.turns is not None
-            and len(turns) >= session.budget.turns
+            and budget_turn_count >= session.budget.turns
         ):
             raise BudgetExceededError(f"session {session_id!r} turns budget exhausted")
         if session.budget is not None and session.budget.tokens_in is not None:
@@ -650,9 +942,16 @@ class SessionService:
                 client_id=client_id,
                 parent_id=parent,
                 attachments=turn_attachments,
+                kind=TurnKind.USER_MESSAGE if is_participant else None,
+                owner=DynOwner.SHARED if is_participant else None,
+                sender_participant_id="user" if is_participant else None,
+                target_participant_id=(
+                    participant.participant_id if participant is not None else None
+                ),
+                exchange_id=selection.exchange_id if is_participant else None,
             )
             prompt = assemble_prompt(
-                session,
+                run_session,
                 role,
                 turns,
                 user_turn,
@@ -662,11 +961,15 @@ class SessionService:
                 mode=settings.mode,
                 raw_tail=settings.raw_tail,
                 summaries=summaries,
+                role_identity=selection.role_identity,
+                profile=selection.profile_arg,
+                participant_id=(participant.participant_id if participant is not None else None),
+                include_shared_dyn=is_participant,
             )
             frame = frame_id(
                 session_id=str(session.id),
-                role=session.role,
-                role_rev=session.role_rev,
+                role=run_session.role,
+                role_rev=run_session.role_rev,
                 user_turn_id=str(user_turn.id),
                 user_text=user_turn.text,
                 history_ids=tuple(str(turn.id) for turn in turns),
@@ -675,7 +978,7 @@ class SessionService:
             effective_loop = tool_loop if tool_loop is not None else self._tool_loop
             request_blocks = _user_blocks(prompt, normalized_blocks, turn_attachments)
             request = ChatRequest(
-                session=session,
+                session=run_session,
                 user_turn=user_turn,
                 role=role,
                 history=turns,
@@ -699,10 +1002,10 @@ class SessionService:
                     actor=actor,
                     scopes=_role_scopes(role),
                     session_id=session_id,
-                    cwd=session.cwd,
-                    role=session.role,
-                    project=session.project,
-                    context_mode=session.context_mode,
+                    cwd=run_session.cwd,
+                    role=run_session.role,
+                    project=run_session.project,
+                    context_mode=run_session.context_mode,
                     approval_id=approval_id,
                     allowed_tools=(
                         frozenset(effective_profile.tools) if effective_profile.tools else None
@@ -774,6 +1077,13 @@ class SessionService:
                 client_id=client_id,
                 parent_id=user_turn.id,
                 frame_id=frame,
+                kind=TurnKind.AGENT_RUN if is_participant else None,
+                owner=DynOwner.SHARED if is_participant else None,
+                sender_participant_id=(
+                    participant.participant_id if participant is not None else None
+                ),
+                target_participant_id="user" if is_participant else None,
+                exchange_id=selection.exchange_id if is_participant else None,
             )
             if tool_steps:
                 await self._log.append_steps(
@@ -782,6 +1092,7 @@ class SessionService:
                     tool_steps,
                     client_id=client_id,
                     now=self._clock(),
+                    exchange_id=selection.exchange_id if is_participant else None,
                 )
             if usage is not None:
                 await self._usage.record(session_id, agent_turn.id, usage)
@@ -792,6 +1103,74 @@ class SessionService:
                 frame_id=frame,
                 usage=usage,
             )
+
+    async def get_participant(
+        self,
+        session_id: SessionId,
+        participant_id: str,
+    ) -> Participant | None:
+        try:
+            return await self._log.get_participant(session_id, participant_id)
+        except UnknownSessionError as error:
+            raise SessionNotFoundError(f"session {session_id!r} not found") from error
+
+    async def participants(
+        self,
+        session_id: SessionId,
+        *,
+        include_implicit_legacy: bool = True,
+    ) -> tuple[Participant, ...]:
+        try:
+            return await self._log.list_participants(
+                session_id,
+                include_implicit_legacy=include_implicit_legacy,
+            )
+        except UnknownSessionError as error:
+            raise SessionNotFoundError(f"session {session_id!r} not found") from error
+
+    async def append_participant(
+        self,
+        session_id: SessionId,
+        participant: Participant,
+    ) -> Participant:
+        try:
+            await self._log.session(session_id)
+        except UnknownSessionError as error:
+            raise SessionNotFoundError(f"session {session_id!r} not found") from error
+        if participant.session_id != session_id:
+            raise ValueError("participant session_id does not match session")
+        client_id = new_client_id()
+        now = self._clock()
+        async with self._lease_keeper(session_id, client_id):
+            appended = await self._log.append_participant(
+                session_id,
+                participant,
+                client_id=client_id,
+                now=now,
+            )
+        return appended
+
+    async def update_participant_status(
+        self,
+        session_id: SessionId,
+        participant_id: str,
+        status: ParticipantStatus | str,
+    ) -> Participant:
+        try:
+            await self._log.session(session_id)
+        except UnknownSessionError as error:
+            raise SessionNotFoundError(f"session {session_id!r} not found") from error
+        client_id = new_client_id()
+        now = self._clock()
+        async with self._lease_keeper(session_id, client_id):
+            updated = await self._log.update_participant_status(
+                session_id,
+                participant_id,
+                status,
+                client_id=client_id,
+                now=now,
+            )
+        return updated
 
     async def write_summary(
         self,

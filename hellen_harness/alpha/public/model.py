@@ -63,6 +63,24 @@ class UnknownSummaryError(LookupError):
     """Выжимки нет."""
 
 
+class ParticipantNotFoundError(LookupError, ValueError):
+    """Участник сессии не найден."""
+
+    code = "participant_not_found"
+
+
+class ParticipantDisabledError(ValueError):
+    """Участник отключён."""
+
+    code = "participant_disabled"
+
+
+class ParticipantNotAgentError(ValueError):
+    """Участник не является агентом."""
+
+    code = "participant_not_agent"
+
+
 # --------------------------------------------------------------- kinds
 SESSION_CREATED = Kind("session_created")
 TURN_USER = Kind("turn_user")
@@ -656,6 +674,7 @@ class Pin:
     created_at: datetime
     author: PinAuthor = PinAuthor.USER
     supersedes: PinId | None = None
+    owner: DynOwner = DynOwner.SHARED
 
     def __post_init__(self) -> None:
         if not str(self.id) or not str(self.session_id):
@@ -669,6 +688,13 @@ class Pin:
             object.__setattr__(self, "author", PinAuthor(self.author))
         if self.supersedes == self.id:
             raise ValueError("pin cannot supersede itself")
+        if self.owner is None:
+            object.__setattr__(self, "owner", DynOwner.SHARED)
+        elif not isinstance(self.owner, DynOwner):
+            try:
+                object.__setattr__(self, "owner", DynOwner(self.owner))
+            except ValueError as error:
+                raise ValueError(f"invalid pin owner: {self.owner!r}") from error
 
 
 # --------------------------------------------------------------- effect
@@ -786,6 +812,9 @@ class LogRecord:
 
 
 __all__ = [
+    "ParticipantNotAgentError",
+    "ParticipantDisabledError",
+    "ParticipantNotFoundError",
     "ParticipantStatus",
     "ParticipantKind",
     "Participant",

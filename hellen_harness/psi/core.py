@@ -34,6 +34,8 @@ from hellen_harness.psi.contracts.alpha import (
     ContextSettings,
     DynOwner,
     DynTurn,
+    Participant,
+    ParticipantStatus,
     PolicySpec,
     ReviewReport,
     ReviewRequest,
@@ -186,6 +188,9 @@ class AgentRuntime:
         approval_id: str | None = None,
         blocks: Sequence[ContentBlock] | None = None,
         attachments: Sequence[BlobRef] | None = None,
+        participant_id: str | None = None,
+        target_participant_id: str | None = None,
+        exchange_id: str | None = None,
     ) -> ChatResult:
         return await self.sessions.send(
             session_id,
@@ -194,6 +199,9 @@ class AgentRuntime:
             approval_id=approval_id,
             blocks=blocks,
             attachments=attachments,
+            participant_id=participant_id,
+            target_participant_id=target_participant_id,
+            exchange_id=exchange_id,
         )
 
     async def edit(
@@ -212,8 +220,18 @@ class AgentRuntime:
         turn_id: TurnId,
         *,
         actor: Actor = Actor.USER,
+        participant_id: str | None = None,
+        target_participant_id: str | None = None,
+        exchange_id: str | None = None,
     ) -> ChatResult:
-        return await self.sessions.regenerate(session_id, turn_id, actor=actor)
+        return await self.sessions.regenerate(
+            session_id,
+            turn_id,
+            actor=actor,
+            participant_id=participant_id,
+            target_participant_id=target_participant_id,
+            exchange_id=exchange_id,
+        )
 
     async def stream(
         self,
@@ -225,6 +243,9 @@ class AgentRuntime:
         blocks: Sequence[ContentBlock] | None = None,
         attachments: Sequence[BlobRef] | None = None,
         tool_loop: ToolLoop | None = None,
+        participant_id: str | None = None,
+        target_participant_id: str | None = None,
+        exchange_id: str | None = None,
     ) -> AsyncIterator[StreamEvent]:
         inner = self.sessions.send_stream(
             session_id,
@@ -234,6 +255,9 @@ class AgentRuntime:
             blocks=blocks,
             attachments=attachments,
             tool_loop=tool_loop,
+            participant_id=participant_id,
+            target_participant_id=target_participant_id,
+            exchange_id=exchange_id,
         )
         try:
             async for event in inner:
@@ -300,6 +324,43 @@ class AgentRuntime:
             turn_id,
             step,
             exchange_id=exchange_id,
+        )
+
+    async def append_participant(
+        self,
+        session_id: SessionId,
+        participant: Participant,
+    ) -> Participant:
+        return await self.sessions.append_participant(session_id, participant)
+
+    async def get_participant(
+        self,
+        session_id: SessionId,
+        participant_id: str,
+    ) -> Participant | None:
+        return await self.sessions.get_participant(session_id, participant_id)
+
+    async def participants(
+        self,
+        session_id: SessionId,
+        *,
+        include_implicit_legacy: bool = True,
+    ) -> tuple[Participant, ...]:
+        return await self.sessions.participants(
+            session_id,
+            include_implicit_legacy=include_implicit_legacy,
+        )
+
+    async def update_participant_status(
+        self,
+        session_id: SessionId,
+        participant_id: str,
+        status: ParticipantStatus | str,
+    ) -> Participant:
+        return await self.sessions.update_participant_status(
+            session_id,
+            participant_id,
+            status,
         )
 
     async def list_sessions(self) -> tuple[Session, ...]:

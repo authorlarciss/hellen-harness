@@ -26,6 +26,8 @@ from hellen_harness.psi.contracts.alpha import (
     FinishReason,
     Lease,
     LogRecord,
+    Participant,
+    ParticipantStatus,
     ResponderReply,
     Session,
     SessionId,
@@ -130,6 +132,38 @@ class ISessionLog(Protocol):
         turn_id: TurnId | None = None,
     ) -> tuple[UserInputStep, ...]: ...
 
+    async def append_participant(
+        self,
+        session_id: SessionId,
+        participant: Participant,
+        *,
+        client_id: ClientId,
+        now: datetime,
+    ) -> Participant: ...
+
+    async def get_participant(
+        self,
+        session_id: SessionId,
+        participant_id: str,
+    ) -> Participant | None: ...
+
+    async def list_participants(
+        self,
+        session_id: SessionId,
+        *,
+        include_implicit_legacy: bool = True,
+    ) -> tuple[Participant, ...]: ...
+
+    async def update_participant_status(
+        self,
+        session_id: SessionId,
+        participant_id: str,
+        status: ParticipantStatus | str,
+        *,
+        client_id: ClientId,
+        now: datetime,
+    ) -> Participant: ...
+
     async def dyn(
         self,
         session_id: SessionId,
@@ -232,6 +266,9 @@ class IAgentRuntime(Protocol):
         approval_id: str | None = None,
         blocks: Sequence[ContentBlock] | None = None,
         attachments: Sequence[BlobRef] | None = None,
+        participant_id: str | None = None,
+        target_participant_id: str | None = None,
+        exchange_id: str | None = None,
     ) -> ChatResult: ...
 
     def stream(
@@ -243,6 +280,9 @@ class IAgentRuntime(Protocol):
         approval_id: str | None = None,
         blocks: Sequence[ContentBlock] | None = None,
         attachments: Sequence[BlobRef] | None = None,
+        participant_id: str | None = None,
+        target_participant_id: str | None = None,
+        exchange_id: str | None = None,
     ) -> AsyncIterator[StreamEvent]: ...
 
     async def edit(
@@ -250,7 +290,14 @@ class IAgentRuntime(Protocol):
     ) -> ChatResult: ...
 
     async def regenerate(
-        self, session_id: SessionId, turn_id: TurnId, *, actor: Actor = Actor.USER
+        self,
+        session_id: SessionId,
+        turn_id: TurnId,
+        *,
+        actor: Actor = Actor.USER,
+        participant_id: str | None = None,
+        target_participant_id: str | None = None,
+        exchange_id: str | None = None,
     ) -> ChatResult: ...
 
     async def list_roles(self) -> tuple[Entity, ...]: ...

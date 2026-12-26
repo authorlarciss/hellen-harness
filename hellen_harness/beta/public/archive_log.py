@@ -30,6 +30,8 @@ from hellen_harness.psi.contracts.alpha import (
     Lease,
     LeaseMismatchError,
     LogRecord,
+    Participant,
+    ParticipantStatus,
     Session,
     SessionBusyError,
     SessionId,
@@ -82,6 +84,61 @@ class ArchiveSessionLog:
 
     async def sessions(self) -> tuple[Session, ...]:
         return await self._store.list_sessions()
+
+    async def append_participant(
+        self,
+        session_id: SessionId,
+        participant: Participant,
+        *,
+        client_id: ClientId,
+        now: datetime,
+    ) -> Participant:
+        self._require_lease(session_id, client_id)
+        if participant.session_id != session_id:
+            raise ValueError("participant session_id does not match session")
+        return await self._store.append_participant(
+            session_id,
+            participant,
+            created_at=now,
+        )
+
+    async def get_participant(
+        self,
+        session_id: SessionId,
+        participant_id: str,
+    ) -> Participant | None:
+        await self.session(session_id)
+        return await self._store.get_participant(session_id, participant_id)
+
+    async def list_participants(
+        self,
+        session_id: SessionId,
+        *,
+        include_implicit_legacy: bool = True,
+    ) -> tuple[Participant, ...]:
+        await self.session(session_id)
+        return await self._store.list_participants(
+            session_id,
+            include_implicit_legacy=include_implicit_legacy,
+        )
+
+    async def update_participant_status(
+        self,
+        session_id: SessionId,
+        participant_id: str,
+        status: ParticipantStatus | str,
+        *,
+        client_id: ClientId,
+        now: datetime,
+    ) -> Participant:
+        self._require_lease(session_id, client_id)
+        await self.session(session_id)
+        return await self._store.update_participant_status(
+            session_id,
+            participant_id,
+            status,
+            updated_at=now,
+        )
 
     async def read(self, session_id: SessionId) -> tuple[LogRecord, ...]:
         session = await self.session(session_id)

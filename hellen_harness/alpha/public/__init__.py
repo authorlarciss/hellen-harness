@@ -58,7 +58,10 @@ from hellen_harness.alpha.public.model import USER_TURN_STATUSES as USER_TURN_ST
 from hellen_harness.alpha.public.model import DynOwner as DynOwner
 from hellen_harness.alpha.public.model import FinishReason as FinishReason
 from hellen_harness.alpha.public.model import Participant as Participant
+from hellen_harness.alpha.public.model import ParticipantDisabledError as ParticipantDisabledError
 from hellen_harness.alpha.public.model import ParticipantKind as ParticipantKind
+from hellen_harness.alpha.public.model import ParticipantNotAgentError as ParticipantNotAgentError
+from hellen_harness.alpha.public.model import ParticipantNotFoundError as ParticipantNotFoundError
 from hellen_harness.alpha.public.model import ParticipantStatus as ParticipantStatus
 from hellen_harness.alpha.public.model import TurnFinishReason as TurnFinishReason
 from hellen_harness.alpha.public.model import TurnKind as TurnKind
@@ -131,6 +134,9 @@ from hellen_harness.alpha.public.web import WebSearchItem as WebSearchItem
 from hellen_harness.alpha.public.web import WebSearchProvider as WebSearchProvider
 
 __all__ = [
+    "ParticipantNotAgentError",
+    "ParticipantDisabledError",
+    "ParticipantNotFoundError",
     "TurnKind",
     "ParticipantStatus",
     "ParticipantKind",

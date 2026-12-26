@@ -185,7 +185,10 @@ from hellen_harness.psi.contracts.alpha import DynOwner as DynOwner
 from hellen_harness.psi.contracts.alpha import FinishReason as FinishReason
 from hellen_harness.psi.contracts.alpha import InputStep as InputStep
 from hellen_harness.psi.contracts.alpha import Participant as Participant
+from hellen_harness.psi.contracts.alpha import ParticipantDisabledError as ParticipantDisabledError
 from hellen_harness.psi.contracts.alpha import ParticipantKind as ParticipantKind
+from hellen_harness.psi.contracts.alpha import ParticipantNotAgentError as ParticipantNotAgentError
+from hellen_harness.psi.contracts.alpha import ParticipantNotFoundError as ParticipantNotFoundError
 from hellen_harness.psi.contracts.alpha import ParticipantStatus as ParticipantStatus
 from hellen_harness.psi.contracts.alpha import Step as Step
 from hellen_harness.psi.contracts.alpha import StepInput as StepInput
@@ -198,6 +201,9 @@ from hellen_harness.psi.contracts.alpha import UserInputStatus as UserInputStatu
 from hellen_harness.psi.contracts.alpha import UserInputStep as UserInputStep
 
 __all__ = [
+    "ParticipantNotAgentError",
+    "ParticipantDisabledError",
+    "ParticipantNotFoundError",
     "TurnKind",
     "ParticipantStatus",
     "ParticipantKind",
