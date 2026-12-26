@@ -151,7 +151,13 @@ def _tool_calls(
 
 def _tool_result_content(result: Any) -> str:
     return json.dumps(
-        {"ok": result.ok, "output": result.output, "error": result.error},
+        {
+            "ok": result.ok,
+            "output": result.output,
+            "error": result.error,
+            "status": result.status.value,
+            "error_code": result.error_code,
+        },
         ensure_ascii=False,
         sort_keys=True,
         default=str,

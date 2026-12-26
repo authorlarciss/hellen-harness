@@ -54,6 +54,17 @@ def _validate_positive_int(value: int, *, what: str) -> int:
     return value
 
 
+DEFAULT_MAX_RESULT_TOKENS = 4000
+
+
+def _validate_max_result_tokens(value: int | None) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError("max_result_tokens must be a positive integer or None")
+    return value
+
+
 def _validate_timeout(value: float | None) -> float | None:
     if value is None:
         return None
@@ -158,6 +169,7 @@ class ToolLoop:
         max_iterations: int = 8,
         timeout_s: float | None = None,
         description_generator: ToolDescriptionGenerator | None = None,
+        max_result_tokens: int | None = DEFAULT_MAX_RESULT_TOKENS,
     ) -> None:
         self._model = model
         self._dispatcher = (
@@ -166,6 +178,7 @@ class ToolLoop:
         self._max_iterations = _validate_positive_int(max_iterations, what="max_iterations")
         self._timeout_s = _validate_timeout(timeout_s)
         self._description_generator = description_generator
+        self._max_result_tokens = _validate_max_result_tokens(max_result_tokens)
 
     @property
     def model(self) -> IModelProvider:
@@ -182,6 +195,91 @@ class ToolLoop:
     @property
     def description_generator(self) -> ToolDescriptionGenerator | None:
         return self._description_generator
+
+    @property
+    def max_result_tokens(self) -> int | None:
+        return self._max_result_tokens
+
+    async def _estimate_tokens(self, text: str) -> int:
+        counter = getattr(self._model, "count_tokens", None)
+        if callable(counter):
+            try:
+                raw = counter(text)
+                if inspect.isawaitable(raw):
+                    raw = await raw
+                if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
+                    return raw
+            except Exception:  # noqa: BLE001 - fallback estimator
+                pass
+        if not text:
+            return 0
+        return (len(text) + 3) // 4
+
+    async def _bound_tool_result(self, result: ToolResult) -> ToolResult:
+        limit = self._max_result_tokens
+        if limit is None:
+            return result
+        raw = json.dumps(
+            result.output,
+            ensure_ascii=False,
+            sort_keys=True,
+            default=str,
+        )
+        envelope = json.dumps(
+            {
+                "call_id": result.call_id,
+                "name": result.name,
+                "ok": result.ok,
+                "error": result.error,
+                "status": result.status.value,
+                "error_code": result.error_code,
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+            default=str,
+        )
+        reserve = await self._estimate_tokens(envelope)
+        if reserve + await self._estimate_tokens(raw) <= limit:
+            return result
+        budget = max(1, limit - reserve)
+
+        def encode_wrapper(preview: str) -> str:
+            return json.dumps(
+                {
+                    "truncated": True,
+                    "original_chars": len(raw),
+                    "preview": preview,
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+                default=str,
+            )
+
+        if await self._estimate_tokens(encode_wrapper("")) > budget:
+            return replace(result, output={"truncated": True})
+        low = 0
+        high = len(raw)
+        best = 0
+        while low <= high:
+            middle = (low + high) // 2
+            if await self._estimate_tokens(encode_wrapper(raw[:middle])) <= budget:
+                best = middle
+                low = middle + 1
+            else:
+                high = middle - 1
+        preview = raw[:best]
+        if best < len(raw):
+            with_ellipsis = preview + "…"
+            if await self._estimate_tokens(encode_wrapper(with_ellipsis)) <= budget:
+                preview = with_ellipsis
+        return replace(
+            result,
+            output={
+                "truncated": True,
+                "original_chars": len(raw),
+                "preview": preview,
+            },
+        )
 
     def _context_for_request(
         self,
@@ -327,11 +425,13 @@ class ToolLoop:
         state: dict[str, object],
     ) -> AsyncIterator[ToolStreamEvent]:
         available_tools = self._available_tools(request)
-        results: list[ToolResult] = list(request.tool_results)
+        model_results: list[ToolResult] = [
+            await self._bound_tool_result(item) for item in request.tool_results
+        ]
         current = replace(
             request,
             tools=tuple(available_tools),
-            tool_results=tuple(results),
+            tool_results=tuple(model_results),
         )
         steps: list[ToolStep] = []
         all_calls: list[ToolCall] = list(request.tool_calls)
@@ -502,7 +602,7 @@ class ToolLoop:
                 )
                 all_calls.append(call)
                 state["steps"] = list(steps)
-                results.append(tool_result)
+                model_results.append(await self._bound_tool_result(tool_result))
                 _append_image_block(result_blocks, tool_result)
                 yield ToolStreamEvent(
                     kind=ToolStreamKind.TOOL_RESULT,
@@ -516,7 +616,7 @@ class ToolLoop:
                 content=tuple(result_blocks),
                 blocks=tuple(result_blocks),
                 tool_calls=tuple(all_calls),
-                tool_results=tuple(results),
+                tool_results=tuple(model_results),
             )
 
         result = self._error_result(
@@ -576,11 +676,13 @@ class ToolLoop:
 
     async def _run(self, request: ChatRequest, context: ToolContext) -> ToolLoopResult:
         available_tools = self._available_tools(request)
-        results: list[ToolResult] = list(request.tool_results)
+        model_results: list[ToolResult] = [
+            await self._bound_tool_result(item) for item in request.tool_results
+        ]
         current = replace(
             request,
             tools=tuple(available_tools),
-            tool_results=tuple(results),
+            tool_results=tuple(model_results),
         )
         steps: list[ToolStep] = []
         all_calls: list[ToolCall] = list(request.tool_calls)
@@ -645,14 +747,14 @@ class ToolLoop:
                     )
                 )
                 all_calls.append(call)
-                results.append(result)
+                model_results.append(await self._bound_tool_result(result))
                 _append_image_block(result_blocks, result)
             current = replace(
                 current,
                 content=tuple(result_blocks),
                 blocks=tuple(result_blocks),
                 tool_calls=tuple(all_calls),
-                tool_results=tuple(results),
+                tool_results=tuple(model_results),
             )
 
         raise ToolLoopLimitError(  # pragma: no cover - цикл всегда возвращается или бросает выше
@@ -671,4 +773,4 @@ class ToolLoop:
         return raw
 
 
-__all__ = ["ToolLoop"]
+__all__ = ["DEFAULT_MAX_RESULT_TOKENS", "ToolLoop"]
