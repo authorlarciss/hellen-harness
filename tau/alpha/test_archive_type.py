@@ -42,6 +42,7 @@ from hellen_harness.alpha.public.archive_type import (
 
 EXPECTED_KINDS = (
     "hellen.agent.session",
+    "hellen.agent.participant",
     "hellen.agent.agent",
     "hellen.agent.exchange",
     "hellen.agent.turn",
@@ -75,6 +76,7 @@ def test_agent_archive_manifest_shape() -> None:
 
     expected_prefixes = {
         "session": "session_",
+        "participant": "participant_",
         "agent": "agent_",
         "exchange": "exchange_",
         "turn": "turn_",

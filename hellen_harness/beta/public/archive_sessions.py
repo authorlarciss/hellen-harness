@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -38,6 +39,9 @@ from hellen_harness.psi.contracts.alpha import (
     DynStatus,
     DynTurn,
     FinishReason,
+    Participant,
+    ParticipantKind,
+    ParticipantStatus,
     Session,
     SessionId,
     SessionProfile,
@@ -56,6 +60,7 @@ from hellen_harness.psi.contracts.alpha import (
 )
 
 SESSION_KIND = Kind("hellen.agent.session")
+PARTICIPANT_KIND = Kind("hellen.agent.participant")
 TURN_KIND = Kind("hellen.agent.turn")
 SUMMARY_KIND = Kind("hellen.agent.summary")
 STEP_KIND = Kind("hellen.agent.step")
@@ -160,29 +165,328 @@ class ArchiveSessionStore:
         return tuple(await self._engine.sync_manifests())
 
     async def create_session(self, session: Session) -> Session:
+        if session.participants:
+            participant_ids = [item.participant_id for item in session.participants]
+            if len(participant_ids) != len(set(participant_ids)):
+                raise ArchiveSessionStoreError(
+                    "session participants contain duplicate participant_id"
+                )
         entity = self._session_entity(session)
         errors = await self._engine.put(entity, _USER_CONTEXT, expected_rev=0)
         _raise_errors(errors, "session")
         stored = await self._engine.get(entity.id)
         if stored is None or stored.kind != SESSION_KIND:
             raise ArchiveSessionStoreError("session disappeared after write")
-        return self._session_from_entity(stored)
+        for participant in session.participants:
+            await self.append_participant(session.id, participant)
+        loaded = await self.get_session(session.id)
+        if loaded is None:
+            raise ArchiveSessionStoreError("session disappeared after participant write")
+        return loaded
 
     async def get_session(self, session_id: SessionId) -> Session | None:
         entity = await self._engine.get(EntityId(str(session_id)))
         if entity is None or entity.kind != SESSION_KIND or entity.deleted_at is not None:
             return None
-        return self._session_from_entity(entity)
+        session = self._session_from_entity(entity)
+        participants = await self._participants_for_session(session_id)
+        if participants:
+            session = replace(session, participants=participants)
+        return session
 
     async def list_sessions(self) -> tuple[Session, ...]:
         entities = await self._engine.list()
-        sessions = [
-            (entity.provenance.at, str(entity.id), self._session_from_entity(entity))
-            for entity in entities
-            if entity.kind == SESSION_KIND and entity.deleted_at is None
+        indexed: list[tuple[datetime, str, Session]] = []
+        for entity in entities:
+            if entity.kind != SESSION_KIND or entity.deleted_at is not None:
+                continue
+            session = self._session_from_entity(entity)
+            participants = await self._participants_for_session(session.id)
+            if participants:
+                session = replace(session, participants=participants)
+            indexed.append((entity.provenance.at, str(entity.id), session))
+        indexed.sort(key=lambda item: (item[0], item[1]))
+        return tuple(item[2] for item in indexed)
+
+    async def _participants_for_session(
+        self,
+        session_id: SessionId,
+    ) -> tuple[Participant, ...]:
+        entities = await self._participant_entities(session_id)
+        if not entities:
+            return ()
+        ordered = sorted(
+            entities,
+            key=lambda entity: (
+                _number(entity, "hellen.agent.participant_order") or 0,
+                entity.provenance.at,
+                str(entity.id),
+            ),
+        )
+        return tuple(self._participant_from_entity(entity) for entity in ordered)
+
+    async def append_participant(
+        self,
+        session_id: SessionId | Participant | None = None,
+        participant: Participant | None = None,
+        *,
+        created_at: datetime | None = None,
+    ) -> Participant:
+        """Append participant bound to existing session; ids unique per session."""
+        if isinstance(session_id, Participant):
+            if participant is not None:
+                raise ValueError("ambiguous append_participant arguments")
+            participant = session_id
+            owner_session = participant.session_id
+        elif participant is None:
+            raise ValueError("append_participant requires Participant")
+        elif session_id is None:
+            owner_session = participant.session_id
+        elif isinstance(session_id, str):
+            owner_session = SessionId(session_id)
+        else:
+            raise ValueError("append_participant session_id must be a string or None")
+        if participant.session_id != owner_session:
+            raise ArchiveSessionStoreError("participant session_id does not match owner session")
+        session = await self.get_session(owner_session)
+        if session is None:
+            raise ArchiveSessionStoreError(f"participant owner session {owner_session!r} not found")
+        existing = await self._participant_entities(owner_session)
+        if any(
+            _text(entity, "hellen.agent.participant_id") == participant.participant_id
+            for entity in existing
+        ):
+            raise ArchiveSessionStoreError(
+                f"participant {participant.participant_id!r} already exists in session"
+            )
+        next_order = (
+            max(
+                (_number(entity, "hellen.agent.participant_order") or 0 for entity in existing),
+                default=0,
+            )
+            + 1
+        )
+        now = created_at or self._clock()
+        entity = self._participant_entity(
+            participant,
+            order=next_order,
+            created_at=now,
+            updated_at=now,
+        )
+        errors = await self._engine.append(entity, _USER_CONTEXT)
+        _raise_errors(errors, "participant")
+        stored = await self._engine.get(entity.id)
+        if stored is None or stored.kind != PARTICIPANT_KIND:
+            raise ArchiveSessionStoreError("participant disappeared after write")
+        return self._participant_from_entity(stored)
+
+    async def append_participants(
+        self,
+        participants: Sequence[Participant],
+    ) -> tuple[Participant, ...]:
+        appended: list[Participant] = []
+        for participant in participants:
+            appended.append(await self.append_participant(participant))
+        return tuple(appended)
+
+    async def get_participant(
+        self,
+        session_id: SessionId,
+        participant_id: str,
+    ) -> Participant | None:
+        entities = await self._participant_entities(session_id)
+        for entity in entities:
+            if _text(entity, "hellen.agent.participant_id") == participant_id:
+                return self._participant_from_entity(entity)
+        if not entities and participant_id == "user":
+            session = await self.get_session(session_id)
+            if session is not None:
+                return Participant.default_user(session_id)
+        return None
+
+    async def list_participants(
+        self,
+        session_id: SessionId,
+        *,
+        include_implicit_legacy: bool = True,
+    ) -> tuple[Participant, ...]:
+        """List explicit participants; empty legacy session gets implicit user.
+
+        Explicit participant records always take precedence over legacy fallback.
+        Set include_implicit_legacy=False to inspect only persisted records.
+        """
+        explicit = await self._participants_for_session(session_id)
+        if explicit:
+            return explicit
+        if not include_implicit_legacy:
+            return ()
+        session = await self.get_session(session_id)
+        if session is None:
+            return ()
+        return (Participant.default_user(session_id),)
+
+    async def update_participant_status(
+        self,
+        session_id: SessionId,
+        participant_id: str,
+        status: ParticipantStatus | str,
+        *,
+        updated_at: datetime | None = None,
+    ) -> Participant:
+        try:
+            resolved_status = (
+                status if isinstance(status, ParticipantStatus) else ParticipantStatus(status)
+            )
+        except ValueError as error:
+            raise ValueError(f"invalid participant status: {status!r}") from error
+        session = await self.get_session(session_id)
+        if session is None:
+            raise ArchiveSessionStoreError(f"session {session_id!r} not found")
+        entities = await self._participant_entities(session_id)
+        target = next(
+            (
+                entity
+                for entity in entities
+                if _text(entity, "hellen.agent.participant_id") == participant_id
+            ),
+            None,
+        )
+        if target is None:
+            raise ArchiveSessionStoreError(f"participant {participant_id!r} not found in session")
+        existing = self._participant_from_entity(target)
+        order = int(_number(target, "hellen.agent.participant_order") or 0)
+        created_at = _date(target, "hellen.agent.participant_created_at") or target.provenance.at
+        now = updated_at or self._clock()
+        entity = self._participant_entity(
+            replace(existing, status=resolved_status),
+            order=order,
+            created_at=created_at,
+            updated_at=now,
+        )
+        errors = await self._engine.put(entity, _USER_CONTEXT, expected_rev=target.rev)
+        _raise_errors(errors, "participant")
+        stored = await self._engine.get(entity.id)
+        if stored is None or stored.kind != PARTICIPANT_KIND:
+            raise ArchiveSessionStoreError("participant disappeared after update")
+        return self._participant_from_entity(stored)
+
+    async def set_participant_status(
+        self,
+        session_id: SessionId,
+        participant_id: str,
+        status: ParticipantStatus | str,
+        *,
+        updated_at: datetime | None = None,
+    ) -> Participant:
+        return await self.update_participant_status(
+            session_id,
+            participant_id,
+            status,
+            updated_at=updated_at,
+        )
+
+    async def update_status(
+        self,
+        session_id: SessionId,
+        participant_id: str,
+        status: ParticipantStatus | str,
+        *,
+        updated_at: datetime | None = None,
+    ) -> Participant:
+        return await self.update_participant_status(
+            session_id,
+            participant_id,
+            status,
+            updated_at=updated_at,
+        )
+
+    async def _participant_entities(self, session_id: SessionId) -> list[Entity]:
+        return [
+            entity
+            for entity in await self._engine.list()
+            if entity.kind == PARTICIPANT_KIND
+            and entity.deleted_at is None
+            and _reference(entity, "hellen.agent.participant_session") == str(session_id)
         ]
-        sessions.sort(key=lambda item: (item[0], item[1]))
-        return tuple(item[2] for item in sessions)
+
+    def _participant_entity(
+        self,
+        participant: Participant,
+        *,
+        order: int,
+        created_at: datetime,
+        updated_at: datetime,
+    ) -> Entity:
+        facets: dict[str, tuple[FacetValue, ...]] = {
+            "hellen.agent.participant_id": (TextValue(value=participant.participant_id),),
+            "hellen.agent.participant_session": (
+                ReferenceValue(target=EntityId(str(participant.session_id))),
+            ),
+            "hellen.agent.participant_kind": (CategoricalValue(value=participant.kind.value),),
+            "hellen.agent.participant_display_name": (TextValue(value=participant.display_name),),
+            "hellen.agent.participant_status": (CategoricalValue(value=participant.status.value),),
+            "hellen.agent.participant_metadata": (TextValue(value=_json(participant.metadata)),),
+            "hellen.agent.participant_order": (MeasurableValue(value=float(order)),),
+            "hellen.agent.participant_created_at": (DateValue(value=_ms(created_at)),),
+            "hellen.agent.participant_updated_at": (DateValue(value=_ms(updated_at)),),
+        }
+        if participant.role_id is not None:
+            facets["hellen.agent.participant_role_id"] = (TextValue(value=participant.role_id),)
+        if participant.profile_key is not None:
+            facets["hellen.agent.participant_profile_key"] = (
+                TextValue(value=participant.profile_key),
+            )
+        return Entity(
+            id=EntityId(f"participant:{participant.session_id}:{participant.participant_id}"),
+            kind=PARTICIPANT_KIND,
+            provenance=Provenance(actor=Actor.USER, source="harness", at=created_at),
+            capabilities=_EDITABLE,
+            facets=facets,
+        )
+
+    def _participant_from_entity(self, entity: Entity) -> Participant:
+        participant_id = _text(entity, "hellen.agent.participant_id")
+        session_text = _reference(entity, "hellen.agent.participant_session")
+        kind_text = _categorical(entity, "hellen.agent.participant_kind")
+        display_name = _text(entity, "hellen.agent.participant_display_name")
+        if (
+            participant_id is None
+            or session_text is None
+            or kind_text is None
+            or display_name is None
+        ):
+            raise ArchiveSessionStoreError(f"participant {entity.id!r}: missing required axes")
+        try:
+            kind = ParticipantKind(kind_text)
+        except ValueError as error:
+            raise ArchiveSessionStoreError(f"participant {entity.id!r}: invalid kind") from error
+        status_text = (
+            _categorical(entity, "hellen.agent.participant_status")
+            or ParticipantStatus.ACTIVE.value
+        )
+        try:
+            status = ParticipantStatus(status_text)
+        except ValueError as error:
+            raise ArchiveSessionStoreError(f"participant {entity.id!r}: invalid status") from error
+        metadata_raw = _text(entity, "hellen.agent.participant_metadata") or "{}"
+        try:
+            metadata = json.loads(metadata_raw)
+        except json.JSONDecodeError as error:
+            raise ArchiveSessionStoreError(
+                f"participant {entity.id!r}: invalid metadata JSON"
+            ) from error
+        if not isinstance(metadata, dict):
+            raise ArchiveSessionStoreError(f"participant {entity.id!r}: metadata must be an object")
+        return Participant(
+            participant_id=participant_id,
+            session_id=SessionId(session_text),
+            kind=kind,
+            display_name=display_name,
+            role_id=_text(entity, "hellen.agent.participant_role_id"),
+            profile_key=_text(entity, "hellen.agent.participant_profile_key"),
+            status=status,
+            metadata=metadata,
+        )
 
     async def append_turn(self, turn: Turn) -> Turn:
         existing = await self.history(turn.session_id)

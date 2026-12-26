@@ -21,6 +21,7 @@ from hellen_axis.psi.contracts.alpha import (
 
 AGENT_OBJECT_KINDS: tuple[str, ...] = (
     "session",
+    "participant",
     "agent",
     "exchange",
     "turn",
@@ -69,6 +70,32 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
     AxisDefinition(name="session_created_at", kind=AxisKind.DATE, sortable=True),
     AxisDefinition(name="session_updated_at", kind=AxisKind.DATE, sortable=True),
     AxisDefinition(name="session_profile", kind=AxisKind.TEXT),
+    # Participant session member
+    AxisDefinition(name="participant_id", kind=AxisKind.TEXT, searchable=True),
+    AxisDefinition(
+        name="participant_session",
+        kind=AxisKind.REFERENCE,
+        target=Kind("hellen.agent.session"),
+    ),
+    AxisDefinition(
+        name="participant_kind",
+        kind=AxisKind.CATEGORICAL,
+        strict=True,
+        values=("user", "agent"),
+    ),
+    AxisDefinition(name="participant_role_id", kind=AxisKind.TEXT),
+    AxisDefinition(name="participant_profile_key", kind=AxisKind.TEXT),
+    AxisDefinition(name="participant_display_name", kind=AxisKind.TEXT, searchable=True),
+    AxisDefinition(
+        name="participant_status",
+        kind=AxisKind.CATEGORICAL,
+        strict=True,
+        values=("active", "disabled"),
+    ),
+    AxisDefinition(name="participant_metadata", kind=AxisKind.TEXT),
+    AxisDefinition(name="participant_order", kind=AxisKind.MEASURABLE, sortable=True),
+    AxisDefinition(name="participant_created_at", kind=AxisKind.DATE, sortable=True),
+    AxisDefinition(name="participant_updated_at", kind=AxisKind.DATE, sortable=True),
     # Agent checkpoint (long-lived/checkpoint metadata)
     AxisDefinition(name="agent_id", kind=AxisKind.TEXT, searchable=True, sortable=True),
     AxisDefinition(
@@ -427,6 +454,11 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
 
 AGENT_KIND_POLICIES: tuple[KindPolicy, ...] = (
     KindPolicy(kind=Kind("session"), mutation=MutationMode.MUTABLE, delete=DeleteMode.TOMBSTONE),
+    KindPolicy(
+        kind=Kind("participant"),
+        mutation=MutationMode.MUTABLE,
+        delete=DeleteMode.TOMBSTONE,
+    ),
     KindPolicy(kind=Kind("agent"), mutation=MutationMode.MUTABLE, delete=DeleteMode.TOMBSTONE),
     KindPolicy(
         kind=Kind("exchange"),

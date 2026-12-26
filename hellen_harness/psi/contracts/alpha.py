@@ -147,6 +147,9 @@ from hellen_harness.alpha.public.model import Lease as Lease
 from hellen_harness.alpha.public.model import LeaseEvent as LeaseEvent
 from hellen_harness.alpha.public.model import LeaseMismatchError as LeaseMismatchError
 from hellen_harness.alpha.public.model import LogRecord as LogRecord
+from hellen_harness.alpha.public.model import Participant as Participant
+from hellen_harness.alpha.public.model import ParticipantKind as ParticipantKind
+from hellen_harness.alpha.public.model import ParticipantStatus as ParticipantStatus
 from hellen_harness.alpha.public.model import Pin as Pin
 from hellen_harness.alpha.public.model import PinAuthor as PinAuthor
 from hellen_harness.alpha.public.model import PinId as PinId
@@ -173,6 +176,9 @@ from hellen_harness.alpha.public.model import summary_address as summary_address
 from hellen_harness.alpha.public.model import turn_address as turn_address
 
 __all__ = [
+    "ParticipantStatus",
+    "ParticipantKind",
+    "Participant",
     "UserInputStep",
     "UserInputStatus",
     "InputStep",

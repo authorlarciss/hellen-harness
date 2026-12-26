@@ -57,6 +57,9 @@ from hellen_harness.alpha.public.model import AGENT_TURN_STATUSES as AGENT_TURN_
 from hellen_harness.alpha.public.model import USER_TURN_STATUSES as USER_TURN_STATUSES
 from hellen_harness.alpha.public.model import DynOwner as DynOwner
 from hellen_harness.alpha.public.model import FinishReason as FinishReason
+from hellen_harness.alpha.public.model import Participant as Participant
+from hellen_harness.alpha.public.model import ParticipantKind as ParticipantKind
+from hellen_harness.alpha.public.model import ParticipantStatus as ParticipantStatus
 from hellen_harness.alpha.public.model import TurnFinishReason as TurnFinishReason
 from hellen_harness.alpha.public.model import TurnStatus as TurnStatus
 from hellen_harness.alpha.public.models import MODEL_CONTRACT as MODEL_CONTRACT
@@ -127,6 +130,9 @@ from hellen_harness.alpha.public.web import WebSearchItem as WebSearchItem
 from hellen_harness.alpha.public.web import WebSearchProvider as WebSearchProvider
 
 __all__ = [
+    "ParticipantStatus",
+    "ParticipantKind",
+    "Participant",
     "DynOwner",
     "UserInputStep",
     "UserInputStatus",

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -131,6 +133,81 @@ def summary_address(summary_id: SummaryId) -> Address:
     return Address(authority=LEDGER_AUTHORITY, type="summary", id=str(summary_id))
 
 
+# ---------------------------------------------------------- participant
+class ParticipantKind(StrEnum):
+    USER = "user"
+    AGENT = "agent"
+
+
+class ParticipantStatus(StrEnum):
+    ACTIVE = "active"
+    DISABLED = "disabled"
+
+
+@dataclass(frozen=True, slots=True)
+class Participant:
+    """First-class участник сессии (ADR-0011)."""
+
+    participant_id: str
+    session_id: SessionId
+    kind: ParticipantKind
+    display_name: str
+    role_id: str | None = None
+    profile_key: str | None = None
+    status: ParticipantStatus = ParticipantStatus.ACTIVE
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.participant_id, str) or not self.participant_id.strip():
+            raise ValueError("participant_id must be non-empty")
+        if self.participant_id != self.participant_id.strip():
+            raise ValueError("participant_id must not have surrounding whitespace")
+        if any(character.isspace() for character in self.participant_id):
+            raise ValueError("participant_id must not contain whitespace")
+        if not str(self.session_id).strip():
+            raise ValueError("participant session_id must be non-empty")
+        if not isinstance(self.kind, ParticipantKind):
+            object.__setattr__(self, "kind", ParticipantKind(self.kind))
+        if not isinstance(self.display_name, str) or not self.display_name.strip():
+            raise ValueError("participant display_name must be non-empty")
+        for name, value in (("role_id", self.role_id), ("profile_key", self.profile_key)):
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValueError(f"participant {name} must be non-empty string or None")
+        if self.status is None:
+            object.__setattr__(self, "status", ParticipantStatus.ACTIVE)
+        elif not isinstance(self.status, ParticipantStatus):
+            object.__setattr__(self, "status", ParticipantStatus(self.status))
+        if not isinstance(self.metadata, Mapping):
+            raise ValueError("participant metadata must be a mapping")
+        normalized: dict[str, Any] = {}
+        for key, value in self.metadata.items():
+            if not isinstance(key, str) or not key.strip():
+                raise ValueError("participant metadata keys must be non-empty strings")
+            normalized[key] = value
+        try:
+            json.dumps(normalized, ensure_ascii=False, sort_keys=True, allow_nan=False)
+        except (TypeError, ValueError) as error:
+            raise ValueError("participant metadata must be JSON-serializable") from error
+        object.__setattr__(self, "metadata", normalized)
+
+    @classmethod
+    def default_user(cls, session_id: SessionId) -> Participant:
+        return cls(
+            participant_id="user",
+            session_id=session_id,
+            kind=ParticipantKind.USER,
+            display_name="User",
+        )
+
+    @property
+    def id(self) -> str:
+        return self.participant_id
+
+    @property
+    def is_active(self) -> bool:
+        return self.status is ParticipantStatus.ACTIVE
+
+
 # -------------------------------------------------------------- session
 @dataclass(frozen=True, slots=True)
 class Session:
@@ -144,6 +221,7 @@ class Session:
     budget: Budget | None = None
     role_rev: int | None = None
     profile: SessionProfile | None = None
+    participants: tuple[Participant, ...] = ()
 
     def __post_init__(self) -> None:
         if not str(self.id):
@@ -170,6 +248,13 @@ class Session:
 
             if not isinstance(self.profile, SessionProfile):
                 raise ValueError("session profile must be SessionProfile or None")
+        participants = () if self.participants is None else tuple(self.participants)
+        for participant in participants:
+            if not isinstance(participant, Participant):
+                raise ValueError("session participants must contain Participant")
+            if participant.session_id != self.id:
+                raise ValueError("participant session_id must match session id")
+        object.__setattr__(self, "participants", participants)
 
     @property
     def address(self) -> Address:
@@ -634,6 +719,9 @@ class LogRecord:
 
 
 __all__ = [
+    "ParticipantStatus",
+    "ParticipantKind",
+    "Participant",
     "ATTACHMENT",
     "BUILTIN_KINDS",
     "Budget",
