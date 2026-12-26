@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from hellen_alphabet.psi.contracts.alpha import Actor
 from hellen_axis.psi.contracts.alpha import Entity
@@ -243,10 +244,16 @@ class AgentRuntime:
     async def write_summary(
         self,
         session_id: SessionId,
-        turn_id: TurnId,
-        text: str,
+        turn_id: TurnId | None = None,
+        text: str | None = None,
+        **kwargs: Any,
     ) -> DynTurn:
-        return await self.sessions.write_summary(session_id, turn_id, text)
+        return await self.sessions.write_summary(
+            session_id,
+            turn_id,
+            text,
+            **kwargs,
+        )
 
     async def summaries(self, session_id: SessionId) -> tuple[DynTurn, ...]:
         return await self.sessions.summaries(session_id)

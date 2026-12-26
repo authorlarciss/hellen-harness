@@ -36,6 +36,8 @@ from hellen_harness.psi.contracts.alpha import (
     ContentBlock,
     ContextMode,
     ContextSettings,
+    DynId,
+    DynStatus,
     DynTurn,
     Effect,
     Pin,
@@ -790,26 +792,74 @@ class SessionService:
     async def write_summary(
         self,
         session_id: SessionId,
-        turn_id: TurnId,
-        text: str,
+        turn_id: TurnId | None = None,
+        text: str | None = None,
+        *,
+        start_turn: TurnId | None = None,
+        end_turn: TurnId | None = None,
+        start_turn_id: TurnId | None = None,
+        end_turn_id: TurnId | None = None,
+        covers_from: int | None = None,
+        covers_to: int | None = None,
+        status: DynStatus | str = DynStatus.ACTIVE,
+        supersedes: DynId | str | None = None,
     ) -> DynTurn:
-        """Записать agent-выжимку турна; static-сессия отвергается."""
+        """Записать agent-выжимку турна или range; static-сессия отвергается."""
+        if text is None or not text.strip():
+            raise ValueError("write_summary requires non-empty text")
         try:
             session = await self._log.session(session_id)
         except UnknownSessionError as error:
             raise SessionNotFoundError(f"session {session_id!r} not found") from error
         if session.context_mode is ContextMode.STATIC:
             raise ValueError("static session has no dynamic layer")
+        start_raw = start_turn if start_turn is not None else start_turn_id
+        end_raw = end_turn if end_turn is not None else end_turn_id
+        if turn_id is not None:
+            if start_raw is None:
+                start_raw = turn_id
+            elif start_raw != turn_id:
+                raise ValueError("write_summary turn_id conflicts with start_turn")
+            if end_raw is None:
+                end_raw = turn_id
+        if start_raw is None:
+            raise ValueError("write_summary requires turn_id or start_turn/end_turn")
         now = self._clock()
         client_id = new_client_id()
+        legacy_only = (
+            turn_id is not None
+            and start_turn is None
+            and end_turn is None
+            and start_turn_id is None
+            and end_turn_id is None
+            and covers_from is None
+            and covers_to is None
+        )
         async with self._lease_keeper(session_id, client_id):
-            dyn = await self._log.write_dyn(
-                session_id,
-                at_turn=turn_id,
-                text=text,
-                client_id=client_id,
-                now=now,
-            )
+            if legacy_only:
+                dyn = await self._log.write_dyn(
+                    session_id,
+                    at_turn=turn_id,
+                    text=text,
+                    client_id=client_id,
+                    now=now,
+                    status=status,
+                    supersedes=supersedes,
+                )
+            else:
+                dyn = await self._log.write_dyn(
+                    session_id,
+                    at_turn=turn_id,
+                    start_turn=start_raw,
+                    end_turn=end_raw,
+                    covers_from=covers_from,
+                    covers_to=covers_to,
+                    text=text,
+                    client_id=client_id,
+                    now=now,
+                    status=status,
+                    supersedes=supersedes,
+                )
         return dyn
 
     async def summaries(self, session_id: SessionId) -> tuple[DynTurn, ...]:

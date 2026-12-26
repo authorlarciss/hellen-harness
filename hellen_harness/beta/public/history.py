@@ -14,6 +14,7 @@ from hellen_harness.psi.contracts.alpha import (
     TURN_KINDS,
     DynAuthor,
     DynId,
+    DynStatus,
     DynTurn,
     Effect,
     EffectId,
@@ -88,10 +89,14 @@ def dyn_from(record: LogRecord, session_id: SessionId) -> DynTurn:
         raw = payload.get("covers")
         if not isinstance(raw, list | tuple) or len(raw) != 2:
             raise ValueError("dyn covers must be a pair")
+        static_turn_id = TurnId(_text(payload, "static_turn_id"))
+        start_raw = payload.get("start_turn_id", payload.get("start_turn"))
+        end_raw = payload.get("end_turn_id", payload.get("end_turn"))
+        status_raw = payload.get("status", DynStatus.ACTIVE.value)
         return DynTurn(
             id=DynId(_text(payload, "dyn_id")),
             session_id=session_id,
-            static_turn_id=TurnId(_text(payload, "static_turn_id")),
+            static_turn_id=static_turn_id,
             covers_from=int(raw[0]),
             covers_to=int(raw[1]),
             text=_text(payload, "text"),
@@ -103,6 +108,9 @@ def dyn_from(record: LogRecord, session_id: SessionId) -> DynTurn:
             dyn_parent=(
                 None if payload.get("dyn_parent") is None else DynId(str(payload["dyn_parent"]))
             ),
+            start_turn_id=(static_turn_id if start_raw is None else TurnId(str(start_raw))),
+            end_turn_id=(static_turn_id if end_raw is None else TurnId(str(end_raw))),
+            status=DynStatus(str(status_raw)),
         )
     except (TypeError, ValueError) as error:
         from hellen_harness.psi.contracts.alpha import RecordDecodeError

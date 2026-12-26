@@ -250,6 +250,30 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
     AxisDefinition(name="summary_covers_from", kind=AxisKind.MEASURABLE),
     AxisDefinition(name="summary_covers_to", kind=AxisKind.MEASURABLE),
     AxisDefinition(
+        name="summary_start_turn",
+        kind=AxisKind.REFERENCE,
+        target=Kind("hellen.agent.turn"),
+    ),
+    AxisDefinition(
+        name="summary_end_turn",
+        kind=AxisKind.REFERENCE,
+        target=Kind("hellen.agent.turn"),
+    ),
+    AxisDefinition(
+        name="summary_status",
+        kind=AxisKind.CATEGORICAL,
+        strict=True,
+        values=(
+            "active",
+            "complete",
+            "ok",
+            "partial",
+            "stale",
+            "superseded",
+            "unknown",
+        ),
+    ),
+    AxisDefinition(
         name="summary_dyn_parent",
         kind=AxisKind.REFERENCE,
         target=Kind("hellen.agent.summary"),

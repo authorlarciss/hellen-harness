@@ -110,6 +110,7 @@ from hellen_harness.alpha.public import serialize_blocks as serialize_blocks
 from hellen_harness.alpha.public.model import ATTACHMENT as ATTACHMENT
 from hellen_harness.alpha.public.model import BUILTIN_KINDS as BUILTIN_KINDS
 from hellen_harness.alpha.public.model import DYN as DYN
+from hellen_harness.alpha.public.model import DYN_APPLICABLE_STATUSES as DYN_APPLICABLE_STATUSES
 from hellen_harness.alpha.public.model import EFFECT as EFFECT
 from hellen_harness.alpha.public.model import ERROR as ERROR
 from hellen_harness.alpha.public.model import EVENT as EVENT
@@ -126,6 +127,8 @@ from hellen_harness.alpha.public.model import ClientId as ClientId
 from hellen_harness.alpha.public.model import ContextMode as ContextMode
 from hellen_harness.alpha.public.model import DynAuthor as DynAuthor
 from hellen_harness.alpha.public.model import DynId as DynId
+from hellen_harness.alpha.public.model import DynStatus as DynStatus
+from hellen_harness.alpha.public.model import DynSummary as DynSummary
 from hellen_harness.alpha.public.model import DynTurn as DynTurn
 from hellen_harness.alpha.public.model import Effect as Effect
 from hellen_harness.alpha.public.model import EffectId as EffectId
@@ -262,6 +265,9 @@ __all__ = [
     "TurnAuthor",
     "DynAuthor",
     "DynTurn",
+    "DynSummary",
+    "DynStatus",
+    "DYN_APPLICABLE_STATUSES",
     "Lease",
     "LeaseEvent",
     "Pin",

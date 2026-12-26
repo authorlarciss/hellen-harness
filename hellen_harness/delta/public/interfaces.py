@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
 from datetime import datetime
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from hellen_alphabet.psi.contracts.alpha import Actor
 from hellen_axis.psi.contracts.alpha import Entity
@@ -19,6 +19,8 @@ from hellen_harness.psi.contracts.alpha import (
     ContentBlock,
     ContextMode,
     ContextSettings,
+    DynId,
+    DynStatus,
     DynTurn,
     Lease,
     LogRecord,
@@ -102,10 +104,18 @@ class ISessionLog(Protocol):
         self,
         session_id: SessionId,
         *,
-        at_turn: TurnId,
+        at_turn: TurnId | None = None,
+        start_turn: TurnId | None = None,
+        end_turn: TurnId | None = None,
+        start_turn_id: TurnId | None = None,
+        end_turn_id: TurnId | None = None,
+        covers_from: int | None = None,
+        covers_to: int | None = None,
         text: str,
         client_id: ClientId,
         now: datetime,
+        status: DynStatus | str = DynStatus.ACTIVE,
+        supersedes: DynId | str | None = None,
     ) -> DynTurn: ...
 
     async def release(
@@ -207,7 +217,13 @@ class IAgentRuntime(Protocol):
 
     async def list_roles(self) -> tuple[Entity, ...]: ...
 
-    async def write_summary(self, session_id: SessionId, turn_id: TurnId, text: str) -> DynTurn: ...
+    async def write_summary(
+        self,
+        session_id: SessionId,
+        turn_id: TurnId | None = None,
+        text: str | None = None,
+        **kwargs: Any,
+    ) -> DynTurn: ...
 
     async def summaries(self, session_id: SessionId) -> tuple[DynTurn, ...]: ...
 

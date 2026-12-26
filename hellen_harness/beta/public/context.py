@@ -6,9 +6,12 @@
 
 from __future__ import annotations
 
+from typing import cast
+
 from hellen_axis.psi.contracts.alpha import CategoricalValue, Entity, MeasurableValue, TextValue
 
 from hellen_harness.psi.contracts.alpha import (
+    DYN_APPLICABLE_STATUSES,
     AgentRole,
     ContextMode,
     DynAuthor,
@@ -118,9 +121,6 @@ def assemble_prompt(
             suffix = " irreversible" if effect.irreversible else ""
             undo = f" undo={effect.undo_ref}" if effect.undo_ref else ""
             lines.append(f"- {effect.kind.value} {effect.path}{suffix}{undo}")
-    dyn_by_turn = {
-        summary.static_turn_id: summary for summary in dyn if summary.author is DynAuthor.AGENT
-    }
     lines.append("history:")
     tail_start = 0 if mode is ContextMode.STATIC else max(0, len(history) - raw_tail)
     range_at: dict[int, tuple[Summary, int]] = {}
@@ -142,6 +142,65 @@ def assemble_prompt(
         range_at[start] = (summary, end - start + 1)
         covered.update(range(start, end + 1))
 
+    # Dyn range projection (ADR-0011): per-turn compatibility + whole-turn ranges.
+    dyn_range_at: dict[int, tuple[DynTurn, int]] = {}
+    dyn_per_turn_at: dict[int, DynTurn] = {}
+    if mode is ContextMode.DYNAMIC and dyn:
+        id_to_index = {turn.id: index for index, turn in enumerate(history)}
+        superseded_ids = {str(item.supersedes) for item in dyn if item.supersedes is not None}
+        active_dyn = [
+            item
+            for item in dyn
+            if item.author is DynAuthor.AGENT
+            and item.status in DYN_APPLICABLE_STATUSES
+            and str(item.id) not in superseded_ids
+        ]
+        per_turn_candidates: dict[int, DynTurn] = {}
+        range_candidates: list[tuple[int, int, DynTurn]] = []
+        for item in sorted(active_dyn, key=lambda entry: (entry.created_at, str(entry.id))):
+            start_turn = item.start_turn
+            end_turn = item.end_turn
+            if start_turn == end_turn:
+                index = id_to_index.get(item.static_turn_id)
+                if index is None:
+                    continue
+                # Legacy per-turn summaries keep compatibility regardless of covers.
+                if index < tail_start:
+                    per_turn_candidates[index] = item
+                continue
+            start_index = id_to_index.get(start_turn)
+            end_index = id_to_index.get(end_turn)
+            if start_index is None or end_index is None or start_index > end_index:
+                continue
+            if item.covers_from != start_index or item.covers_to != end_index:
+                continue
+            if end_index >= tail_start:
+                continue
+            range_candidates.append((start_index, end_index, item))
+        entries: list[tuple[set[int], str, object]] = []
+        for index, item in per_turn_candidates.items():
+            entries.append(({index}, "turn", (index, item)))
+        for start, end, item in range_candidates:
+            entries.append((set(range(start, end + 1)), "range", (start, end, item)))
+        invalid: set[int] = set()
+        for left in range(len(entries)):
+            for right in range(left + 1, len(entries)):
+                if entries[left][0] & entries[right][0]:
+                    invalid.add(left)
+                    invalid.add(right)
+        for entry_index, (_coverage, kind, payload) in enumerate(entries):
+            if entry_index in invalid:
+                continue
+            if kind == "turn":
+                turn_index, turn_item = cast(tuple[int, DynTurn], payload)
+                dyn_per_turn_at[turn_index] = turn_item
+            else:
+                range_start, range_end, range_item = cast(tuple[int, int, DynTurn], payload)
+                dyn_range_at[range_start] = (
+                    range_item,
+                    range_end - range_start + 1,
+                )
+
     index = 0
     while index < len(history):
         if index in range_at:
@@ -149,10 +208,15 @@ def assemble_prompt(
             lines.append(f"[range summary]: {summary.text}")
             index += length
             continue
+        if index in dyn_range_at:
+            dyn_range_summary, length = dyn_range_at[index]
+            lines.append(f"[range summary]: {dyn_range_summary.text}")
+            index += length
+            continue
         turn = history[index]
-        dyn_summary = dyn_by_turn.get(turn.id) if index < tail_start else None
-        if dyn_summary is not None:
-            lines.append(f"{turn.author.value} [summary]: {dyn_summary.text}")
+        dyn_per_turn_summary = dyn_per_turn_at.get(index)
+        if dyn_per_turn_summary is not None:
+            lines.append(f"{turn.author.value} [summary]: {dyn_per_turn_summary.text}")
         else:
             lines.append(f"{turn.author.value}: {turn.text}")
         index += 1

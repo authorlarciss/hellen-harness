@@ -22,6 +22,8 @@ from hellen_harness.psi.contracts.alpha import (
     TURN_USER,
     ClientId,
     DynAuthor,
+    DynId,
+    DynStatus,
     DynTurn,
     Lease,
     LeaseMismatchError,
@@ -240,29 +242,99 @@ class ArchiveSessionLog:
         self,
         session_id: SessionId,
         *,
-        at_turn: TurnId,
+        at_turn: TurnId | None = None,
+        start_turn: TurnId | None = None,
+        end_turn: TurnId | None = None,
+        start_turn_id: TurnId | None = None,
+        end_turn_id: TurnId | None = None,
+        covers_from: int | None = None,
+        covers_to: int | None = None,
         text: str,
         client_id: ClientId,
         now: datetime,
+        status: DynStatus | str = DynStatus.ACTIVE,
+        supersedes: DynId | str | None = None,
     ) -> DynTurn:
         self._require_lease(session_id, client_id)
         session = await self.session(session_id)
         if session.context_mode.value == "static":
             raise ValueError("static session has no dynamic layer")
+        range_specified = any(
+            value is not None
+            for value in (start_turn, end_turn, start_turn_id, end_turn_id, covers_from, covers_to)
+        )
+        start_raw = start_turn if start_turn is not None else start_turn_id
+        end_raw = end_turn if end_turn is not None else end_turn_id
+        if at_turn is not None:
+            if start_raw is None:
+                start_raw = at_turn
+            elif start_raw != at_turn:
+                raise ValueError("dyn at_turn conflicts with start_turn")
+            if end_raw is None:
+                end_raw = at_turn
+        if start_raw is None:
+            raise ValueError("write_dyn requires at_turn or start_turn/end_turn")
+        if end_raw is None:
+            end_raw = start_raw
+        start_id = TurnId(str(start_raw))
+        end_id = TurnId(str(end_raw))
         history = await self._store.history(session_id)
-        indices = [index for index, turn in enumerate(history) if turn.id == at_turn]
-        if not indices:
-            raise KeyError(f"unknown turn: {at_turn}")
-        position = indices[0]
+        start_indices = [index for index, turn in enumerate(history) if turn.id == start_id]
+        end_indices = [index for index, turn in enumerate(history) if turn.id == end_id]
+        if not start_indices:
+            if not range_specified and at_turn is not None:
+                raise KeyError(f"unknown turn: {at_turn}")
+            raise ValueError(f"dyn range start turn {start_id!r} is out of range")
+        if not end_indices:
+            raise ValueError(f"dyn range end turn {end_id!r} is out of range")
+        start_pos = start_indices[0]
+        end_pos = end_indices[0]
+        if start_pos > end_pos:
+            raise ValueError("dyn range start turn is after end turn (out of range)")
+        if covers_from is not None and covers_from != start_pos:
+            raise ValueError("dyn covers_from does not match range (out of range)")
+        if covers_to is not None and covers_to != end_pos:
+            raise ValueError("dyn covers_to does not match range (out of range)")
+        try:
+            resolved_status = status if isinstance(status, DynStatus) else DynStatus(status)
+        except ValueError as error:
+            raise ValueError(f"invalid dyn status: {status!r}") from error
+        supersedes_id: DynId | None = None if supersedes is None else DynId(str(supersedes))
+        new_positions = set(range(start_pos, end_pos + 1))
+        existing_dyns = await self._store.list_dyn(session_id)
+        for existing in existing_dyns:
+            ex_start_indices = [
+                index for index, turn in enumerate(history) if turn.id == existing.start_turn
+            ]
+            ex_end_indices = [
+                index for index, turn in enumerate(history) if turn.id == existing.end_turn
+            ]
+            if ex_start_indices and ex_end_indices:
+                ex_start = ex_start_indices[0]
+                ex_end = ex_end_indices[0]
+                if ex_start > ex_end:
+                    ex_start, ex_end = ex_end, ex_start
+                existing_positions = set(range(ex_start, ex_end + 1))
+            else:
+                existing_positions = set(range(existing.covers_from, existing.covers_to + 1))
+            if not (new_positions & existing_positions):
+                continue
+            if supersedes_id is not None and str(supersedes_id) == str(existing.id):
+                continue
+            raise ValueError(f"dyn range overlaps existing summary {existing.id!r}")
         dyn = DynTurn(
             id=new_dyn_id(),
             session_id=session_id,
-            static_turn_id=at_turn,
-            covers_from=position,
-            covers_to=position,
+            static_turn_id=start_id,
+            covers_from=start_pos,
+            covers_to=end_pos,
             text=text,
             author=DynAuthor.AGENT,
             created_at=now,
+            supersedes=supersedes_id,
+            start_turn_id=start_id,
+            end_turn_id=end_id,
+            status=resolved_status,
         )
         return await self._store.append_dyn(dyn)
 

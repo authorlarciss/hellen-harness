@@ -34,6 +34,7 @@ from hellen_harness.psi.contracts.alpha import (
     DescriptionSource,
     DynAuthor,
     DynId,
+    DynStatus,
     DynTurn,
     Session,
     SessionId,
@@ -540,6 +541,11 @@ class ArchiveSessionStore:
             "hellen.agent.summary_text": (TextValue(value=dyn.text),),
             "hellen.agent.summary_author": (CategoricalValue(value=dyn.author.value),),
             "hellen.agent.summary_created_at": (DateValue(value=_ms(dyn.created_at)),),
+            "hellen.agent.summary_start_turn": (
+                ReferenceValue(target=EntityId(str(dyn.start_turn))),
+            ),
+            "hellen.agent.summary_end_turn": (ReferenceValue(target=EntityId(str(dyn.end_turn))),),
+            "hellen.agent.summary_status": (CategoricalValue(value=dyn.status.value),),
         }
         if dyn.supersedes is not None:
             facets["hellen.agent.summary_supersedes"] = (
@@ -571,6 +577,13 @@ class ArchiveSessionStore:
             or created_at is None
         ):
             raise ArchiveSessionStoreError(f"dyn {entity.id!r}: missing required axes")
+        start_text = _reference(entity, "hellen.agent.summary_start_turn")
+        end_text = _reference(entity, "hellen.agent.summary_end_turn")
+        status_text = _categorical(entity, "hellen.agent.summary_status") or DynStatus.ACTIVE.value
+        try:
+            status = DynStatus(status_text)
+        except ValueError as error:
+            raise ArchiveSessionStoreError(f"dyn {entity.id!r}: invalid status") from error
         return DynTurn(
             id=DynId(str(entity.id)),
             session_id=SessionId(session_text),
@@ -590,6 +603,9 @@ class ArchiveSessionStore:
                 if (parent := _reference(entity, "hellen.agent.summary_dyn_parent")) is not None
                 else None
             ),
+            start_turn_id=TurnId(start_text) if start_text is not None else TurnId(static_text),
+            end_turn_id=TurnId(end_text) if end_text is not None else TurnId(static_text),
+            status=status,
         )
 
 

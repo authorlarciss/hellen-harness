@@ -231,6 +231,21 @@ class DynAuthor(StrEnum):
     FALLBACK = "fallback"
 
 
+class DynStatus(StrEnum):
+    """Статус dyn-выжимки (ADR-0011)."""
+
+    ACTIVE = "active"
+    COMPLETE = "complete"
+    OK = "ok"
+    PARTIAL = "partial"
+    STALE = "stale"
+    SUPERSEDED = "superseded"
+    UNKNOWN = "unknown"
+
+
+DYN_APPLICABLE_STATUSES = frozenset({DynStatus.ACTIVE, DynStatus.COMPLETE, DynStatus.OK})
+
+
 @dataclass(frozen=True, slots=True)
 class DynTurn:
     id: DynId
@@ -243,6 +258,9 @@ class DynTurn:
     created_at: datetime
     supersedes: DynId | None = None
     dyn_parent: DynId | None = None
+    start_turn_id: TurnId | None = None
+    end_turn_id: TurnId | None = None
+    status: DynStatus = DynStatus.ACTIVE
 
     def __post_init__(self) -> None:
         for name, value in (
@@ -269,6 +287,39 @@ class DynTurn:
             raise ValueError("dyn covers_to must be >= covers_from")
         if self.supersedes == self.id:
             raise ValueError("dyn turn cannot supersede itself")
+        start_turn_id = self.start_turn_id or self.static_turn_id
+        end_turn_id = self.end_turn_id or start_turn_id
+        for name, value in (
+            ("start_turn_id", start_turn_id),
+            ("end_turn_id", end_turn_id),
+        ):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"dyn {name} must be a non-empty TurnId")
+        object.__setattr__(self, "start_turn_id", start_turn_id)
+        object.__setattr__(self, "end_turn_id", end_turn_id)
+        if self.status is None:
+            object.__setattr__(self, "status", DynStatus.ACTIVE)
+        elif not isinstance(self.status, DynStatus):
+            object.__setattr__(self, "status", DynStatus(self.status))
+
+    @property
+    def start_turn(self) -> TurnId:
+        return self.start_turn_id or self.static_turn_id
+
+    @property
+    def end_turn(self) -> TurnId:
+        return self.end_turn_id or self.start_turn
+
+    @property
+    def is_range(self) -> bool:
+        return self.start_turn != self.end_turn
+
+    @property
+    def applicable(self) -> bool:
+        return self.status in DYN_APPLICABLE_STATUSES
+
+
+DynSummary = DynTurn
 
 
 # ---------------------------------------------------------------- lease
@@ -469,6 +520,7 @@ __all__ = [
     "DynAuthor",
     "DynId",
     "DynTurn",
+    "DynSummary",
     "EFFECT",
     "ERROR",
     "EVENT",
