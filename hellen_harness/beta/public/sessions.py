@@ -48,6 +48,7 @@ from hellen_harness.psi.contracts.alpha import (
     SessionId,
     SessionNotFoundError,
     SessionProfile,
+    Step,
     StreamEvent,
     StreamKind,
     Summary,
@@ -62,6 +63,7 @@ from hellen_harness.psi.contracts.alpha import (
     TurnAuthor,
     TurnId,
     UnknownSessionError,
+    UserInputStep,
 )
 from hellen_harness.psi.contracts.delta import IResponder, ISessionLog, IStreamingResponder
 from hellen_harness.psi.contracts.iota import frame_id, new_client_id, new_session_id
@@ -567,13 +569,14 @@ class SessionService:
                 frame_id=frame,
             )
             if tool_loop_result is not None and tool_steps:
-                tool_steps = await self._log.append_steps(
+                appended_steps = await self._log.append_steps(
                     session_id,
                     agent_turn.id,
                     tool_steps,
                     client_id=client_id,
                     now=self._clock(),
                 )
+                tool_steps = tuple(step for step in appended_steps if isinstance(step, ToolStep))
             if usage is not None:
                 await self._usage.record(session_id, agent_turn.id, usage)
             await self._line_state.set(session_id, agent_turn.id)
@@ -895,11 +898,47 @@ class SessionService:
         session_id: SessionId,
         *,
         turn_id: TurnId | None = None,
-    ) -> tuple[ToolStep, ...]:
+    ) -> tuple[Step, ...]:
         try:
             return await self._log.list_steps(session_id, turn_id=turn_id)
         except UnknownSessionError as error:
             raise SessionNotFoundError(f"session {session_id!r} not found") from error
+
+    async def user_inputs(
+        self,
+        session_id: SessionId,
+        *,
+        turn_id: TurnId | None = None,
+    ) -> tuple[UserInputStep, ...]:
+        try:
+            return await self._log.list_user_inputs(session_id, turn_id=turn_id)
+        except UnknownSessionError as error:
+            raise SessionNotFoundError(f"session {session_id!r} not found") from error
+
+    async def append_user_input(
+        self,
+        session_id: SessionId,
+        turn_id: TurnId,
+        step: UserInputStep,
+        *,
+        exchange_id: str | None = None,
+    ) -> UserInputStep:
+        try:
+            await self._log.session(session_id)
+        except UnknownSessionError as error:
+            raise SessionNotFoundError(f"session {session_id!r} not found") from error
+        client_id = new_client_id()
+        now = self._clock()
+        async with self._lease_keeper(session_id, client_id):
+            appended = await self._log.append_user_input(
+                session_id,
+                turn_id,
+                step,
+                client_id=client_id,
+                now=now,
+                exchange_id=exchange_id,
+            )
+        return appended
 
     async def history(self, session_id: SessionId) -> tuple[Turn, ...]:
         try:

@@ -29,14 +29,15 @@ from hellen_harness.psi.contracts.alpha import (
     Session,
     SessionId,
     SessionProfile,
+    Step,
     StreamChunk,
     StreamEvent,
     Summary,
-    ToolStep,
     Turn,
     TurnAuthor,
     TurnId,
     TurnStatus,
+    UserInputStep,
 )
 
 
@@ -90,18 +91,37 @@ class ISessionLog(Protocol):
         self,
         session_id: SessionId,
         turn_id: TurnId,
-        steps: tuple[ToolStep, ...],
+        steps: tuple[Step, ...],
         *,
         client_id: ClientId,
         now: datetime,
-    ) -> tuple[ToolStep, ...]: ...
+        exchange_id: str | None = None,
+    ) -> tuple[Step, ...]: ...
+
+    async def append_user_input(
+        self,
+        session_id: SessionId,
+        turn_id: TurnId,
+        step: UserInputStep,
+        *,
+        client_id: ClientId,
+        now: datetime,
+        exchange_id: str | None = None,
+    ) -> UserInputStep: ...
 
     async def list_steps(
         self,
         session_id: SessionId,
         *,
         turn_id: TurnId | None = None,
-    ) -> tuple[ToolStep, ...]: ...
+    ) -> tuple[Step, ...]: ...
+
+    async def list_user_inputs(
+        self,
+        session_id: SessionId,
+        *,
+        turn_id: TurnId | None = None,
+    ) -> tuple[UserInputStep, ...]: ...
 
     async def dyn(self, session_id: SessionId) -> tuple[DynTurn, ...]: ...
 
@@ -237,7 +257,23 @@ class IAgentRuntime(Protocol):
         session_id: SessionId,
         *,
         turn_id: TurnId | None = None,
-    ) -> tuple[ToolStep, ...]: ...
+    ) -> tuple[Step, ...]: ...
+
+    async def user_inputs(
+        self,
+        session_id: SessionId,
+        *,
+        turn_id: TurnId | None = None,
+    ) -> tuple[UserInputStep, ...]: ...
+
+    async def append_user_input(
+        self,
+        session_id: SessionId,
+        turn_id: TurnId,
+        step: UserInputStep,
+        *,
+        exchange_id: str | None = None,
+    ) -> UserInputStep: ...
 
     async def context_settings(self, session_id: SessionId) -> ContextSettings: ...
 

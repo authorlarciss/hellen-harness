@@ -40,6 +40,8 @@ from hellen_harness.psi.contracts.alpha import (
     Session,
     SessionId,
     SessionProfile,
+    Step,
+    StepKind,
     ToolCall,
     ToolResult,
     ToolResultStatus,
@@ -48,12 +50,15 @@ from hellen_harness.psi.contracts.alpha import (
     TurnAuthor,
     TurnId,
     TurnStatus,
+    UserInputStatus,
+    UserInputStep,
 )
 
 SESSION_KIND = Kind("hellen.agent.session")
 TURN_KIND = Kind("hellen.agent.turn")
 SUMMARY_KIND = Kind("hellen.agent.summary")
 STEP_KIND = Kind("hellen.agent.step")
+EXCHANGE_KIND = Kind("hellen.agent.exchange")
 _SESSION = "hellen.agent.session"
 _TURN = "hellen.agent.turn"
 _EDITABLE = frozenset({Capability.EDITABLE})
@@ -228,15 +233,31 @@ class ArchiveSessionStore:
         self,
         session_id: SessionId,
         turn_id: TurnId,
-        steps: Sequence[ToolStep],
+        steps: Sequence[Step],
         *,
         created_at: datetime | None = None,
-    ) -> tuple[ToolStep, ...]:
-        """Привязать ToolStep-ы к session/turn как kind=hellen.agent.step."""
+        exchange_id: str | None = None,
+    ) -> tuple[Step, ...]:
+        """Привязать шаги (tool/user_input) к session/turn как kind=hellen.agent.step."""
         items = tuple(steps)
         if not items:
             return ()
+        await self._validate_step_owner(
+            session_id,
+            turn_id,
+            items,
+            exchange_id=exchange_id,
+        )
         now = created_at or self._clock()
+        for step in items:
+            if isinstance(step, UserInputStep):
+                effective_exchange = exchange_id if exchange_id is not None else step.exchange_id
+                if effective_exchange is not None:
+                    await self._ensure_exchange_owner(
+                        session_id,
+                        effective_exchange,
+                        created_at=now,
+                    )
         existing = await self._step_entities(session_id)
         next_index = (
             max(
@@ -245,6 +266,7 @@ class ArchiveSessionStore:
             )
             + 1
         )
+        saved: list[Step] = []
         for offset, step in enumerate(items):
             entity = self._step_entity(
                 session_id,
@@ -252,23 +274,144 @@ class ArchiveSessionStore:
                 step,
                 index=next_index + offset,
                 created_at=now,
+                exchange_id=exchange_id,
             )
-            errors = await self._engine.append(entity, _AGENT_CONTEXT)
+            context = _USER_CONTEXT if isinstance(step, UserInputStep) else _AGENT_CONTEXT
+            errors = await self._engine.append(entity, context)
             _raise_errors(errors, "step")
-        return items
+            if isinstance(step, UserInputStep):
+                stored = await self._engine.get(entity.id)
+                if stored is None:
+                    raise ArchiveSessionStoreError("user input step disappeared after write")
+                saved.append(self._user_input_from_entity(stored))
+            else:
+                saved.append(step)
+        return tuple(saved)
+
+    async def append_user_input(
+        self,
+        session_id: SessionId | UserInputStep,
+        turn_id: TurnId | UserInputStep | None = None,
+        step: UserInputStep | None = None,
+        *,
+        exchange_id: str | None = None,
+        created_at: datetime | None = None,
+    ) -> UserInputStep:
+        """Append immutable user_input step; session/turn ownership is enforced."""
+        resolved_step = step
+        resolved_session: SessionId | None
+        resolved_turn: TurnId | None
+        if isinstance(session_id, UserInputStep):
+            if step is not None or turn_id is not None:
+                raise ValueError("ambiguous append_user_input arguments")
+            resolved_step = session_id
+            resolved_session = session_id.session_id
+            resolved_turn = session_id.turn_id
+        else:
+            resolved_session = session_id
+            if isinstance(turn_id, UserInputStep):
+                if resolved_step is not None:
+                    raise ValueError("ambiguous append_user_input arguments")
+                resolved_step = turn_id
+                resolved_turn = turn_id.turn_id
+            else:
+                resolved_turn = turn_id
+        if resolved_step is None:
+            raise ValueError("append_user_input requires UserInputStep")
+        if resolved_session is None:
+            raise ValueError("append_user_input requires session_id")
+        if resolved_turn is None:
+            resolved_turn = resolved_step.turn_id
+        if resolved_turn is None:
+            raise ValueError("append_user_input requires turn_id")
+        appended = await self.append_steps(
+            resolved_session,
+            resolved_turn,
+            (resolved_step,),
+            created_at=created_at,
+            exchange_id=exchange_id,
+        )
+        result = appended[0]
+        if not isinstance(result, UserInputStep):
+            raise ArchiveSessionStoreError("user input step was not persisted")
+        return result
+
+    async def _ensure_exchange_owner(
+        self,
+        session_id: SessionId,
+        exchange_id: str,
+        *,
+        created_at: datetime,
+    ) -> None:
+        exchange = await self._engine.get(EntityId(exchange_id))
+        if exchange is not None:
+            owner = _reference(exchange, "hellen.agent.exchange_session")
+            if exchange.kind != EXCHANGE_KIND or owner != str(session_id):
+                raise ArchiveSessionStoreError(
+                    f"exchange {exchange_id!r} is not owned by session {session_id!r}"
+                )
+            return
+        entity = Entity(
+            id=EntityId(exchange_id),
+            kind=EXCHANGE_KIND,
+            provenance=Provenance(actor=Actor.USER, source="harness", at=created_at),
+            capabilities=_EDITABLE,
+            facets={
+                "hellen.agent.exchange_session": (
+                    ReferenceValue(target=EntityId(str(session_id))),
+                ),
+                "hellen.agent.exchange_branch": (TextValue(value="0"),),
+                "hellen.agent.exchange_created_at": (DateValue(value=_ms(created_at)),),
+            },
+        )
+        errors = await self._engine.append(entity, _USER_CONTEXT)
+        _raise_errors(errors, "exchange")
+
+    async def append_input_step(
+        self,
+        session_id: SessionId | UserInputStep,
+        turn_id: TurnId | UserInputStep | None = None,
+        step: UserInputStep | None = None,
+        *,
+        exchange_id: str | None = None,
+        created_at: datetime | None = None,
+    ) -> UserInputStep:
+        return await self.append_user_input(
+            session_id,
+            turn_id,
+            step,
+            exchange_id=exchange_id,
+            created_at=created_at,
+        )
+
+    async def list_inputs(
+        self,
+        session_id: SessionId,
+        *,
+        turn_id: TurnId | None = None,
+    ) -> tuple[UserInputStep, ...]:
+        return await self.list_user_inputs(session_id, turn_id=turn_id)
 
     async def list_steps(
         self,
         session_id: SessionId,
         *,
         turn_id: TurnId | None = None,
-    ) -> tuple[ToolStep, ...]:
+        kind: StepKind | None = None,
+    ) -> tuple[Step, ...]:
         entities = await self._step_entities(session_id)
         if turn_id is not None:
             entities = [
                 entity
                 for entity in entities
                 if _reference(entity, "hellen.agent.step_turn") == str(turn_id)
+            ]
+        if kind is not None:
+            entities = [
+                entity
+                for entity in entities
+                if (_categorical(entity, "hellen.agent.step_kind") or StepKind.TOOL_CALL.value)
+                == kind.value
             ]
         indexed = [
             (
@@ -282,6 +425,62 @@ class ArchiveSessionStore:
         indexed.sort(key=lambda item: (item[0], item[1], item[2]))
         return tuple(item[3] for item in indexed)
 
+    async def list_user_inputs(
+        self,
+        session_id: SessionId,
+        *,
+        turn_id: TurnId | None = None,
+    ) -> tuple[UserInputStep, ...]:
+        steps = await self.list_steps(session_id, turn_id=turn_id)
+        return tuple(step for step in steps if isinstance(step, UserInputStep))
+
+    async def _validate_step_owner(
+        self,
+        session_id: SessionId,
+        turn_id: TurnId,
+        steps: tuple[Step, ...],
+        *,
+        exchange_id: str | None,
+    ) -> None:
+        user_inputs = [step for step in steps if isinstance(step, UserInputStep)]
+        if not user_inputs:
+            return
+        session = await self.get_session(session_id)
+        if session is None:
+            raise ArchiveSessionStoreError(f"user input owner session {session_id!r} not found")
+        history = await self.history(session_id)
+        if all(turn.id != turn_id for turn in history):
+            raise ArchiveSessionStoreError(
+                f"user input owner turn {turn_id!r} not found in session {session_id!r}"
+            )
+        existing = await self.list_user_inputs(session_id, turn_id=turn_id)
+        seen_messages = {item.message_id for item in existing}
+        seen_inbox = {item.inbox_id for item in existing if item.inbox_id is not None}
+        for step in user_inputs:
+            if step.session_id is not None and step.session_id != session_id:
+                raise ArchiveSessionStoreError(
+                    "user input step session_id does not match owner session"
+                )
+            if step.turn_id is not None and step.turn_id != turn_id:
+                raise ArchiveSessionStoreError("user input step turn_id does not match owner turn")
+            if (
+                exchange_id is not None
+                and step.exchange_id is not None
+                and exchange_id != step.exchange_id
+            ):
+                raise ValueError("user input exchange_id conflicts with argument")
+            if step.message_id in seen_messages:
+                raise ArchiveSessionStoreError(
+                    f"duplicate user input message_id {step.message_id!r} in turn"
+                )
+            if step.inbox_id is not None and step.inbox_id in seen_inbox:
+                raise ArchiveSessionStoreError(
+                    f"duplicate user input inbox_id {step.inbox_id!r} in turn"
+                )
+            seen_messages.add(step.message_id)
+            if step.inbox_id is not None:
+                seen_inbox.add(step.inbox_id)
+
     async def _step_entities(self, session_id: SessionId) -> list[Entity]:
         return [
             entity
@@ -294,11 +493,21 @@ class ArchiveSessionStore:
         self,
         session_id: SessionId,
         turn_id: TurnId,
-        step: ToolStep,
+        step: Step,
         *,
         index: int,
         created_at: datetime,
+        exchange_id: str | None = None,
     ) -> Entity:
+        if isinstance(step, UserInputStep):
+            return self._user_input_entity(
+                session_id,
+                turn_id,
+                step,
+                index=index,
+                created_at=created_at,
+                exchange_id=exchange_id,
+            )
         call = step.tool_call
         result = step.tool_result
         facets: dict[str, tuple[FacetValue, ...]] = {
@@ -306,10 +515,11 @@ class ArchiveSessionStore:
             "hellen.agent.step_turn": (ReferenceValue(target=EntityId(str(turn_id))),),
             "hellen.agent.step_index": (MeasurableValue(value=float(index)),),
             "hellen.agent.step_iteration": (MeasurableValue(value=float(step.iteration)),),
-            "hellen.agent.step_kind": (CategoricalValue(value="tool_call"),),
+            "hellen.agent.step_kind": (CategoricalValue(value=step.kind.value),),
             "hellen.agent.step_call_id": (TextValue(value=call.id),),
             "hellen.agent.step_tool": (TextValue(value=call.name),),
             "hellen.agent.step_input": (TextValue(value=_json(call.arguments)),),
+            "hellen.agent.step_input_format": (TextValue(value="json"),),
             "hellen.agent.step_ok": (CategoricalValue(value="true" if result.ok else "false"),),
             "hellen.agent.step_output": (TextValue(value=_json(result.output)),),
             "hellen.agent.step_created_at": (DateValue(value=_ms(created_at)),),
@@ -338,7 +548,76 @@ class ArchiveSessionStore:
             facets=facets,
         )
 
-    def _step_from_entity(self, entity: Entity) -> ToolStep:
+    def _user_input_entity(
+        self,
+        session_id: SessionId,
+        turn_id: TurnId,
+        step: UserInputStep,
+        *,
+        index: int,
+        created_at: datetime,
+        exchange_id: str | None,
+    ) -> Entity:
+        effective_exchange = exchange_id if exchange_id is not None else step.exchange_id
+        if step.input is not None:
+            input_text = _json(step.input)
+            input_format = "json"
+        elif step.text is not None and step.text.strip():
+            input_text = step.text
+            input_format = "text"
+        else:
+            input_text = "{}"
+            input_format = "json"
+        facets: dict[str, tuple[FacetValue, ...]] = {
+            "hellen.agent.step_session": (ReferenceValue(target=EntityId(str(session_id))),),
+            "hellen.agent.step_turn": (ReferenceValue(target=EntityId(str(turn_id))),),
+            "hellen.agent.step_index": (MeasurableValue(value=float(index)),),
+            "hellen.agent.step_iteration": (MeasurableValue(value=float(step.iteration)),),
+            "hellen.agent.step_kind": (CategoricalValue(value=step.kind.value),),
+            "hellen.agent.step_actor": (CategoricalValue(value=step.actor.value),),
+            "hellen.agent.step_message_id": (TextValue(value=step.message_id),),
+            "hellen.agent.step_input": (TextValue(value=input_text),),
+            "hellen.agent.step_input_format": (TextValue(value=input_format),),
+            "hellen.agent.step_input_status": (CategoricalValue(value=step.status.value),),
+            "hellen.agent.step_created_at": (DateValue(value=_ms(created_at)),),
+        }
+        if effective_exchange is not None:
+            facets["hellen.agent.step_exchange"] = (
+                ReferenceValue(target=EntityId(effective_exchange)),
+            )
+        if step.inbox_id is not None:
+            facets["hellen.agent.step_inbox_id"] = (TextValue(value=step.inbox_id),)
+        if step.attachments:
+            facets["hellen.agent.step_attachments"] = (
+                TextValue(
+                    value=_json(
+                        [
+                            {
+                                "sha256": ref.sha256,
+                                "media_type": ref.media_type,
+                                "size": ref.size,
+                            }
+                            for ref in step.attachments
+                        ]
+                    )
+                ),
+            )
+        return Entity(
+            id=EntityId(f"step_{uuid4().hex}"),
+            kind=STEP_KIND,
+            provenance=Provenance(actor=Actor.USER, source="harness", at=created_at),
+            capabilities=_EDITABLE,
+            facets=facets,
+        )
+
+    def _step_from_entity(self, entity: Entity) -> Step:
+        kind_text = _categorical(entity, "hellen.agent.step_kind") or StepKind.TOOL_CALL.value
+        try:
+            kind = StepKind(kind_text)
+        except ValueError as error:
+            raise ArchiveSessionStoreError(f"step {entity.id!r}: invalid step_kind") from error
+        if kind is StepKind.USER_INPUT:
+            return self._user_input_from_entity(entity)
         call_id = _text(entity, "hellen.agent.step_call_id")
         tool = _text(entity, "hellen.agent.step_tool")
         input_text = _text(entity, "hellen.agent.step_input")
@@ -395,6 +674,64 @@ class ArchiveSessionStore:
             model_text=_text(entity, "hellen.agent.step_model_text") or "",
             description=description,
             description_source=description_source,
+            kind=kind,
+        )
+
+    def _user_input_from_entity(self, entity: Entity) -> UserInputStep:
+        message_id = _text(entity, "hellen.agent.step_message_id")
+        input_text = _text(entity, "hellen.agent.step_input")
+        created_at = _date(entity, "hellen.agent.step_created_at")
+        if message_id is None or input_text is None or created_at is None:
+            raise ArchiveSessionStoreError(f"step {entity.id!r}: missing required axes")
+        actor_text = _categorical(entity, "hellen.agent.step_actor") or "user"
+        try:
+            actor = Actor(actor_text)
+        except ValueError as error:
+            raise ArchiveSessionStoreError(f"step {entity.id!r}: invalid actor") from error
+        status_text = (
+            _categorical(entity, "hellen.agent.step_input_status")
+            or UserInputStatus.DELIVERED.value
+        )
+        try:
+            status = UserInputStatus(status_text)
+        except ValueError as error:
+            raise ArchiveSessionStoreError(f"step {entity.id!r}: invalid input status") from error
+        input_format = _text(entity, "hellen.agent.step_input_format") or "text"
+        attachments = _attachments_from_text(_text(entity, "hellen.agent.step_attachments"))
+        text: str | None = None
+        parsed_input: Any = None
+        if input_format == "json":
+            try:
+                candidate = json.loads(input_text)
+            except json.JSONDecodeError as error:
+                raise ArchiveSessionStoreError(
+                    f"step {entity.id!r}: invalid JSON payload"
+                ) from error
+            if not (candidate == {} and attachments):
+                parsed_input = candidate
+        elif input_format == "text":
+            if input_text:
+                text = input_text
+        else:
+            raise ArchiveSessionStoreError(
+                f"step {entity.id!r}: invalid input format {input_format!r}"
+            )
+        session_text = _reference(entity, "hellen.agent.step_session")
+        turn_text = _reference(entity, "hellen.agent.step_turn")
+        exchange_text = _reference(entity, "hellen.agent.step_exchange")
+        return UserInputStep(
+            message_id=message_id,
+            text=text,
+            inbox_id=_text(entity, "hellen.agent.step_inbox_id"),
+            attachments=attachments,
+            input=parsed_input,
+            actor=actor,
+            status=status,
+            iteration=_number(entity, "hellen.agent.step_iteration") or 1,
+            kind=StepKind.USER_INPUT,
+            session_id=SessionId(session_text) if session_text is not None else None,
+            turn_id=TurnId(turn_text) if turn_text is not None else None,
+            exchange_id=exchange_text,
         )
 
     def _session_entity(self, session: Session) -> Entity:

@@ -37,6 +37,7 @@ from hellen_harness.alpha.public import GrantScope as GrantScope
 from hellen_harness.alpha.public import ImageBackend as ImageBackend
 from hellen_harness.alpha.public import ImageBackendError as ImageBackendError
 from hellen_harness.alpha.public import IModelProvider as IModelProvider
+from hellen_harness.alpha.public import InputStep as InputStep
 from hellen_harness.alpha.public import ITool as ITool
 from hellen_harness.alpha.public import LarSettings as LarSettings
 from hellen_harness.alpha.public import ModelBinding as ModelBinding
@@ -58,6 +59,9 @@ from hellen_harness.alpha.public import RoleSpec as RoleSpec
 from hellen_harness.alpha.public import RoleStoreError as RoleStoreError
 from hellen_harness.alpha.public import SessionNotFoundError as SessionNotFoundError
 from hellen_harness.alpha.public import SessionProfile as SessionProfile
+from hellen_harness.alpha.public import Step as Step
+from hellen_harness.alpha.public import StepInput as StepInput
+from hellen_harness.alpha.public import StepKind as StepKind
 from hellen_harness.alpha.public import StreamChunk as StreamChunk
 from hellen_harness.alpha.public import StreamEvent as StreamEvent
 from hellen_harness.alpha.public import StreamKind as StreamKind
@@ -88,6 +92,8 @@ from hellen_harness.alpha.public import ToolStatus as ToolStatus
 from hellen_harness.alpha.public import ToolStep as ToolStep
 from hellen_harness.alpha.public import ToolStreamEvent as ToolStreamEvent
 from hellen_harness.alpha.public import ToolStreamKind as ToolStreamKind
+from hellen_harness.alpha.public import UserInputStatus as UserInputStatus
+from hellen_harness.alpha.public import UserInputStep as UserInputStep
 from hellen_harness.alpha.public import WebSearchItem as WebSearchItem
 from hellen_harness.alpha.public import WebSearchProvider as WebSearchProvider
 from hellen_harness.alpha.public import agent_archive_manifest as agent_archive_manifest
@@ -166,6 +172,12 @@ from hellen_harness.alpha.public.model import summary_address as summary_address
 from hellen_harness.alpha.public.model import turn_address as turn_address
 
 __all__ = [
+    "UserInputStep",
+    "UserInputStatus",
+    "InputStep",
+    "StepInput",
+    "StepKind",
+    "Step",
     "USER_TURN_STATUSES",
     "AGENT_TURN_STATUSES",
     "TurnFinishReason",

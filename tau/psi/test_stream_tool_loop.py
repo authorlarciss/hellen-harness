@@ -18,6 +18,7 @@ from hellen_harness.psi.contracts.alpha import (
     StreamKind,
     TokenUsage,
     ToolCall,
+    ToolStep,
 )
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
@@ -94,6 +95,7 @@ async def test_stream_tool_loop_events_and_steps_persistence(tmp_path: Path) -> 
     assert events[-1].usage is not None
     steps = await runtime.steps(session.id, turn_id=done.turn.id)
     assert len(steps) == 1
+    assert isinstance(steps[0], ToolStep)
     assert steps[0].tool_call.name == "echo"
     assert steps[0].tool_result.output == "echo: hi"
 
@@ -148,6 +150,7 @@ async def test_stream_tool_loop_approval_and_retry(tmp_path: Path) -> None:
     assert (root / "stream.txt").read_text(encoding="utf-8") == "stream"
     steps = await runtime.steps(session.id, turn_id=retried[-1].turn.id)
     assert len(steps) == 1
+    assert isinstance(steps[0], ToolStep)
     assert steps[0].tool_call.name == "workspace.write"
     consumed = await runtime.approvals.get(approval_id)
     assert consumed is not None and consumed.status is ApprovalStatus.CONSUMED

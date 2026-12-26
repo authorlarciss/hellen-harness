@@ -81,6 +81,10 @@ from hellen_harness.alpha.public.roles import RoleSpec as RoleSpec
 from hellen_harness.alpha.public.stream import StreamEvent as StreamEvent
 from hellen_harness.alpha.public.stream import StreamKind as StreamKind
 from hellen_harness.alpha.public.tool_loop import DescriptionSource as DescriptionSource
+from hellen_harness.alpha.public.tool_loop import InputStep as InputStep
+from hellen_harness.alpha.public.tool_loop import Step as Step
+from hellen_harness.alpha.public.tool_loop import StepInput as StepInput
+from hellen_harness.alpha.public.tool_loop import StepKind as StepKind
 from hellen_harness.alpha.public.tool_loop import ToolDescriptionSource as ToolDescriptionSource
 from hellen_harness.alpha.public.tool_loop import ToolLoopError as ToolLoopError
 from hellen_harness.alpha.public.tool_loop import ToolLoopLimitError as ToolLoopLimitError
@@ -89,6 +93,8 @@ from hellen_harness.alpha.public.tool_loop import ToolLoopTimeoutError as ToolLo
 from hellen_harness.alpha.public.tool_loop import ToolStep as ToolStep
 from hellen_harness.alpha.public.tool_loop import ToolStreamEvent as ToolStreamEvent
 from hellen_harness.alpha.public.tool_loop import ToolStreamKind as ToolStreamKind
+from hellen_harness.alpha.public.tool_loop import UserInputStatus as UserInputStatus
+from hellen_harness.alpha.public.tool_loop import UserInputStep as UserInputStep
 from hellen_harness.alpha.public.tool_loop import (
     resolve_tool_step_description as resolve_tool_step_description,
 )
@@ -120,6 +126,12 @@ from hellen_harness.alpha.public.web import WebSearchItem as WebSearchItem
 from hellen_harness.alpha.public.web import WebSearchProvider as WebSearchProvider
 
 __all__ = [
+    "UserInputStep",
+    "UserInputStatus",
+    "InputStep",
+    "StepInput",
+    "StepKind",
+    "Step",
     "USER_TURN_STATUSES",
     "AGENT_TURN_STATUSES",
     "TurnFinishReason",

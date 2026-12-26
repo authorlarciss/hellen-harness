@@ -8,7 +8,7 @@ Lease и dyn пока in-memory; это явно отмечено в docstring �
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import datetime
 
@@ -32,12 +32,14 @@ from hellen_harness.psi.contracts.alpha import (
     Session,
     SessionBusyError,
     SessionId,
-    ToolStep,
+    Step,
+    StepKind,
     Turn,
     TurnAuthor,
     TurnId,
     TurnStatus,
     UnknownSessionError,
+    UserInputStep,
 )
 from hellen_harness.psi.contracts.delta import ISessionLeaseBackend
 from hellen_harness.psi.contracts.iota import new_dyn_id, new_turn_id
@@ -238,17 +240,57 @@ class ArchiveSessionLog:
         self,
         session_id: SessionId,
         turn_id: TurnId,
-        steps: tuple[ToolStep, ...],
+        steps: Sequence[Step],
         *,
         client_id: ClientId,
         now: datetime,
-    ) -> tuple[ToolStep, ...]:
+        exchange_id: str | None = None,
+    ) -> tuple[Step, ...]:
         self._require_lease(session_id, client_id)
         return await self._store.append_steps(
             session_id,
             turn_id,
             steps,
             created_at=now,
+            exchange_id=exchange_id,
+        )
+
+    async def append_user_input(
+        self,
+        session_id: SessionId,
+        turn_id: TurnId,
+        step: UserInputStep,
+        *,
+        client_id: ClientId,
+        now: datetime,
+        exchange_id: str | None = None,
+    ) -> UserInputStep:
+        self._require_lease(session_id, client_id)
+        return await self._store.append_user_input(
+            session_id,
+            turn_id,
+            step,
+            created_at=now,
+            exchange_id=exchange_id,
+        )
+
+    async def append_input_step(
+        self,
+        session_id: SessionId,
+        turn_id: TurnId,
+        step: UserInputStep,
+        *,
+        client_id: ClientId,
+        now: datetime,
+        exchange_id: str | None = None,
+    ) -> UserInputStep:
+        return await self.append_user_input(
+            session_id,
+            turn_id,
+            step,
+            client_id=client_id,
+            now=now,
+            exchange_id=exchange_id,
         )
 
     async def list_steps(
@@ -256,9 +298,19 @@ class ArchiveSessionLog:
         session_id: SessionId,
         *,
         turn_id: TurnId | None = None,
-    ) -> tuple[ToolStep, ...]:
+        kind: StepKind | None = None,
+    ) -> tuple[Step, ...]:
         await self.session(session_id)
-        return await self._store.list_steps(session_id, turn_id=turn_id)
+        return await self._store.list_steps(session_id, turn_id=turn_id, kind=kind)
+
+    async def list_user_inputs(
+        self,
+        session_id: SessionId,
+        *,
+        turn_id: TurnId | None = None,
+    ) -> tuple[UserInputStep, ...]:
+        await self.session(session_id)
+        return await self._store.list_user_inputs(session_id, turn_id=turn_id)
 
     async def dyn(self, session_id: SessionId) -> tuple[DynTurn, ...]:
         return await self._store.list_dyn(session_id)

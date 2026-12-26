@@ -146,7 +146,21 @@ def _blob_ref_data(ref: BlobRef) -> dict[str, Any]:
 
 
 def _step_data(step: Any) -> dict[str, Any]:
+    kind = getattr(getattr(step, "kind", None), "value", "tool_call")
+    if kind == "user_input":
+        return {
+            "kind": "user_input",
+            "iteration": step.iteration,
+            "status": step.status.value,
+            "message_id": step.message_id,
+            "inbox_id": step.inbox_id,
+            "text": step.text,
+            "attachments": [_blob_ref_data(ref) for ref in step.attachments],
+            "input": step.input,
+            "actor": step.actor.value,
+        }
     return {
+        "kind": kind,
         "iteration": step.iteration,
         "status": step.tool_result.status.value,
         "error_code": step.tool_result.error_code,

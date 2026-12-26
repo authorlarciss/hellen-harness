@@ -40,6 +40,7 @@ from hellen_harness.psi.contracts.alpha import (
     ToolResultStatus,
     ToolRisk,
     ToolSpec,
+    ToolStep,
     Turn,
     TurnAuthor,
     TurnId,
@@ -215,7 +216,9 @@ async def test_step_status_error_code_archive_json_reopen(tmp_path: Path) -> Non
     reopened = await build_runtime(root / "ledger", root / "model")
     after = await reopened.steps(session.id, turn_id=result.agent_turn.id)
     assert after == result.tool_steps
-    assert [(step.status, step.error_code) for step in after] == [
+    tool_after = [step for step in after if isinstance(step, ToolStep)]
+    assert len(tool_after) == len(after)
+    assert [(step.status, step.error_code) for step in tool_after] == [
         (ToolResultStatus.PARTIAL, "handler_error"),
         (ToolResultStatus.UNKNOWN, "timeout"),
         (ToolResultStatus.UNKNOWN, "handler_error"),
@@ -277,6 +280,7 @@ async def test_legacy_step_without_status_axes_reads_defaults(tmp_path: Path) ->
     assert errors == []
     steps = await store.list_steps(session.id)
     assert len(steps) == 1
+    assert isinstance(steps[0], ToolStep)
     assert steps[0].tool_result.status is ToolResultStatus.OK
     assert steps[0].tool_result.error_code is None
     assert steps[0].status is ToolResultStatus.OK

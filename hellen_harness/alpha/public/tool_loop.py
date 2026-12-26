@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Any
+
+from hellen_alphabet.psi.contracts.alpha import Actor
+from hellen_storage.psi.contracts.alpha import BlobRef
 
 from hellen_harness.alpha.public.chat import ResponderReply
+from hellen_harness.alpha.public.model import SessionId, TurnId
 from hellen_harness.alpha.public.tools import (
     ToolCall,
     ToolResult,
@@ -25,6 +32,24 @@ class ToolLoopLimitError(ToolLoopError):
 
 class ToolLoopTimeoutError(ToolLoopError, TimeoutError):
     """Model/tool loop не уложился в timeout_s."""
+
+
+class StepKind(StrEnum):
+    """Вид шага turn'а в archive (legacy tool steps — tool_call)."""
+
+    ASSISTANT = "assistant"
+    TOOL_CALL = "tool_call"
+    TOOL_RESULT = "tool_result"
+    APPROVAL = "approval"
+    SUBAGENT = "subagent"
+    USER_INPUT = "user_input"
+
+
+class UserInputStatus(StrEnum):
+    """Статус доставки вброшенного user input шага."""
+
+    DELIVERED = "delivered"
+    CANCELLED = "cancelled"
 
 
 class DescriptionSource(StrEnum):
@@ -52,6 +77,27 @@ def resolve_tool_step_description(
     return call.name, DescriptionSource.GENERATOR
 
 
+def _validate_json_safe(value: Any, *, path: str = "input") -> Any:
+    if value is None or isinstance(value, bool | int | str):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"user input {path} must be finite JSON number")
+        return value
+    if isinstance(value, Mapping):
+        normalized: dict[str, Any] = {}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ValueError(f"user input {path} keys must be strings")
+            normalized[key] = _validate_json_safe(item, path=f"{path}.{key}")
+        return normalized
+    if isinstance(value, list | tuple):
+        return [
+            _validate_json_safe(item, path=f"{path}[{index}]") for index, item in enumerate(value)
+        ]
+    raise ValueError(f"user input {path} must be JSON-safe")
+
+
 @dataclass(frozen=True, slots=True)
 class ToolStep:
     """Один выполненный tool call внутри loop."""
@@ -62,6 +108,7 @@ class ToolStep:
     model_text: str = ""
     description: str | None = None
     description_source: DescriptionSource = DescriptionSource.NONE
+    kind: StepKind = StepKind.TOOL_CALL
 
     def __post_init__(self) -> None:
         if isinstance(self.iteration, bool) or not isinstance(self.iteration, int):
@@ -84,6 +131,10 @@ class ToolStep:
             self.description is None or not self.description.strip()
         ):
             raise ValueError("tool step description_source requires non-empty description")
+        if not isinstance(self.kind, StepKind):
+            object.__setattr__(self, "kind", StepKind(self.kind))
+        if self.kind is StepKind.USER_INPUT:
+            raise ValueError("user_input step requires UserInputStep")
 
     @property
     def call(self) -> ToolCall:
@@ -100,6 +151,77 @@ class ToolStep:
     @property
     def error_code(self) -> str | None:
         return self.tool_result.error_code
+
+
+@dataclass(frozen=True, slots=True)
+class UserInputStep:
+    """Immutable вброшенный пользователем шаг внутри turn'а (ADR-0011)."""
+
+    message_id: str
+    text: str | None = None
+    inbox_id: str | None = None
+    attachments: tuple[BlobRef, ...] = ()
+    input: Any = None
+    actor: Actor = Actor.USER
+    status: UserInputStatus = UserInputStatus.DELIVERED
+    iteration: int = 1
+    kind: StepKind = StepKind.USER_INPUT
+    session_id: SessionId | None = None
+    turn_id: TurnId | None = None
+    exchange_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.message_id, str) or not self.message_id.strip():
+            raise ValueError("user input message_id must be non-empty")
+        if self.inbox_id is not None and (
+            not isinstance(self.inbox_id, str) or not self.inbox_id.strip()
+        ):
+            raise ValueError("user input inbox_id must be non-empty string or None")
+        if not isinstance(self.actor, Actor):
+            object.__setattr__(self, "actor", Actor(self.actor))
+        if self.actor is not Actor.USER:
+            raise ValueError("user input step actor must be user")
+        if self.status is None:
+            object.__setattr__(self, "status", UserInputStatus.DELIVERED)
+        elif not isinstance(self.status, UserInputStatus):
+            object.__setattr__(self, "status", UserInputStatus(self.status))
+        if isinstance(self.iteration, bool) or not isinstance(self.iteration, int):
+            raise ValueError("user input iteration must be an integer")
+        if self.iteration < 1:
+            raise ValueError("user input iteration must be positive")
+        if not isinstance(self.kind, StepKind):
+            object.__setattr__(self, "kind", StepKind(self.kind))
+        if self.kind is not StepKind.USER_INPUT:
+            raise ValueError("UserInputStep kind must be user_input")
+        if self.text is not None and not isinstance(self.text, str):
+            raise ValueError("user input text must be string or None")
+        attachments = () if self.attachments is None else tuple(self.attachments)
+        for attachment in attachments:
+            if not isinstance(attachment, BlobRef):
+                raise ValueError("user input attachments must contain BlobRef")
+        object.__setattr__(self, "attachments", attachments)
+        normalized_input = None if self.input is None else _validate_json_safe(self.input)
+        object.__setattr__(self, "input", normalized_input)
+        if normalized_input is not None and (self.text is not None or attachments):
+            raise ValueError("user input accepts text/attachments or input, not both")
+        if (
+            normalized_input is None
+            and (self.text is None or not self.text.strip())
+            and not attachments
+        ):
+            raise ValueError("user input requires non-empty text, attachments or input")
+        for name, value in (
+            ("session_id", self.session_id),
+            ("turn_id", self.turn_id),
+            ("exchange_id", self.exchange_id),
+        ):
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValueError(f"user input {name} must be non-empty string or None")
+
+
+InputStep = UserInputStep
+StepInput = UserInputStep
+Step = ToolStep | UserInputStep
 
 
 @dataclass(frozen=True, slots=True)

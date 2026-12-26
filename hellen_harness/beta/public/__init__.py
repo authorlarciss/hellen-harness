@@ -180,11 +180,27 @@ from hellen_harness.beta.public.web_tools import WebFetchError as WebFetchError
 from hellen_harness.beta.public.web_tools import WebFetchTool as WebFetchTool
 from hellen_harness.beta.public.web_tools import WebSearchError as WebSearchError
 from hellen_harness.beta.public.web_tools import WebSearchTool as WebSearchTool
+from hellen_harness.psi.contracts.alpha import DescriptionSource as DescriptionSource
 from hellen_harness.psi.contracts.alpha import FinishReason as FinishReason
+from hellen_harness.psi.contracts.alpha import InputStep as InputStep
+from hellen_harness.psi.contracts.alpha import Step as Step
+from hellen_harness.psi.contracts.alpha import StepInput as StepInput
+from hellen_harness.psi.contracts.alpha import StepKind as StepKind
+from hellen_harness.psi.contracts.alpha import ToolStep as ToolStep
 from hellen_harness.psi.contracts.alpha import TurnFinishReason as TurnFinishReason
 from hellen_harness.psi.contracts.alpha import TurnStatus as TurnStatus
+from hellen_harness.psi.contracts.alpha import UserInputStatus as UserInputStatus
+from hellen_harness.psi.contracts.alpha import UserInputStep as UserInputStep
 
 __all__ = [
+    "DescriptionSource",
+    "ToolStep",
+    "UserInputStep",
+    "UserInputStatus",
+    "InputStep",
+    "StepInput",
+    "StepKind",
+    "Step",
     "TurnFinishReason",
     "FinishReason",
     "TurnStatus",

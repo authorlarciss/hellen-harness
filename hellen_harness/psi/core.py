@@ -40,11 +40,12 @@ from hellen_harness.psi.contracts.alpha import (
     Session,
     SessionId,
     SessionProfile,
+    Step,
     StreamEvent,
     Summary,
-    ToolStep,
     Turn,
     TurnId,
+    UserInputStep,
 )
 
 
@@ -269,8 +270,31 @@ class AgentRuntime:
         session_id: SessionId,
         *,
         turn_id: TurnId | None = None,
-    ) -> tuple[ToolStep, ...]:
+    ) -> tuple[Step, ...]:
         return await self.sessions.steps(session_id, turn_id=turn_id)
+
+    async def user_inputs(
+        self,
+        session_id: SessionId,
+        *,
+        turn_id: TurnId | None = None,
+    ) -> tuple[UserInputStep, ...]:
+        return await self.sessions.user_inputs(session_id, turn_id=turn_id)
+
+    async def append_user_input(
+        self,
+        session_id: SessionId,
+        turn_id: TurnId,
+        step: UserInputStep,
+        *,
+        exchange_id: str | None = None,
+    ) -> UserInputStep:
+        return await self.sessions.append_user_input(
+            session_id,
+            turn_id,
+            step,
+            exchange_id=exchange_id,
+        )
 
     async def list_sessions(self) -> tuple[Session, ...]:
         return await self.sessions.sessions()

@@ -32,6 +32,7 @@ from hellen_harness.psi.contracts.beta import (
     ToolDispatcher,
     ToolLoop,
     ToolRegistry,
+    ToolStep,
 )
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
@@ -219,6 +220,7 @@ async def test_send_steps_persist_after_json_reopen(tmp_path: Path) -> None:
     persisted = await reopened.sessions.steps(session.id, turn_id=result.agent_turn.id)
     assert await reopened.steps(session.id, turn_id=result.agent_turn.id) == persisted
     assert persisted == result.tool_steps
+    assert isinstance(persisted[0], ToolStep)
     assert persisted[0].tool_call.arguments == {"text": "hi"}
     assert persisted[0].tool_result.output == "echo: hi"
     assert persisted[0].model_text == ""

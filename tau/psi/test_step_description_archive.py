@@ -15,6 +15,7 @@ from hellen_harness.psi.contracts.alpha import (
     RoleSpec,
     StreamChunk,
     ToolCall,
+    ToolStep,
 )
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
@@ -82,6 +83,8 @@ async def test_step_description_persists_on_json_reopen(tmp_path: Path) -> None:
     reopened = await build_runtime(root / "ledger", root / "model")
     after = await reopened.steps(session.id, turn_id=result.agent_turn.id)
     assert after == result.tool_steps
-    assert after[0].description == "agent explanation"
-    assert after[0].description_source is DescriptionSource.AGENT
-    assert after[0].tool_call.description == "agent explanation"
+    tool_after = [step for step in after if isinstance(step, ToolStep)]
+    assert len(tool_after) == len(after)
+    assert tool_after[0].description == "agent explanation"
+    assert tool_after[0].description_source is DescriptionSource.AGENT
+    assert tool_after[0].tool_call.description == "agent explanation"
