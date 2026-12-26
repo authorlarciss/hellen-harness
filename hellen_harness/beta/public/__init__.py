@@ -13,6 +13,24 @@ from hellen_harness.beta.public.archive_sessions import ArchiveSessionStore as A
 from hellen_harness.beta.public.archive_sessions import (
     ArchiveSessionStoreError as ArchiveSessionStoreError,
 )
+from hellen_harness.beta.public.browser import (
+    DEFAULT_BROWSER_TIMEOUT_S as DEFAULT_BROWSER_TIMEOUT_S,
+)
+from hellen_harness.beta.public.browser import BrowserBackend as BrowserBackend
+from hellen_harness.beta.public.browser import BrowserError as BrowserError
+from hellen_harness.beta.public.browser import BrowserPolicyError as BrowserPolicyError
+from hellen_harness.beta.public.browser import BrowserSessionError as BrowserSessionError
+from hellen_harness.beta.public.browser import BrowserTool as BrowserTool
+from hellen_harness.beta.public.browser import (
+    BrowserUnavailableError as BrowserUnavailableError,
+)
+from hellen_harness.beta.public.browser import (
+    PlaywrightBackend as PlaywrightBackend,
+)
+from hellen_harness.beta.public.browser import (
+    PlaywrightBrowserBackend as PlaywrightBrowserBackend,
+)
+from hellen_harness.beta.public.browser import browser_host_allowed as browser_host_allowed
 from hellen_harness.beta.public.builtin_tools import ArchiveTool as ArchiveTool
 from hellen_harness.beta.public.builtin_tools import ImageEditTool as ImageEditTool
 from hellen_harness.beta.public.builtin_tools import ImageReadTool as ImageReadTool
@@ -161,6 +179,16 @@ from hellen_harness.beta.public.web_tools import WebSearchError as WebSearchErro
 from hellen_harness.beta.public.web_tools import WebSearchTool as WebSearchTool
 
 __all__ = [
+    "browser_host_allowed",
+    "PlaywrightBackend",
+    "PlaywrightBrowserBackend",
+    "DEFAULT_BROWSER_TIMEOUT_S",
+    "BrowserUnavailableError",
+    "BrowserTool",
+    "BrowserSessionError",
+    "BrowserPolicyError",
+    "BrowserError",
+    "BrowserBackend",
     "normalize_mcp_tool_name",
     "normalize_mcp_segment",
     "normalize_mcp_name",

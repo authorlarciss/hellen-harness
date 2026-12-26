@@ -1,0 +1,501 @@
+"""tau/beta: direct BrowserTool + PlaywrightBrowserBackend with fake driver."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import pytest
+from hellen_alphabet.psi.contracts.alpha import Actor
+from hellen_storage.psi.contracts.delta import MemoryBlobStore
+
+from hellen_harness.beta.public import browser as browser_module
+from hellen_harness.beta.public.browser import (
+    BrowserTool,
+    BrowserUnavailableError,
+    PlaywrightBrowserBackend,
+    browser_host_allowed,
+)
+from hellen_harness.psi.contracts.alpha import (
+    ApprovalRequiredError,
+    PolicyDeniedError,
+    SessionId,
+    ToolCall,
+    ToolContext,
+    ToolResultStatus,
+    ToolRisk,
+)
+from hellen_harness.psi.contracts.beta import ToolDispatcher, ToolRegistry
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
+
+
+class AllowGate:
+    def check(self, spec: Any, call: Any, context: Any) -> bool:
+        return True
+
+
+class FakeDriver:
+    def __init__(self) -> None:
+        self.available = True
+        self.start_error: Exception | None = None
+        self.navigate_sleep = 0.0
+        self.click_sleep = 0.0
+        self.final_url: str | None = None
+        self.calls: list[tuple[Any, ...]] = []
+        self.sessions: set[str] = set()
+        self.closed_sessions: list[str] = []
+        self.closed_all = False
+        self.urls: dict[str, str] = {}
+        self.refs: dict[str, dict[str, dict[str, str]]] = {}
+
+    async def start(self) -> None:
+        self.calls.append(("start",))
+        if self.start_error is not None:
+            raise self.start_error
+
+    async def open_session(self, session_id: str) -> None:
+        self.calls.append(("open_session", session_id))
+        self.sessions.add(session_id)
+        self.urls.setdefault(session_id, "")
+        self.refs.setdefault(
+            session_id,
+            {"e1": {"role": "button", "name": "Submit"}},
+        )
+
+    async def navigate(self, session_id: str, url: str) -> dict[str, Any]:
+        self.calls.append(("navigate", session_id, url))
+        if self.navigate_sleep:
+            await asyncio.sleep(self.navigate_sleep)
+        final = self.final_url or "https://example.com/landing"
+        self.urls[session_id] = final
+        return {"url": final, "title": "Example title"}
+
+    async def snapshot(
+        self,
+        session_id: str,
+        *,
+        depth: int | None = None,
+        boxes: bool = False,
+    ) -> dict[str, Any]:
+        self.calls.append(("snapshot", session_id, depth, boxes))
+        return {
+            "snapshot": "- button 'Submit' [ref=e1]",
+            "refs": self.refs.get(
+                session_id,
+                {"e1": {"role": "button", "name": "Submit"}},
+            ),
+            "url": self.urls.get(session_id, ""),
+            "title": "Example title",
+        }
+
+    async def click(
+        self,
+        session_id: str,
+        *,
+        ref: str | None = None,
+        selector: str | None = None,
+    ) -> dict[str, Any]:
+        self.calls.append(("click", session_id, ref, selector))
+        if self.click_sleep:
+            await asyncio.sleep(self.click_sleep)
+        return {
+            "url": self.final_url or "https://example.com/after-click",
+            "title": "After click",
+            "clicked": True,
+        }
+
+    async def type_text(
+        self,
+        session_id: str,
+        *,
+        ref: str | None = None,
+        selector: str | None = None,
+        text: str = "",
+    ) -> dict[str, Any]:
+        self.calls.append(("type_text", session_id, ref, selector, text))
+        return {
+            "url": self.urls.get(session_id, "https://example.com/"),
+            "title": "Typed",
+            "typed": len(text),
+        }
+
+    async def read_text(
+        self,
+        session_id: str,
+        *,
+        ref: str | None = None,
+        selector: str | None = None,
+    ) -> str:
+        self.calls.append(("read_text", session_id, ref, selector))
+        if selector:
+            return f"selector:{selector}"
+        if ref:
+            return f"ref:{ref}"
+        return "page body text"
+
+    async def screenshot(self, session_id: str, *, full_page: bool = False) -> bytes:
+        self.calls.append(("screenshot", session_id, full_page))
+        return PNG
+
+    async def close_session(self, session_id: str) -> None:
+        self.calls.append(("close_session", session_id))
+        self.sessions.discard(session_id)
+        self.closed_sessions.append(session_id)
+
+    async def close(self) -> None:
+        self.calls.append(("close",))
+        self.closed_all = True
+
+
+def _ctx(
+    *,
+    actor: Actor = Actor.USER,
+    session: str | None = "s1",
+    metadata: dict[str, Any] | None = None,
+) -> ToolContext:
+    return ToolContext(
+        actor=actor,
+        scopes=frozenset({"browser"}),
+        session_id=SessionId(session) if session is not None else None,
+        metadata=metadata or {},
+    )
+
+
+def _dispatcher(tool: BrowserTool, *, approval: bool = True) -> ToolDispatcher:
+    return ToolDispatcher(
+        ToolRegistry(builtins=[tool]),
+        approval_gate=AllowGate() if approval else None,
+    )
+
+
+async def _call(
+    tool: BrowserTool,
+    name: str,
+    arguments: dict[str, Any],
+    *,
+    ctx: ToolContext | None = None,
+    approval: bool = True,
+) -> Any:
+    return await _dispatcher(tool, approval=approval).execute(
+        ToolCall(id="b1", name=name, arguments=arguments),
+        ctx or _ctx(),
+    )
+
+
+def test_browser_manifest_and_domain_helper() -> None:
+    specs = {spec.name: spec for spec in BrowserTool.manifest.specs}
+    assert set(specs) == {
+        "browser.navigate",
+        "browser.snapshot",
+        "browser.click",
+        "browser.type",
+        "browser.read_text",
+        "browser.screenshot",
+        "browser.close",
+    }
+    for spec in specs.values():
+        assert spec.requires_approval is True
+        assert spec.scopes == ("browser",)
+        assert spec.risk in {ToolRisk.EXECUTE, ToolRisk.NETWORK}
+        assert spec.metadata["browser"] is True
+        assert spec.metadata["untrusted"] is True
+
+    assert browser_host_allowed("https://example.com/a", ("example.com",))
+    assert browser_host_allowed("https://sub.example.com/a", ("*.example.com",))
+    assert not browser_host_allowed("https://evil.com/a", ("example.com",))
+    assert not browser_host_allowed("file:///etc/passwd", ("*",))
+    assert not browser_host_allowed("https://example.com/a", ())
+    assert browser_host_allowed("https://anything.test/a", None)
+
+
+async def test_browser_actions_refs_outputs_and_screenshot_blob(tmp_path: Any) -> None:
+    del tmp_path
+    driver = FakeDriver()
+    store = MemoryBlobStore()
+    tool = BrowserTool(
+        driver=driver,
+        blob_store=store,
+        allowed_domains=("example.com",),
+    )
+    ctx = _ctx()
+
+    nav = await _call(
+        tool,
+        "browser.navigate",
+        {"session_id": "sess1", "url": "https://example.com/start"},
+        ctx=ctx,
+    )
+    assert nav.ok is True
+    assert nav.output["session_id"] == "sess1"
+    assert nav.output["url"] == "https://example.com/landing"
+    assert nav.output["title"] == "Example title"
+    assert ("navigate", "sess1", "https://example.com/start") in driver.calls
+
+    snap = await _call(tool, "browser.snapshot", {"session_id": "sess1"}, ctx=ctx)
+    assert snap.ok is True
+    assert snap.output["snapshot"].startswith("- button")
+    assert snap.output["refs"]["e1"]["role"] == "button"
+
+    click = await _call(
+        tool,
+        "browser.click",
+        {"session_id": "sess1", "ref": "e1"},
+        ctx=ctx,
+    )
+    assert click.ok is True
+    assert click.output["clicked"] is True
+    assert ("click", "sess1", "e1", None) in driver.calls
+
+    typed = await _call(
+        tool,
+        "browser.type",
+        {"session_id": "sess1", "ref": "e1", "text": "hello"},
+        ctx=ctx,
+    )
+    assert typed.ok is True
+    assert typed.output["typed"] == 5
+    assert ("type_text", "sess1", "e1", None, "hello") in driver.calls
+
+    body = await _call(
+        tool,
+        "browser.read_text",
+        {"session_id": "sess1", "selector": "main"},
+        ctx=ctx,
+    )
+    assert body.ok is True
+    assert body.output["text"] == "selector:main"
+
+    shot = await _call(
+        tool,
+        "browser.screenshot",
+        {"session_id": "sess1", "full_page": True},
+        ctx=ctx,
+    )
+    assert shot.ok is True
+    assert shot.output["blob_ref"]["media_type"] == "image/png"
+    assert shot.output["uri"] == f"blob://{shot.output['sha256']}"
+    assert "base64" not in str(shot.output).lower()
+    assert await store.get(shot.output["sha256"]) == PNG
+
+
+async def test_browser_approval_and_scope_required() -> None:
+    driver = FakeDriver()
+    tool = BrowserTool(driver=driver, allowed_domains=("example.com",))
+    with pytest.raises(ApprovalRequiredError):
+        await _call(
+            tool,
+            "browser.navigate",
+            {"session_id": "s", "url": "https://example.com/"},
+            approval=False,
+        )
+    assert not any(call[0] == "navigate" for call in driver.calls)
+
+    no_scope = ToolContext(scopes=frozenset(), session_id=SessionId("s"))
+    with pytest.raises(PolicyDeniedError):
+        await _call(
+            tool,
+            "browser.navigate",
+            {"session_id": "s", "url": "https://example.com/"},
+            ctx=no_scope,
+        )
+
+
+async def test_browser_domain_allowlist_blocks_before_driver() -> None:
+    driver = FakeDriver()
+    tool = BrowserTool(driver=driver, allowed_domains=("example.com",))
+    blocked = await _call(
+        tool,
+        "browser.navigate",
+        {"session_id": "s", "url": "https://evil.com/phish"},
+    )
+    assert blocked.ok is False
+    assert blocked.status is ToolResultStatus.OK
+    assert blocked.error_code == "permission_denied"
+    assert not any(call[0] == "navigate" for call in driver.calls)
+
+    driver.final_url = "https://evil.com/redirected"
+    redirect = await _call(
+        tool,
+        "browser.navigate",
+        {"session_id": "s", "url": "https://example.com/redirect"},
+    )
+    assert redirect.ok is False
+    assert redirect.error_code == "permission_denied"
+    assert "allowlist" in (redirect.error or "")
+    assert "s" in driver.closed_sessions
+
+
+async def test_browser_owner_isolation_and_session_cleanup() -> None:
+    driver = FakeDriver()
+    tool = BrowserTool(driver=driver, allowed_domains=("example.com",))
+    owner_a = _ctx(actor=Actor.USER, session="s1")
+    owner_b = _ctx(actor=Actor.AGENT, session="s1")
+    owner_other_session = _ctx(actor=Actor.USER, session="s2")
+
+    nav = await _call(
+        tool,
+        "browser.navigate",
+        {"session_id": "shared-id", "url": "https://example.com/"},
+        ctx=owner_a,
+    )
+    assert nav.ok is True
+    assert nav.output["session_id"] == "shared-id"
+    assert "shared-id" in tool.sessions
+
+    for name, args in [
+        ("browser.snapshot", {"session_id": "shared-id"}),
+        ("browser.click", {"session_id": "shared-id", "ref": "e1"}),
+        ("browser.close", {"session_id": "shared-id"}),
+    ]:
+        denied = await _call(tool, name, args, ctx=owner_b)
+        assert denied.ok is False
+        assert denied.error_code == "permission_denied"
+    denied_session = await _call(
+        tool,
+        "browser.snapshot",
+        {"session_id": "shared-id"},
+        ctx=owner_other_session,
+    )
+    assert denied_session.ok is False
+    assert denied_session.error_code == "permission_denied"
+
+    # Second owner can create their own session with the same id after first closes.
+    closed = await _call(
+        tool,
+        "browser.close",
+        {"session_id": "shared-id"},
+        ctx=owner_a,
+    )
+    assert closed.ok is True
+    assert closed.output["closed"] is True
+    assert "shared-id" not in tool.sessions
+    assert "shared-id" in driver.closed_sessions
+    # closing again is idempotent
+    closed_again = await _call(
+        tool,
+        "browser.close",
+        {"session_id": "shared-id"},
+        ctx=owner_a,
+    )
+    assert closed_again.ok is True
+    assert closed_again.output["closed"] is True
+
+    gone = await _call(
+        tool,
+        "browser.snapshot",
+        {"session_id": "shared-id"},
+        ctx=owner_a,
+    )
+    assert gone.ok is False
+    assert gone.error_code == "handler_error"
+
+    nav2 = await _call(
+        tool,
+        "browser.navigate",
+        {"session_id": "another", "url": "https://example.com/"},
+        ctx=owner_a,
+    )
+    assert nav2.ok is True
+    closed_all = await _call(tool, "browser.close", {}, ctx=owner_a)
+    assert closed_all.ok is True
+    assert "another" in closed_all.output["closed"]
+
+    await tool.close()
+    await tool.close()
+    assert driver.closed_all is True
+    assert tool.sessions == ()
+
+
+async def test_browser_unavailable_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    driver = FakeDriver()
+    driver.start_error = BrowserUnavailableError("chromium missing")
+    tool = BrowserTool(driver=driver, allowed_domains=("example.com",))
+    result = await _call(
+        tool,
+        "browser.navigate",
+        {"session_id": "s", "url": "https://example.com/"},
+    )
+    assert result.ok is False
+    assert result.status is ToolResultStatus.OK
+    assert result.error_code == "browser_unavailable"
+    assert "chromium" in (result.error or "")
+
+    # Lazy optional playwright import is not touched until ensure_available.
+    class BrokenImportlib:
+        def import_module(self, name: str) -> Any:
+            raise ImportError("playwright not installed")
+
+    monkeypatch.setattr(browser_module, "importlib", BrokenImportlib())
+    backend = PlaywrightBrowserBackend()
+    with pytest.raises(BrowserUnavailableError):
+        await backend.ensure_available()
+
+    lazy_tool = BrowserTool(backend=backend, allowed_domains=("example.com",))
+    lazy_result = await _call(
+        lazy_tool,
+        "browser.navigate",
+        {"session_id": "s", "url": "https://example.com/"},
+    )
+    assert lazy_result.ok is False
+    assert lazy_result.error_code == "browser_unavailable"
+
+
+async def test_browser_timeout_maps_unknown_timeout() -> None:
+    driver = FakeDriver()
+    driver.click_sleep = 1.0
+    tool = BrowserTool(
+        driver=driver,
+        allowed_domains=("example.com",),
+        timeout_s=0.05,
+    )
+    ctx = _ctx()
+    nav = await _call(
+        tool,
+        "browser.navigate",
+        {"session_id": "s", "url": "https://example.com/"},
+        ctx=ctx,
+    )
+    assert nav.ok is True
+    result = await _call(
+        tool,
+        "browser.click",
+        {"session_id": "s", "ref": "e1", "timeout": 0.05},
+        ctx=ctx,
+    )
+    assert result.ok is False
+    assert result.status is ToolResultStatus.UNKNOWN
+    assert result.error_code == "timeout"
+    assert "timeout" in (result.error or "")
+
+    driver.navigate_sleep = 1.0
+    nav_timeout = await _call(
+        tool,
+        "browser.navigate",
+        {"session_id": "s2", "url": "https://example.com/", "timeout": 0.05},
+        ctx=ctx,
+    )
+    assert nav_timeout.ok is False
+    assert nav_timeout.status is ToolResultStatus.UNKNOWN
+    assert nav_timeout.error_code == "timeout"
+
+
+async def test_browser_screenshot_requires_blob_store() -> None:
+    driver = FakeDriver()
+    tool = BrowserTool(driver=driver, allowed_domains=("example.com",))
+    ctx = _ctx()
+    await _call(
+        tool,
+        "browser.navigate",
+        {"session_id": "s", "url": "https://example.com/"},
+        ctx=ctx,
+    )
+    result = await _call(
+        tool,
+        "browser.screenshot",
+        {"session_id": "s"},
+        ctx=ctx,
+    )
+    assert result.ok is False
+    assert result.error_code == "handler_error"
+    assert "blob_store" in (result.error or "")

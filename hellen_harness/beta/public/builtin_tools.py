@@ -32,6 +32,7 @@ from hellen_storage.psi.contracts.alpha import (
 )
 from hellen_storage.psi.contracts.iota import entity_to_data
 
+from hellen_harness.beta.public.browser import BrowserTool as BrowserTool
 from hellen_harness.beta.public.sandbox import (
     DEFAULT_MAX_OUTPUT_BYTES,
     DEFAULT_SANDBOX_TIMEOUT_S,
@@ -1186,6 +1187,7 @@ def _atomic_write(path: Path, data: bytes) -> None:
 
 __all__ = [
     "ArchiveTool",
+    "BrowserTool",
     "ImageEditTool",
     "ImageReadTool",
     "ShellExecTool",
