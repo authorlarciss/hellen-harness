@@ -10,13 +10,19 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from importlib.metadata import EntryPoint, entry_points
+from pathlib import Path
 from typing import Any, Protocol, cast
 
 from hellen_storage.psi.contracts.alpha import IBlobStore
 
-from hellen_harness.beta.public.builtin_tools import ImageEditTool, ImageReadTool
+from hellen_harness.beta.public.builtin_tools import (
+    ImageEditTool,
+    ImageReadTool,
+    ShellExecTool,
+)
 from hellen_harness.beta.public.profile_tools import tool_visible_for_profile
 from hellen_harness.beta.public.redaction import redact_audit_input
+from hellen_harness.beta.public.sandbox import SandboxBackend
 from hellen_harness.beta.public.tool_quota import ToolQuotaDecision, ToolQuotaPolicy
 from hellen_harness.beta.public.tool_schema import ToolValidationError, validate_tool_arguments
 from hellen_harness.psi.contracts.alpha import (
@@ -296,7 +302,13 @@ class ToolRegistry:
         blob_store: IBlobStore | None = None,
         image_backend: ImageBackend | None = None,
         backend: ImageBackend | None = None,
+        shell_sandbox: SandboxBackend | None = None,
+        shell_root: Path | str | None = None,
+        sandbox: SandboxBackend | None = None,
     ) -> None:
+        if shell_sandbox is not None and sandbox is not None:
+            raise ValueError("pass shell_sandbox or sandbox, not both")
+        resolved_shell_sandbox = shell_sandbox if shell_sandbox is not None else sandbox
         if image_backend is not None and backend is not None and image_backend is not backend:
             raise ValueError("pass image_backend or backend, not both")
         resolved_backend = image_backend if image_backend is not None else backend
@@ -305,6 +317,8 @@ class ToolRegistry:
             all_builtins.append(ImageReadTool(blob_store))
         if blob_store is not None and resolved_backend is not None:
             all_builtins.append(ImageEditTool(blob_store, resolved_backend))
+        if resolved_shell_sandbox is not None:
+            all_builtins.append(ShellExecTool(shell_root, sandbox=resolved_shell_sandbox))
         self._state = discover_tools(
             entry_points_iter,
             core_contract=core_contract,
@@ -713,7 +727,11 @@ class ToolDispatcher:
             )
             raise PolicyDeniedError(f"tool {call.name!r}: {decision.reason}")
 
-        requires_approval = spec.requires_approval or decision.requires_approval is True
+        requires_approval = (
+            decision.requires_approval
+            if decision.requires_approval is not None
+            else spec.requires_approval
+        )
         if requires_approval:
             gate = approval_gate if approval_gate is not None else self._approval_gate
             if gate is None:

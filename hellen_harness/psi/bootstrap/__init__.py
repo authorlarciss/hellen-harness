@@ -22,6 +22,7 @@ from hellen_harness.beta.public.builtin_tools import (
     ArchiveTool,
     ImageEditTool,
     ImageReadTool,
+    ShellExecTool,
     WebSearchTool,
     WorkspaceTool,
 )
@@ -35,6 +36,7 @@ from hellen_harness.beta.public.orchestration import (
 from hellen_harness.beta.public.policy import PolicyEngine
 from hellen_harness.beta.public.range_summaries import RangeSummaryService
 from hellen_harness.beta.public.roles import RoleRepository
+from hellen_harness.beta.public.sandbox import SandboxBackend
 from hellen_harness.beta.public.sessions import SessionService
 from hellen_harness.beta.public.summaries import SummaryRepository
 from hellen_harness.beta.public.tool_description import ToolDescriptionGenerator
@@ -67,6 +69,9 @@ async def build_runtime(
     blob_store: IBlobStore | None = None,
     image_backend: ImageBackend | None = None,
     backend: ImageBackend | None = None,
+    shell_sandbox: SandboxBackend | None = None,
+    shell_root: Path | str | None = None,
+    sandbox: SandboxBackend | None = None,
     max_agent_depth: int | None = DEFAULT_MAX_AGENT_DEPTH,
     description_generator: ToolDescriptionGenerator | None = None,
     web_search_provider: WebSearchProvider | None = None,
@@ -75,6 +80,9 @@ async def build_runtime(
     """Собрать рантайм; схема ролей дополняется при первом запуске."""
     if image_backend is not None and backend is not None and image_backend is not backend:
         raise ValueError("pass image_backend or backend, not both")
+    if shell_sandbox is not None and sandbox is not None:
+        raise ValueError("pass shell_sandbox or sandbox, not both")
+    resolved_shell_sandbox = shell_sandbox if shell_sandbox is not None else sandbox
     resolved_image_backend = image_backend if image_backend is not None else backend
     image_tool_enabled = blob_store is not None
     resolver_storage = StorageResolver()
@@ -108,6 +116,7 @@ async def build_runtime(
         or tool_registry is not None
         or tool_loop is not None
         or image_tool_enabled
+        or resolved_shell_sandbox is not None
         or description_generator is not None
         or web_search_provider is not None
     )
@@ -122,6 +131,8 @@ async def build_runtime(
             builtins.append(ImageReadTool(blob_store))
         if blob_store is not None and resolved_image_backend is not None:
             builtins.append(ImageEditTool(blob_store, resolved_image_backend))
+        if resolved_shell_sandbox is not None:
+            builtins.append(ShellExecTool(shell_root, sandbox=resolved_shell_sandbox))
         if web_search_provider is not None:
             builtins.append(WebSearchTool(web_search_provider))
         return builtins

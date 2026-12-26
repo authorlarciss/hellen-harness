@@ -16,6 +16,7 @@ from hellen_harness.beta.public.archive_sessions import (
 from hellen_harness.beta.public.builtin_tools import ArchiveTool as ArchiveTool
 from hellen_harness.beta.public.builtin_tools import ImageEditTool as ImageEditTool
 from hellen_harness.beta.public.builtin_tools import ImageReadTool as ImageReadTool
+from hellen_harness.beta.public.builtin_tools import ShellExecTool as ShellExecTool
 from hellen_harness.beta.public.builtin_tools import WorkspaceTool as WorkspaceTool
 from hellen_harness.beta.public.context import assemble_prompt as assemble_prompt
 from hellen_harness.beta.public.context import assemble_range_prompt as assemble_range_prompt
@@ -50,6 +51,27 @@ from hellen_harness.beta.public.roles import POLICY_AXES as POLICY_AXES
 from hellen_harness.beta.public.roles import ROLE_AXES as ROLE_AXES
 from hellen_harness.beta.public.roles import ROLE_SCHEMA as ROLE_SCHEMA
 from hellen_harness.beta.public.roles import RoleRepository as RoleRepository
+from hellen_harness.beta.public.sandbox import (
+    BubblewrapBackend as BubblewrapBackend,
+)
+from hellen_harness.beta.public.sandbox import (
+    BubblewrapSandbox as BubblewrapSandbox,
+)
+from hellen_harness.beta.public.sandbox import BwrapBackend as BwrapBackend
+from hellen_harness.beta.public.sandbox import BwrapSandbox as BwrapSandbox
+from hellen_harness.beta.public.sandbox import SandboxBackend as SandboxBackend
+from hellen_harness.beta.public.sandbox import SandboxCommand as SandboxCommand
+from hellen_harness.beta.public.sandbox import SandboxExec as SandboxExec
+from hellen_harness.beta.public.sandbox import SandboxRequest as SandboxRequest
+from hellen_harness.beta.public.sandbox import SandboxResult as SandboxResult
+from hellen_harness.beta.public.sandbox import SandboxUnavailable as SandboxUnavailable
+from hellen_harness.beta.public.sandbox import (
+    SandboxUnavailableError as SandboxUnavailableError,
+)
+from hellen_harness.beta.public.sandbox import (
+    minimal_sandbox_env as minimal_sandbox_env,
+)
+from hellen_harness.beta.public.sandbox import scrubbed_env as scrubbed_env
 from hellen_harness.beta.public.sessions import SessionService as SessionService
 from hellen_harness.beta.public.summaries import KIND_SUMMARY as KIND_SUMMARY
 from hellen_harness.beta.public.summaries import SUMMARY_AXES as SUMMARY_AXES
@@ -96,6 +118,19 @@ from hellen_harness.beta.public.web_tools import WebSearchError as WebSearchErro
 from hellen_harness.beta.public.web_tools import WebSearchTool as WebSearchTool
 
 __all__ = [
+    "BubblewrapBackend",
+    "BubblewrapSandbox",
+    "BwrapBackend",
+    "BwrapSandbox",
+    "SandboxBackend",
+    "SandboxCommand",
+    "SandboxExec",
+    "SandboxRequest",
+    "SandboxResult",
+    "SandboxUnavailable",
+    "SandboxUnavailableError",
+    "minimal_sandbox_env",
+    "scrubbed_env",
     "DEFAULT_MAX_RESULT_TOKENS",
     "ToolQuotaDecision",
     "ToolQuotaLease",
@@ -116,6 +151,7 @@ __all__ = [
     "tool_visible_for_profile",
     "ImageEditTool",
     "ImageReadTool",
+    "ShellExecTool",
     "AgentStore",
     "AgentStoreError",
     "HarnessApprovalGate",

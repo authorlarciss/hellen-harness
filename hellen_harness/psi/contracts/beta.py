@@ -50,6 +50,7 @@ from hellen_harness.beta.public.approval_gate import HarnessApprovalGate as Harn
 from hellen_harness.beta.public.builtin_tools import ArchiveTool as ArchiveTool
 from hellen_harness.beta.public.builtin_tools import ImageEditTool as ImageEditTool
 from hellen_harness.beta.public.builtin_tools import ImageReadTool as ImageReadTool
+from hellen_harness.beta.public.builtin_tools import ShellExecTool as ShellExecTool
 from hellen_harness.beta.public.builtin_tools import WorkspaceTool as WorkspaceTool
 from hellen_harness.beta.public.history import FALLBACK_LIMIT as FALLBACK_LIMIT
 from hellen_harness.beta.public.history import active_pins as active_pins
@@ -79,6 +80,27 @@ from hellen_harness.beta.public.profile_tools import (
 )
 from hellen_harness.beta.public.redaction import redact_audit_input as redact_audit_input
 from hellen_harness.beta.public.redaction import redact_tool_arguments as redact_tool_arguments
+from hellen_harness.beta.public.sandbox import (
+    BubblewrapBackend as BubblewrapBackend,
+)
+from hellen_harness.beta.public.sandbox import (
+    BubblewrapSandbox as BubblewrapSandbox,
+)
+from hellen_harness.beta.public.sandbox import BwrapBackend as BwrapBackend
+from hellen_harness.beta.public.sandbox import BwrapSandbox as BwrapSandbox
+from hellen_harness.beta.public.sandbox import SandboxBackend as SandboxBackend
+from hellen_harness.beta.public.sandbox import SandboxCommand as SandboxCommand
+from hellen_harness.beta.public.sandbox import SandboxExec as SandboxExec
+from hellen_harness.beta.public.sandbox import SandboxRequest as SandboxRequest
+from hellen_harness.beta.public.sandbox import SandboxResult as SandboxResult
+from hellen_harness.beta.public.sandbox import SandboxUnavailable as SandboxUnavailable
+from hellen_harness.beta.public.sandbox import (
+    SandboxUnavailableError as SandboxUnavailableError,
+)
+from hellen_harness.beta.public.sandbox import (
+    minimal_sandbox_env as minimal_sandbox_env,
+)
+from hellen_harness.beta.public.sandbox import scrubbed_env as scrubbed_env
 from hellen_harness.beta.public.tool_description import (
     ToolDescriptionAuditEvent as ToolDescriptionAuditEvent,
 )
@@ -120,6 +142,19 @@ from hellen_harness.delta.public import ForgeImageBackend as ForgeImageBackend
 from hellen_harness.delta.public import HttpModelProvider as HttpModelProvider
 
 __all__ = [
+    "BubblewrapBackend",
+    "BubblewrapSandbox",
+    "BwrapBackend",
+    "BwrapSandbox",
+    "SandboxBackend",
+    "SandboxCommand",
+    "SandboxExec",
+    "SandboxRequest",
+    "SandboxResult",
+    "SandboxUnavailable",
+    "SandboxUnavailableError",
+    "minimal_sandbox_env",
+    "scrubbed_env",
     "DEFAULT_MAX_RESULT_TOKENS",
     "ToolQuotaDecision",
     "ToolQuotaLease",
@@ -147,6 +182,7 @@ __all__ = [
     "ImageBackend",
     "ImageEditTool",
     "ImageReadTool",
+    "ShellExecTool",
     "HttpModelProvider",
     "AgentStore",
     "AgentStoreError",

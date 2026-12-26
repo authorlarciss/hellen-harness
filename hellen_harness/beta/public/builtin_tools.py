@@ -7,6 +7,7 @@ import fnmatch
 import glob
 import hashlib
 import inspect
+import math
 import os
 import re
 import stat
@@ -31,6 +32,16 @@ from hellen_storage.psi.contracts.alpha import (
 )
 from hellen_storage.psi.contracts.iota import entity_to_data
 
+from hellen_harness.beta.public.sandbox import (
+    DEFAULT_MAX_OUTPUT_BYTES,
+    DEFAULT_SANDBOX_TIMEOUT_S,
+    BwrapSandbox,
+    SandboxBackend,
+    SandboxCommand,
+    SandboxResult,
+    SandboxUnavailableError,
+    minimal_sandbox_env,
+)
 from hellen_harness.beta.public.web_tools import WebFetchTool as WebFetchTool
 from hellen_harness.beta.public.web_tools import WebSearchTool as WebSearchTool
 from hellen_harness.psi.contracts.alpha import (
@@ -1177,10 +1188,297 @@ __all__ = [
     "ArchiveTool",
     "ImageEditTool",
     "ImageReadTool",
+    "ShellExecTool",
     "WebFetchTool",
     "WebSearchTool",
     "WorkspaceTool",
 ]
+
+
+_DEFAULT_SANDBOX = object()
+
+
+class ShellExecTool:
+    """shell.exec поверх fail-closed SandboxBackend.
+
+    Без доступного sandbox handler не запускает процесс. Args: command,
+    cwd/workdir (относительно session cwd/root), timeout/timeout_s,
+    max_output_bytes.
+    """
+
+    manifest = ToolManifest(
+        name="shell.exec",
+        description="Execute a shell command inside a fail-closed sandbox",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "description": {"type": "string", "minLength": 1},
+                "command": {"type": "string", "minLength": 1},
+                "cwd": {"type": "string"},
+                "workdir": {"type": "string"},
+                "timeout": {"type": "number", "minimum": 0.01},
+                "timeout_s": {"type": "number", "minimum": 0.01},
+                "max_output_bytes": {"type": "integer", "minimum": 1},
+            },
+            "required": ["command"],
+            "additionalProperties": False,
+        },
+        risk=ToolRisk.EXECUTE,
+        requires_approval=True,
+        scopes=("shell.exec",),
+    )
+
+    def __init__(
+        self,
+        root: Path | str | None = None,
+        *,
+        sandbox: SandboxBackend | None | object = _DEFAULT_SANDBOX,
+        runner: Any | None = None,
+        default_timeout_s: float = DEFAULT_SANDBOX_TIMEOUT_S,
+        default_max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES,
+    ) -> None:
+        self._root = Path(root) if root is not None else None
+        if sandbox is _DEFAULT_SANDBOX:
+            self._sandbox: SandboxBackend | None = BwrapSandbox(runner=runner)
+        else:
+            if runner is not None:
+                raise ValueError("pass runner only with default bwrap sandbox")
+            self._sandbox = cast(SandboxBackend | None, sandbox)
+        self._default_timeout_s = self._validate_timeout_value(
+            default_timeout_s,
+            what="default timeout",
+        )
+        if (
+            isinstance(default_max_output_bytes, bool)
+            or not isinstance(default_max_output_bytes, int)
+            or default_max_output_bytes < 1
+        ):
+            raise ValueError("default_max_output_bytes must be a positive integer")
+        self._default_max_output_bytes = default_max_output_bytes
+
+    @property
+    def sandbox(self) -> SandboxBackend | None:
+        return self._sandbox
+
+    async def call(self, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
+        command = arguments.get("command")
+        if not isinstance(command, str) or not command.strip():
+            raise ValueError("shell.exec requires non-empty command")
+        root, cwd = self._resolve_cwd(arguments, context)
+        timeout_s = self._parse_timeout(arguments)
+        max_output_bytes = self._parse_max_bytes(arguments)
+        sandbox = self._sandbox
+        if sandbox is None:
+            return self._unavailable("sandbox backend is not configured")
+        try:
+            available = await self._sandbox_available(sandbox)
+        except Exception as error:  # noqa: BLE001 - probe must fail closed
+            return self._unavailable(f"sandbox probe failed: {error}")
+        if not available:
+            return self._unavailable("sandbox backend is unavailable")
+        request = SandboxCommand(
+            command=command,
+            cwd=cwd,
+            root=root,
+            env=minimal_sandbox_env(),
+            timeout_s=timeout_s,
+            max_output_bytes=max_output_bytes,
+        )
+        method = getattr(sandbox, "run", None)
+        if not callable(method):
+            method = getattr(sandbox, "execute", None)
+        if not callable(method):
+            return self._unavailable("sandbox backend has no run method")
+        try:
+            raw = method(request)
+            if inspect.isawaitable(raw):
+                raw = await raw
+        except SandboxUnavailableError as error:
+            return self._unavailable(str(error))
+        except TimeoutError:
+            return self._timeout_result(timeout_s, max_output_bytes)
+        result = self._normalize_result(raw)
+        stdout, stderr, truncated = self._bound_output(
+            result.stdout,
+            result.stderr,
+            max_output_bytes,
+            result.truncated,
+        )
+        output = {
+            "exit_code": result.exit_code,
+            "stdout": stdout,
+            "stderr": stderr,
+            "truncated": truncated,
+        }
+        if result.timed_out:
+            return ToolResult(
+                ok=False,
+                error=f"shell.exec timeout after {timeout_s:g}s",
+                status=ToolResultStatus.UNKNOWN,
+                error_code="timeout",
+                output=output,
+            )
+        return ToolResult(ok=True, status=ToolResultStatus.OK, output=output)
+
+    def _unavailable(self, detail: str) -> ToolResult:
+        return ToolResult(
+            ok=False,
+            error=f"shell.exec sandbox unavailable: {detail}",
+            status=ToolResultStatus.OK,
+            error_code="sandbox_unavailable",
+        )
+
+    def _timeout_result(self, timeout_s: float, max_output_bytes: int) -> ToolResult:
+        del max_output_bytes
+        return ToolResult(
+            ok=False,
+            error=f"shell.exec timeout after {timeout_s:g}s",
+            status=ToolResultStatus.UNKNOWN,
+            error_code="timeout",
+            output={
+                "exit_code": None,
+                "stdout": "",
+                "stderr": "",
+                "truncated": False,
+            },
+        )
+
+    async def _sandbox_available(self, sandbox: SandboxBackend) -> bool:
+        for attr in ("available", "is_available", "probe"):
+            value = getattr(sandbox, attr, None)
+            if value is None:
+                continue
+            raw = value() if callable(value) else value
+            if inspect.isawaitable(raw):
+                raw = await raw
+            return bool(raw)
+        return callable(getattr(sandbox, "run", None)) or callable(
+            getattr(sandbox, "execute", None)
+        )
+
+    def _normalize_result(self, raw: Any) -> SandboxResult:
+        if isinstance(raw, SandboxResult):
+            return raw
+        if isinstance(raw, Mapping):
+            stdout = raw.get("stdout", "")
+            stderr = raw.get("stderr", "")
+            exit_code = raw.get("exit_code", raw.get("returncode"))
+            return SandboxResult(
+                exit_code=exit_code,
+                stdout=self._as_text(stdout),
+                stderr=self._as_text(stderr),
+                truncated=bool(raw.get("truncated", False)),
+                timed_out=bool(raw.get("timed_out", False)),
+            )
+        exit_code = getattr(raw, "exit_code", getattr(raw, "returncode", None))
+        stdout = getattr(raw, "stdout", "")
+        stderr = getattr(raw, "stderr", "")
+        return SandboxResult(
+            exit_code=exit_code,
+            stdout=self._as_text(stdout),
+            stderr=self._as_text(stderr),
+            truncated=bool(getattr(raw, "truncated", False)),
+            timed_out=bool(getattr(raw, "timed_out", False)),
+        )
+
+    @staticmethod
+    def _as_text(value: Any) -> str:
+        if isinstance(value, bytes):
+            return value.decode("utf-8", "replace")
+        return str(value)
+
+    def _resolve_cwd(
+        self,
+        arguments: Mapping[str, Any],
+        context: ToolContext,
+    ) -> tuple[Path, Path]:
+        root_raw: Path | str | None = self._root
+        if root_raw is None:
+            root_raw = context.metadata.get("workspace_root") or context.cwd
+        if root_raw is None or not str(root_raw).strip():
+            raise ValueError("shell.exec requires root constructor or ToolContext cwd")
+        root = Path(root_raw).expanduser().resolve()
+        if not root.exists() or not root.is_dir():
+            raise ValueError(f"shell.exec workspace root {str(root)!r} is not a directory")
+        base = root
+        context_cwd = getattr(context, "cwd", None)
+        if context_cwd is not None:
+            resolved_context = Path(context_cwd).expanduser().resolve()
+            if resolved_context == root or root in resolved_context.parents:
+                base = resolved_context
+        raw_cwd = arguments.get("cwd")
+        raw_workdir = arguments.get("workdir")
+        if raw_cwd is not None and raw_workdir is not None and raw_cwd != raw_workdir:
+            raise ValueError("shell.exec cwd and workdir conflict")
+        if raw_cwd is None:
+            raw_cwd = raw_workdir
+        if raw_cwd is None:
+            raw_cwd = "."
+        if not isinstance(raw_cwd, str) or not raw_cwd.strip():
+            raise ValueError("shell.exec cwd must be a non-empty string")
+        candidate = Path(raw_cwd).expanduser()
+        if not candidate.is_absolute():
+            candidate = base / candidate
+        cwd = candidate.resolve()
+        if cwd != root and root not in cwd.parents:
+            raise PermissionError(f"shell.exec cwd {raw_cwd!r} escapes workspace root {root}")
+        if not cwd.exists():
+            raise ValueError(f"shell.exec cwd {raw_cwd!r} not found")
+        if not cwd.is_dir():
+            raise ValueError(f"shell.exec cwd {raw_cwd!r} is not a directory")
+        return root, cwd
+
+    def _parse_timeout(self, arguments: Mapping[str, Any]) -> float:
+        values: list[float] = []
+        for key in ("timeout", "timeout_s"):
+            if key in arguments and arguments[key] is not None:
+                values.append(
+                    self._validate_timeout_value(arguments[key], what=f"shell.exec {key}")
+                )
+        if len(values) == 2 and values[0] != values[1]:
+            raise ValueError("shell.exec timeout and timeout_s conflict")
+        return values[0] if values else self._default_timeout_s
+
+    @staticmethod
+    def _validate_timeout_value(raw: Any, *, what: str) -> float:
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            raise ValueError(f"{what} must be a positive number")
+        value = float(raw)
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError(f"{what} must be a positive finite number")
+        return value
+
+    def _parse_max_bytes(self, arguments: Mapping[str, Any]) -> int:
+        raw = arguments.get("max_output_bytes")
+        if raw is None:
+            return self._default_max_output_bytes
+        if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
+            raise ValueError("shell.exec max_output_bytes must be a positive integer")
+        return raw
+
+    @staticmethod
+    def _bound_output(
+        stdout: str,
+        stderr: str,
+        max_bytes: int,
+        truncated: bool,
+    ) -> tuple[str, str, bool]:
+        out_bytes = stdout.encode("utf-8", "replace")
+        err_bytes = stderr.encode("utf-8", "replace")
+        if len(out_bytes) + len(err_bytes) <= max_bytes:
+            return stdout, stderr, truncated
+        remaining = max_bytes
+        if len(out_bytes) > remaining:
+            out_bytes = out_bytes[:remaining]
+            remaining = 0
+        else:
+            remaining -= len(out_bytes)
+        err_bytes = err_bytes[:remaining]
+        return (
+            out_bytes.decode("utf-8", "replace"),
+            err_bytes.decode("utf-8", "replace"),
+            True,
+        )
 
 
 class ImageReadTool:
