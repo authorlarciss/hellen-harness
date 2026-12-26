@@ -383,15 +383,28 @@ class ArchiveSessionLog:
             end_raw = start_raw
         start_id = TurnId(str(start_raw))
         end_id = TurnId(str(end_raw))
-        history = await self._store.history(session_id)
+        try:
+            resolved_status = status if isinstance(status, DynStatus) else DynStatus(status)
+        except ValueError as error:
+            raise ValueError(f"invalid dyn status: {status!r}") from error
+        resolved_owner = DynOwner.SHARED if owner is None else DynOwner.coerce(owner)
+        full_history = await self._store.history(session_id)
+        history = tuple(
+            turn for turn in full_history if turn.owner.is_shared or turn.owner == resolved_owner
+        )
         start_indices = [index for index, turn in enumerate(history) if turn.id == start_id]
         end_indices = [index for index, turn in enumerate(history) if turn.id == end_id]
         if not start_indices:
-            if not range_specified and at_turn is not None:
+            full_start_found = any(turn.id == start_id for turn in full_history)
+            if not range_specified and at_turn is not None and not full_start_found:
                 raise KeyError(f"unknown turn: {at_turn}")
-            raise ValueError(f"dyn range start turn {start_id!r} is out of range")
+            raise ValueError(
+                f"dyn range start turn {start_id!r} is out of range for owner-visible history"
+            )
         if not end_indices:
-            raise ValueError(f"dyn range end turn {end_id!r} is out of range")
+            raise ValueError(
+                f"dyn range end turn {end_id!r} is out of range for owner-visible history"
+            )
         start_pos = start_indices[0]
         end_pos = end_indices[0]
         if start_pos > end_pos:
@@ -400,11 +413,6 @@ class ArchiveSessionLog:
             raise ValueError("dyn covers_from does not match range (out of range)")
         if covers_to is not None and covers_to != end_pos:
             raise ValueError("dyn covers_to does not match range (out of range)")
-        try:
-            resolved_status = status if isinstance(status, DynStatus) else DynStatus(status)
-        except ValueError as error:
-            raise ValueError(f"invalid dyn status: {status!r}") from error
-        resolved_owner = DynOwner.SHARED if owner is None else DynOwner.coerce(owner)
         supersedes_id: DynId | None = None if supersedes is None else DynId(str(supersedes))
         new_positions = set(range(start_pos, end_pos + 1))
         existing_dyns = await self._store.list_dyn(session_id)

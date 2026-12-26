@@ -97,8 +97,9 @@ def assemble_prompt(
         context_owner_resolved = DynOwner.participant(participant_id)
     else:
         context_owner_resolved = DynOwner.SHARED if owner is None else DynOwner.coerce(owner)
+    all_history = tuple(history)
     history = tuple(
-        turn for turn in history if turn.owner.is_shared or turn.owner == context_owner_resolved
+        turn for turn in all_history if turn.owner.is_shared or turn.owner == context_owner_resolved
     )
     if role_identity is not None:
         lines = [
@@ -179,13 +180,9 @@ def assemble_prompt(
     # Dyn range projection (ADR-0011): per-turn compatibility + whole-turn ranges.
     dyn_range_at: dict[int, tuple[DynTurn, int]] = {}
     dyn_per_turn_at: dict[int, DynTurn] = {}
-    if context_owner is not None:
-        resolved_alias = DynOwner.coerce(context_owner)
-        if owner is not None and DynOwner.coerce(owner) != resolved_alias:
-            raise ValueError("context owner conflicts with context_owner")
-        owner = resolved_alias
     if mode is ContextMode.DYNAMIC and dyn:
         id_to_index = {turn.id: index for index, turn in enumerate(history)}
+        full_id_to_index = {turn.id: index for index, turn in enumerate(all_history)}
         owner_dyn = [item for item in dyn if item.owner == context_owner_resolved]
         superseded_ids = {str(item.supersedes) for item in owner_dyn if item.supersedes is not None}
         active_dyn = [
@@ -215,7 +212,17 @@ def assemble_prompt(
             end_index = id_to_index.get(end_turn)
             if start_index is None or end_index is None or start_index > end_index:
                 continue
-            if item.covers_from != start_index or item.covers_to != end_index:
+            full_start = full_id_to_index.get(start_turn)
+            full_end = full_id_to_index.get(end_turn)
+            visible_range = item.covers_from == start_index and item.covers_to == end_index
+            full_range = (
+                full_start is not None
+                and full_end is not None
+                and full_start <= full_end
+                and item.covers_from == full_start
+                and item.covers_to == full_end
+            )
+            if not (visible_range or full_range):
                 continue
             if end_index >= tail_start:
                 continue
