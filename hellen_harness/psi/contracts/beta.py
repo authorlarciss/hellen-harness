@@ -72,6 +72,18 @@ from hellen_harness.beta.public.profile_tools import (
 from hellen_harness.beta.public.profile_tools import (
     tool_visible_for_profile as tool_visible_for_profile,
 )
+from hellen_harness.beta.public.tool_description import (
+    ToolDescriptionAuditEvent as ToolDescriptionAuditEvent,
+)
+from hellen_harness.beta.public.tool_description import (
+    ToolDescriptionGenerator as ToolDescriptionGenerator,
+)
+from hellen_harness.beta.public.tool_description import (
+    build_description_prompt as build_description_prompt,
+)
+from hellen_harness.beta.public.tool_description import (
+    redact_tool_arguments as redact_tool_arguments,
+)
 from hellen_harness.beta.public.tool_loop import ToolLoop as ToolLoop
 from hellen_harness.beta.public.tools import EntryPointLike as EntryPointLike
 from hellen_harness.beta.public.tools import RejectedToolPlugin as RejectedToolPlugin
@@ -90,6 +102,10 @@ from hellen_harness.delta.public import ForgeImageBackend as ForgeImageBackend
 from hellen_harness.delta.public import HttpModelProvider as HttpModelProvider
 
 __all__ = [
+    "ToolDescriptionAuditEvent",
+    "ToolDescriptionGenerator",
+    "build_description_prompt",
+    "redact_tool_arguments",
     "filter_tools_for_profile",
     "tool_visible_for_profile",
     "ForgeImageBackend",

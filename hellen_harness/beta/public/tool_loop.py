@@ -17,6 +17,7 @@ from typing import Any
 from hellen_storage.psi.contracts.alpha import BlobRef
 
 from hellen_harness.beta.public.profile_tools import filter_tools_for_profile
+from hellen_harness.beta.public.tool_description import ToolDescriptionGenerator
 from hellen_harness.beta.public.tools import ToolDispatcher, ToolRegistry
 from hellen_harness.psi.contracts.alpha import (
     ApprovalRequiredError,
@@ -155,6 +156,7 @@ class ToolLoop:
         *,
         max_iterations: int = 8,
         timeout_s: float | None = None,
+        description_generator: ToolDescriptionGenerator | None = None,
     ) -> None:
         self._model = model
         self._dispatcher = (
@@ -162,6 +164,7 @@ class ToolLoop:
         )
         self._max_iterations = _validate_positive_int(max_iterations, what="max_iterations")
         self._timeout_s = _validate_timeout(timeout_s)
+        self._description_generator = description_generator
 
     @property
     def model(self) -> IModelProvider:
@@ -174,6 +177,10 @@ class ToolLoop:
     @property
     def max_iterations(self) -> int:
         return self._max_iterations
+
+    @property
+    def description_generator(self) -> ToolDescriptionGenerator | None:
+        return self._description_generator
 
     async def run(
         self,
@@ -267,15 +274,31 @@ class ToolLoop:
         if call.name not in allowed:
             raise PolicyDeniedError(f"tool {call.name!r} is not visible in session profile")
 
-    def _step_description(
+    async def _step_description(
         self,
         call: ToolCall,
-    ) -> tuple[str, DescriptionSource]:
+        spec: ToolSpec | None,
+    ) -> tuple[str, DescriptionSource, TokenUsage | None]:
+        if call.description is not None and call.description.strip():
+            return call.description.strip(), DescriptionSource.AGENT, None
+        if self._description_generator is not None:
+            try:
+                generated = await self._description_generator.generate(call, spec)
+                usage = self._description_generator.take_last_usage()
+            except Exception:  # noqa: BLE001 - генератор не должен ломать tool call
+                generated = None
+                usage = None
+            if generated:
+                return generated, DescriptionSource.GENERATOR, usage
+            return resolve_tool_step_description(call, spec) + (usage,)
+        description, source = resolve_tool_step_description(call, spec)
+        return description, source, None
+
+    def _tool_spec(self, call: ToolCall) -> ToolSpec | None:
         try:
-            spec = self._dispatcher.registry.get_spec(call.name)
+            return self._dispatcher.registry.get_spec(call.name)
         except ToolNotFoundError:
-            spec = None
-        return resolve_tool_step_description(call, spec)
+            return None
 
     async def _stream_impl(
         self,
@@ -417,7 +440,13 @@ class ToolLoop:
                         result=result,
                     )
                     return
-                step_description, description_source = self._step_description(call)
+                (
+                    step_description,
+                    description_source,
+                    description_usage,
+                ) = await self._step_description(call, self._tool_spec(call))
+                usage = _add_usage(usage, description_usage)
+                state["usage"] = usage
                 steps.append(
                     ToolStep(
                         iteration=iteration,
@@ -532,7 +561,12 @@ class ToolLoop:
                 call = normalize_tool_call_description(raw_call)
                 self._ensure_tool_visible(request, available_tools, call)
                 result = await self._dispatcher.execute(call, context)
-                step_description, description_source = self._step_description(call)
+                (
+                    step_description,
+                    description_source,
+                    description_usage,
+                ) = await self._step_description(call, self._tool_spec(call))
+                usage = _add_usage(usage, description_usage)
                 steps.append(
                     ToolStep(
                         iteration=iteration,

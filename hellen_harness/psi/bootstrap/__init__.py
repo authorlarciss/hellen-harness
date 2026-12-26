@@ -31,6 +31,7 @@ from hellen_harness.beta.public.range_summaries import RangeSummaryService
 from hellen_harness.beta.public.roles import RoleRepository
 from hellen_harness.beta.public.sessions import SessionService
 from hellen_harness.beta.public.summaries import SummaryRepository
+from hellen_harness.beta.public.tool_description import ToolDescriptionGenerator
 from hellen_harness.beta.public.tool_loop import ToolLoop
 from hellen_harness.beta.public.tools import ToolDispatcher, ToolRegistry
 from hellen_harness.beta.public.usage import UsageRepository
@@ -61,6 +62,7 @@ async def build_runtime(
     image_backend: ImageBackend | None = None,
     backend: ImageBackend | None = None,
     max_agent_depth: int | None = DEFAULT_MAX_AGENT_DEPTH,
+    description_generator: ToolDescriptionGenerator | None = None,
     clock: Callable[[], datetime] = _clock,
 ) -> AgentRuntime:
     """Собрать рантайм; схема ролей дополняется при первом запуске."""
@@ -99,6 +101,7 @@ async def build_runtime(
         or tool_registry is not None
         or tool_loop is not None
         or image_tool_enabled
+        or description_generator is not None
     )
 
     def _builtin_tools() -> list[object]:
@@ -161,7 +164,11 @@ async def build_runtime(
                 model_provider = selected
             if model_provider is None:
                 model_provider = EchoModelProvider()
-        tool_loop = ToolLoop(model_provider, dispatcher)
+        tool_loop = ToolLoop(
+            model_provider,
+            dispatcher,
+            description_generator=description_generator,
+        )
     sessions = SessionService(
         session_log,
         roles,

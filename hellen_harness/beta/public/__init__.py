@@ -51,6 +51,18 @@ from hellen_harness.beta.public.sessions import SessionService as SessionService
 from hellen_harness.beta.public.summaries import KIND_SUMMARY as KIND_SUMMARY
 from hellen_harness.beta.public.summaries import SUMMARY_AXES as SUMMARY_AXES
 from hellen_harness.beta.public.summaries import SummaryRepository as SummaryRepository
+from hellen_harness.beta.public.tool_description import (
+    ToolDescriptionAuditEvent as ToolDescriptionAuditEvent,
+)
+from hellen_harness.beta.public.tool_description import (
+    ToolDescriptionGenerator as ToolDescriptionGenerator,
+)
+from hellen_harness.beta.public.tool_description import (
+    build_description_prompt as build_description_prompt,
+)
+from hellen_harness.beta.public.tool_description import (
+    redact_tool_arguments as redact_tool_arguments,
+)
 from hellen_harness.beta.public.tool_loop import ToolLoop as ToolLoop
 from hellen_harness.beta.public.tools import EntryPointLike as EntryPointLike
 from hellen_harness.beta.public.tools import RejectedToolPlugin as RejectedToolPlugin
@@ -70,6 +82,10 @@ from hellen_harness.beta.public.usage import USAGE_AXES as USAGE_AXES
 from hellen_harness.beta.public.usage import UsageRepository as UsageRepository
 
 __all__ = [
+    "ToolDescriptionAuditEvent",
+    "ToolDescriptionGenerator",
+    "build_description_prompt",
+    "redact_tool_arguments",
     "filter_tools_for_profile",
     "tool_visible_for_profile",
     "ImageEditTool",
