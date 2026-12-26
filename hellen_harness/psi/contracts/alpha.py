@@ -31,6 +31,9 @@ from hellen_harness.alpha.public import DescriptionSource as DescriptionSource
 from hellen_harness.alpha.public import EchoModelProvider as EchoModelProvider
 from hellen_harness.alpha.public import EchoTool as EchoTool
 from hellen_harness.alpha.public import ErrorCode as ErrorCode
+from hellen_harness.alpha.public import GrantAuditEvent as GrantAuditEvent
+from hellen_harness.alpha.public import GrantAuditEventType as GrantAuditEventType
+from hellen_harness.alpha.public import GrantScope as GrantScope
 from hellen_harness.alpha.public import ImageBackend as ImageBackend
 from hellen_harness.alpha.public import ImageBackendError as ImageBackendError
 from hellen_harness.alpha.public import IModelProvider as IModelProvider
@@ -66,6 +69,7 @@ from hellen_harness.alpha.public import ToolCall as ToolCall
 from hellen_harness.alpha.public import ToolCallBlock as ToolCallBlock
 from hellen_harness.alpha.public import ToolContext as ToolContext
 from hellen_harness.alpha.public import ToolDescriptionSource as ToolDescriptionSource
+from hellen_harness.alpha.public import ToolGrant as ToolGrant
 from hellen_harness.alpha.public import ToolLoopError as ToolLoopError
 from hellen_harness.alpha.public import ToolLoopLimitError as ToolLoopLimitError
 from hellen_harness.alpha.public import ToolLoopResult as ToolLoopResult
@@ -154,6 +158,10 @@ from hellen_harness.alpha.public.model import summary_address as summary_address
 from hellen_harness.alpha.public.model import turn_address as turn_address
 
 __all__ = [
+    "GrantAuditEvent",
+    "GrantAuditEventType",
+    "GrantScope",
+    "ToolGrant",
     "ToolResultStatus",
     "ToolStatus",
     "WebSearchItem",

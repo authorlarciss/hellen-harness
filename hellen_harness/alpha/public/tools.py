@@ -73,6 +73,7 @@ class ToolSpec:
     timeout_s: float | None = None
     idempotent: bool = False
     description_required: bool = False
+    destructive: bool = False
 
     def __post_init__(self) -> None:
         _validate_name(self.name, what="tool")
@@ -87,6 +88,8 @@ class ToolSpec:
             raise ValueError("tool idempotent must be bool")
         if not isinstance(self.description_required, bool):
             raise ValueError("tool description_required must be bool")
+        if not isinstance(self.destructive, bool):
+            raise ValueError("tool destructive must be bool")
         object.__setattr__(self, "scopes", _validate_scopes(self.scopes))
         if self.timeout_s is not None:
             if (
@@ -118,6 +121,7 @@ class ToolManifest:
     timeout_s: float | None = None
     idempotent: bool = False
     description_required: bool = False
+    destructive: bool = False
     requires_contract: str = TOOL_CONTRACT_RANGE
     tools: tuple[ToolSpec, ...] = ()
     version: str = "1"
@@ -151,6 +155,7 @@ class ToolManifest:
             timeout_s=self.timeout_s,
             idempotent=self.idempotent,
             description_required=self.description_required,
+            destructive=self.destructive,
         )
         object.__setattr__(self, "description", spec.description)
         object.__setattr__(self, "input_schema", spec.input_schema)
@@ -174,6 +179,7 @@ class ToolManifest:
                 timeout_s=self.timeout_s,
                 idempotent=self.idempotent,
                 description_required=self.description_required,
+                destructive=self.destructive,
             ),
         )
 
@@ -310,6 +316,9 @@ class ToolContext:
     metadata: dict[str, Any] = field(default_factory=dict)
     allowed_tools: frozenset[str] | None = None
     profile: SessionProfile | None = None
+    turn_id: str | None = None
+    escalation: bool = False
+    justification: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.actor, Actor):
@@ -328,6 +337,12 @@ class ToolContext:
             object.__setattr__(self, "context_mode", ContextMode(self.context_mode))
         if self.approval_id is not None and not self.approval_id.strip():
             raise ValueError("tool context approval_id must be non-empty or None")
+        if self.turn_id is not None and not str(self.turn_id).strip():
+            raise ValueError("tool context turn_id must be non-empty or None")
+        if not isinstance(self.escalation, bool):
+            raise ValueError("tool context escalation must be bool")
+        if self.justification is not None and not isinstance(self.justification, str):
+            raise ValueError("tool context justification must be string or None")
         if not isinstance(self.metadata, Mapping):
             raise ValueError("tool context metadata must be an object")
         object.__setattr__(self, "metadata", dict(self.metadata))
@@ -389,6 +404,9 @@ class ToolAuditEvent:
     status: ToolResultStatus | None = None
     error_code: str | None = None
     input_redacted: str | None = None
+    grant_id: str | None = None
+    grant_used: bool = False
+    auto_approved_by: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.decision, ToolAuditDecision):
@@ -406,6 +424,18 @@ class ToolAuditEvent:
             raise ValueError("tool audit error_code must be non-empty string or None")
         if self.input_redacted is not None and not isinstance(self.input_redacted, str):
             raise ValueError("tool audit input_redacted must be a string or None")
+        if self.grant_id is not None and (
+            not isinstance(self.grant_id, str) or not self.grant_id.strip()
+        ):
+            raise ValueError("tool audit grant_id must be non-empty string or None")
+        if not isinstance(self.grant_used, bool):
+            raise ValueError("tool audit grant_used must be bool")
+        if self.auto_approved_by is not None and not isinstance(self.auto_approved_by, str):
+            raise ValueError("tool audit auto_approved_by must be string or None")
+
+    @property
+    def used_grant(self) -> bool:
+        return self.grant_used
 
     @property
     def input_preview(self) -> str | None:

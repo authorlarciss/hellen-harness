@@ -20,6 +20,11 @@ from hellen_harness.beta.public.builtin_tools import (
     ImageReadTool,
     ShellExecTool,
 )
+from hellen_harness.beta.public.grants import (
+    EscalationPolicy,
+    EscalationTracker,
+    ToolGrantStore,
+)
 from hellen_harness.beta.public.profile_tools import tool_visible_for_profile
 from hellen_harness.beta.public.redaction import redact_audit_input
 from hellen_harness.beta.public.sandbox import SandboxBackend
@@ -41,6 +46,7 @@ from hellen_harness.psi.contracts.alpha import (
     ToolPolicyDecision,
     ToolResult,
     ToolResultStatus,
+    ToolRisk,
     ToolSpec,
     normalize_tool_call_description,
 )
@@ -163,6 +169,7 @@ def _manifest_from_spec(spec: ToolSpec) -> ToolManifest:
         timeout_s=spec.timeout_s,
         idempotent=spec.idempotent,
         description_required=spec.description_required,
+        destructive=spec.destructive,
     )
 
 
@@ -177,6 +184,7 @@ def _manifest_from_mapping(data: Mapping[str, Any]) -> ToolManifest:
         "timeout_s",
         "idempotent",
         "description_required",
+        "destructive",
         "requires_contract",
         "tools",
         "version",
@@ -456,15 +464,41 @@ class ToolDispatcher:
         audit_sink: ToolAuditSink | None = None,
         quota_policy: ToolQuotaPolicy | None = None,
         quota: ToolQuotaPolicy | None = None,
+        grant_store: ToolGrantStore | None = None,
+        grants: ToolGrantStore | None = None,
+        escalation_policy: EscalationPolicy | None = None,
+        escalation_tracker: EscalationTracker | None = None,
+        max_escalations_per_call_turn: int | None = None,
+        max_escalations_per_session: int | None = None,
         clock: Callable[[], datetime] = _clock,
     ) -> None:
         if quota_policy is not None and quota is not None:
             raise ValueError("pass quota_policy or quota, not both")
+        if grant_store is not None and grants is not None:
+            raise ValueError("pass grant_store or grants, not both")
+        if escalation_tracker is not None and escalation_policy is not None:
+            raise ValueError("pass escalation_tracker or escalation_policy, not both")
+        resolved_policy = escalation_policy or EscalationPolicy()
+        if max_escalations_per_call_turn is not None or max_escalations_per_session is not None:
+            resolved_policy = EscalationPolicy(
+                max_per_call_turn=(
+                    max_escalations_per_call_turn
+                    if max_escalations_per_call_turn is not None
+                    else resolved_policy.max_per_call_turn
+                ),
+                max_per_session=(
+                    max_escalations_per_session
+                    if max_escalations_per_session is not None
+                    else resolved_policy.max_per_session
+                ),
+            )
         self._registry = registry
         self._policy = policy
         self._approval_gate = approval_gate
         self._audit_sink = audit_sink
         self._quota_policy = quota_policy if quota_policy is not None else quota
+        self._grant_store = grant_store if grant_store is not None else grants
+        self._escalation_tracker = escalation_tracker or EscalationTracker(resolved_policy)
         self._clock = clock
         self._audit: list[ToolAuditEvent] = []
 
@@ -483,6 +517,66 @@ class ToolDispatcher:
     @property
     def quota_policy(self) -> ToolQuotaPolicy | None:
         return self._quota_policy
+
+    @property
+    def grant_store(self) -> ToolGrantStore | None:
+        return self._grant_store
+
+    @property
+    def escalation_tracker(self) -> EscalationTracker:
+        return self._escalation_tracker
+
+    @staticmethod
+    def _is_escalation(call: ToolCall, context: ToolContext) -> bool:
+        def truthy(value: object) -> bool:
+            if isinstance(value, bool):
+                return value
+            if isinstance(value, str):
+                return value.strip().lower() in {"1", "true", "yes", "on"}
+            return False
+
+        if context.escalation:
+            return True
+        meta = context.metadata or {}
+        if any(
+            truthy(meta.get(key))
+            for key in ("escalation", "escalate", "sandbox_escalation", "request_escalation")
+        ):
+            return True
+        for key in (
+            "sandbox_permissions",
+            "sandbox_permission",
+            "sandbox_mode",
+            "sandbox",
+            "mode",
+            "requested_mode",
+            "requested_sandbox_mode",
+        ):
+            value = meta.get(key)
+            if isinstance(value, str) and value.strip().lower() == "danger-full-access":
+                return True
+        args = call.arguments
+        if any(
+            truthy(args.get(key))
+            for key in (
+                "escalation",
+                "escalate",
+                "sandbox_escalation",
+                "request_escalation",
+                "escalation_attempt",
+                "is_escalation",
+                "danger_full_access",
+            )
+        ):
+            return True
+        raw_mode = args.get("sandbox_permissions")
+        return isinstance(raw_mode, str) and raw_mode.strip().lower() == "danger-full-access"
+
+    def _tracker_for_gate(self, gate: ToolApprovalLike) -> EscalationTracker:
+        value = getattr(gate, "escalation_tracker", None)
+        if isinstance(value, EscalationTracker):
+            return value
+        return self._escalation_tracker
 
     @staticmethod
     def _visible_in_context(spec: ToolSpec, context: ToolContext) -> bool:
@@ -727,13 +821,70 @@ class ToolDispatcher:
             )
             raise PolicyDeniedError(f"tool {call.name!r}: {decision.reason}")
 
+        gate = approval_gate if approval_gate is not None else self._approval_gate
+        grant_store = self._grant_store
+        if grant_store is None and gate is not None:
+            candidate_store = getattr(gate, "grant_store", None)
+            if isinstance(candidate_store, ToolGrantStore):
+                grant_store = candidate_store
+        grant_id: str | None = None
+        grant_used = False
+        auto_approved_by: str | None = None
+        escalation = self._is_escalation(call, ctx)
+        if escalation:
+            tracker = self._tracker_for_gate(gate)
+            escalation_decision = tracker.acquire(
+                call,
+                ctx,
+                approval_retry=ctx.approval_id is not None,
+            )
+            if not escalation_decision.allowed:
+                reason = escalation_decision.reason or "escalation_limit"
+                result = ToolResult(
+                    call_id=call.id,
+                    name=call.name,
+                    ok=False,
+                    error=reason,
+                    status=ToolResultStatus.OK,
+                    error_code="escalation_limit",
+                )
+                await self._emit(
+                    ToolAuditEvent(
+                        call_id=call.id,
+                        tool=call.name,
+                        actor=ctx.actor,
+                        decision=ToolAuditDecision.DENIED,
+                        reason=reason,
+                        input_hash=input_hash,
+                        input_redacted=input_redacted,
+                        error=reason,
+                        status=result.status,
+                        error_code=result.error_code,
+                        at=self._clock(),
+                    )
+                )
+                return result
+        if (
+            not escalation
+            and grant_store is not None
+            and spec.risk is ToolRisk.READ
+            and not spec.destructive
+        ):
+            active_grant = grant_store.find_active(spec, call, ctx)
+            if active_grant is not None:
+                used_grant = grant_store.record_use(active_grant, ctx)
+                grant_id = used_grant.grant_id
+                grant_used = True
+                auto_approved_by = "grant"
+
         requires_approval = (
             decision.requires_approval
             if decision.requires_approval is not None
             else spec.requires_approval
         )
+        if grant_used:
+            requires_approval = False
         if requires_approval:
-            gate = approval_gate if approval_gate is not None else self._approval_gate
             if gate is None:
                 await self._emit(
                     ToolAuditEvent(
@@ -865,6 +1016,9 @@ class ToolDispatcher:
                             error=timeout_message,
                             error_code=result.error_code,
                             status=result.status,
+                            grant_id=grant_id,
+                            grant_used=grant_used,
+                            auto_approved_by=auto_approved_by,
                             at=self._clock(),
                         )
                     )
@@ -893,6 +1047,9 @@ class ToolDispatcher:
                     error=str(error),
                     error_code=result.error_code,
                     status=result.status,
+                    grant_id=grant_id,
+                    grant_used=grant_used,
+                    auto_approved_by=auto_approved_by,
                     at=self._clock(),
                 )
             )
@@ -911,6 +1068,9 @@ class ToolDispatcher:
                 error=result.error,
                 status=result.status,
                 error_code=result.error_code,
+                grant_id=grant_id,
+                grant_used=grant_used,
+                auto_approved_by=auto_approved_by,
                 at=self._clock(),
             )
         )

@@ -52,6 +52,27 @@ from hellen_harness.beta.public.builtin_tools import ImageEditTool as ImageEditT
 from hellen_harness.beta.public.builtin_tools import ImageReadTool as ImageReadTool
 from hellen_harness.beta.public.builtin_tools import ShellExecTool as ShellExecTool
 from hellen_harness.beta.public.builtin_tools import WorkspaceTool as WorkspaceTool
+from hellen_harness.beta.public.grants import (
+    ApprovalDenyCache as ApprovalDenyCache,
+)
+from hellen_harness.beta.public.grants import (
+    EscalationDecision as EscalationDecision,
+)
+from hellen_harness.beta.public.grants import (
+    EscalationPolicy as EscalationPolicy,
+)
+from hellen_harness.beta.public.grants import (
+    EscalationTracker as EscalationTracker,
+)
+from hellen_harness.beta.public.grants import (
+    GrantAuditEvent as GrantAuditEvent,
+)
+from hellen_harness.beta.public.grants import (
+    GrantAuditEventType as GrantAuditEventType,
+)
+from hellen_harness.beta.public.grants import GrantScope as GrantScope
+from hellen_harness.beta.public.grants import ToolGrant as ToolGrant
+from hellen_harness.beta.public.grants import ToolGrantStore as ToolGrantStore
 from hellen_harness.beta.public.history import FALLBACK_LIMIT as FALLBACK_LIMIT
 from hellen_harness.beta.public.history import active_pins as active_pins
 from hellen_harness.beta.public.history import dyn_from as dyn_from
@@ -142,6 +163,15 @@ from hellen_harness.delta.public import ForgeImageBackend as ForgeImageBackend
 from hellen_harness.delta.public import HttpModelProvider as HttpModelProvider
 
 __all__ = [
+    "ToolGrant",
+    "GrantScope",
+    "GrantAuditEventType",
+    "GrantAuditEvent",
+    "ApprovalDenyCache",
+    "EscalationDecision",
+    "EscalationPolicy",
+    "EscalationTracker",
+    "ToolGrantStore",
     "BubblewrapBackend",
     "BubblewrapSandbox",
     "BwrapBackend",

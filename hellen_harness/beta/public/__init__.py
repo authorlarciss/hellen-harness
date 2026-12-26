@@ -25,6 +25,27 @@ from hellen_harness.beta.public.context_config import KIND_CONTEXT as KIND_CONTE
 from hellen_harness.beta.public.context_config import (
     ContextConfigRepository as ContextConfigRepository,
 )
+from hellen_harness.beta.public.grants import (
+    ApprovalDenyCache as ApprovalDenyCache,
+)
+from hellen_harness.beta.public.grants import (
+    EscalationDecision as EscalationDecision,
+)
+from hellen_harness.beta.public.grants import (
+    EscalationPolicy as EscalationPolicy,
+)
+from hellen_harness.beta.public.grants import (
+    EscalationTracker as EscalationTracker,
+)
+from hellen_harness.beta.public.grants import (
+    GrantAuditEvent as GrantAuditEvent,
+)
+from hellen_harness.beta.public.grants import (
+    GrantAuditEventType as GrantAuditEventType,
+)
+from hellen_harness.beta.public.grants import GrantScope as GrantScope
+from hellen_harness.beta.public.grants import ToolGrant as ToolGrant
+from hellen_harness.beta.public.grants import ToolGrantStore as ToolGrantStore
 from hellen_harness.beta.public.line_state import KIND_LINE as KIND_LINE
 from hellen_harness.beta.public.line_state import LINE_AXES as LINE_AXES
 from hellen_harness.beta.public.line_state import LineStateRepository as LineStateRepository
@@ -118,6 +139,15 @@ from hellen_harness.beta.public.web_tools import WebSearchError as WebSearchErro
 from hellen_harness.beta.public.web_tools import WebSearchTool as WebSearchTool
 
 __all__ = [
+    "ToolGrant",
+    "GrantScope",
+    "GrantAuditEventType",
+    "GrantAuditEvent",
+    "ApprovalDenyCache",
+    "EscalationDecision",
+    "EscalationPolicy",
+    "EscalationTracker",
+    "ToolGrantStore",
     "BubblewrapBackend",
     "BubblewrapSandbox",
     "BwrapBackend",

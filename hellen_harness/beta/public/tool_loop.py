@@ -286,14 +286,22 @@ class ToolLoop:
         request: ChatRequest,
         context: ToolContext,
     ) -> ToolContext:
+        turn_id = context.turn_id
+        if turn_id is None and request.user_turn is not None:
+            candidate = str(request.user_turn.id)
+            if candidate.strip():
+                turn_id = candidate
         profile = request.profile
         if profile is None:
-            return context
+            if turn_id == context.turn_id:
+                return context
+            return replace(context, turn_id=turn_id)
         allowed = context.allowed_tools
         if allowed is None and profile.tools:
             allowed = frozenset(profile.tools)
         return replace(
             context,
+            turn_id=turn_id,
             allowed_tools=allowed,
             profile=context.profile or profile,
         )

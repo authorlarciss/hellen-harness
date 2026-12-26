@@ -39,6 +39,14 @@ from hellen_harness.alpha.public.errors import ResponderError as ResponderError
 from hellen_harness.alpha.public.errors import RoleNotFoundError as RoleNotFoundError
 from hellen_harness.alpha.public.errors import RoleStoreError as RoleStoreError
 from hellen_harness.alpha.public.errors import SessionNotFoundError as SessionNotFoundError
+from hellen_harness.alpha.public.grants import (
+    GrantAuditEvent as GrantAuditEvent,
+)
+from hellen_harness.alpha.public.grants import (
+    GrantAuditEventType as GrantAuditEventType,
+)
+from hellen_harness.alpha.public.grants import GrantScope as GrantScope
+from hellen_harness.alpha.public.grants import ToolGrant as ToolGrant
 from hellen_harness.alpha.public.identity import AgentRole as AgentRole
 from hellen_harness.alpha.public.identity import LarSettings as LarSettings
 from hellen_harness.alpha.public.identity import ModelBinding as ModelBinding
@@ -107,6 +115,10 @@ from hellen_harness.alpha.public.web import WebSearchItem as WebSearchItem
 from hellen_harness.alpha.public.web import WebSearchProvider as WebSearchProvider
 
 __all__ = [
+    "GrantAuditEvent",
+    "GrantAuditEventType",
+    "GrantScope",
+    "ToolGrant",
     "ToolResultStatus",
     "ToolStatus",
     "WebSearchItem",
