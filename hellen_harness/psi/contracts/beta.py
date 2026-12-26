@@ -85,6 +85,10 @@ from hellen_harness.beta.public.tool_description import (
     redact_tool_arguments as redact_tool_arguments,
 )
 from hellen_harness.beta.public.tool_loop import ToolLoop as ToolLoop
+from hellen_harness.beta.public.tool_schema import ToolValidationError as ToolValidationError
+from hellen_harness.beta.public.tool_schema import (
+    validate_tool_arguments as validate_tool_arguments,
+)
 from hellen_harness.beta.public.tools import EntryPointLike as EntryPointLike
 from hellen_harness.beta.public.tools import RejectedToolPlugin as RejectedToolPlugin
 from hellen_harness.beta.public.tools import ToolApprovalGate as ToolApprovalGate
@@ -102,6 +106,8 @@ from hellen_harness.delta.public import ForgeImageBackend as ForgeImageBackend
 from hellen_harness.delta.public import HttpModelProvider as HttpModelProvider
 
 __all__ = [
+    "ToolValidationError",
+    "validate_tool_arguments",
     "ToolDescriptionAuditEvent",
     "ToolDescriptionGenerator",
     "build_description_prompt",

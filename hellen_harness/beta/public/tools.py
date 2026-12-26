@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import inspect
 import json
@@ -14,6 +15,7 @@ from typing import Any, Protocol, cast
 from hellen_storage.psi.contracts.alpha import IBlobStore
 
 from hellen_harness.beta.public.builtin_tools import ImageEditTool
+from hellen_harness.beta.public.tool_schema import ToolValidationError, validate_tool_arguments
 from hellen_harness.psi.contracts.alpha import (
     TOOL_CONTRACT,
     TOOL_ENTRY_GROUP,
@@ -478,6 +480,28 @@ class ToolDispatcher:
             raise
 
         spec = registration.spec
+        try:
+            validate_tool_arguments(spec.input_schema, call.arguments)
+        except ToolValidationError as error:
+            message = f"invalid arguments for tool {call.name!r}: {error}"
+            await self._emit(
+                ToolAuditEvent(
+                    call_id=call.id,
+                    tool=call.name,
+                    actor=ctx.actor,
+                    decision=ToolAuditDecision.ERROR,
+                    reason="invalid arguments",
+                    input_hash=input_hash,
+                    error=message,
+                    at=self._clock(),
+                )
+            )
+            return ToolResult(
+                call_id=call.id,
+                name=call.name,
+                ok=False,
+                error=message,
+            )
         missing = sorted(set(spec.scopes) - set(ctx.scopes))
         if missing:
             await self._emit(
@@ -588,9 +612,43 @@ class ToolDispatcher:
                 )
             )
             raise ToolNotExecutableError(f"tool {call.name!r} has no executable handler")
+        handler = registration.handler
+
+        async def invoke_handler() -> Any:
+            raw_value = await asyncio.to_thread(handler, call, ctx)
+            if inspect.isawaitable(raw_value):
+                return await raw_value
+            return raw_value
 
         try:
-            raw = await _maybe_await(registration.handler(call, ctx))
+            if spec.timeout_s is None:
+                raw = await invoke_handler()
+            else:
+                try:
+                    raw = await asyncio.wait_for(
+                        invoke_handler(),
+                        timeout=spec.timeout_s,
+                    )
+                except TimeoutError:
+                    timeout_message = f"tool {call.name!r} timeout after {spec.timeout_s}s"
+                    await self._emit(
+                        ToolAuditEvent(
+                            call_id=call.id,
+                            tool=call.name,
+                            actor=ctx.actor,
+                            decision=ToolAuditDecision.ERROR,
+                            reason="timeout",
+                            input_hash=input_hash,
+                            error=timeout_message,
+                            at=self._clock(),
+                        )
+                    )
+                    return ToolResult(
+                        call_id=call.id,
+                        name=call.name,
+                        ok=False,
+                        error=timeout_message,
+                    )
             result = self._normalize_result(call, raw)
         except Exception as error:
             result = ToolResult(call_id=call.id, name=call.name, ok=False, error=str(error))
