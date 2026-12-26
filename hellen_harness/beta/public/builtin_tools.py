@@ -12,6 +12,7 @@ import re
 import stat
 import tempfile
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
@@ -353,6 +354,21 @@ class WorkspaceTool:
                 requires_approval=True,
                 scopes=("workspace.write",),
             ),
+            ToolSpec(
+                name="workspace.apply_patch",
+                description=(
+                    "Apply a Codex/DSH Begin Patch block (Add/Update/Delete/Move "
+                    "files with literal hunks; validated before any write)"
+                ),
+                input_schema={
+                    "type": "object",
+                    "properties": {"input": {"type": "string"}},
+                    "required": ["input"],
+                },
+                risk=ToolRisk.WRITE,
+                requires_approval=True,
+                scopes=("workspace.write",),
+            ),
         ),
     )
 
@@ -406,6 +422,8 @@ class WorkspaceTool:
             return self._grep(call.arguments, context)
         if call.name == "workspace.edit":
             return self._edit(call.arguments, context)
+        if call.name == "workspace.apply_patch":
+            return self._apply_patch(call.arguments, context)
         raise ValueError(f"unknown workspace tool {call.name!r}")
 
     def _list(self, arguments: Mapping[str, Any], context: ToolContext) -> ToolResult:
@@ -638,6 +656,200 @@ class WorkspaceTool:
             },
         )
 
+    def _apply_patch(
+        self,
+        arguments: Mapping[str, Any],
+        context: ToolContext,
+    ) -> ToolResult:
+        patch_input = arguments.get("input")
+        if patch_input is None:
+            patch_input = arguments.get("patch")
+        if not isinstance(patch_input, str) or not patch_input.strip():
+            raise ValueError("workspace.apply_patch requires non-empty string input")
+        operations = _parse_apply_patch(patch_input)
+        if not operations:
+            raise ValueError("workspace.apply_patch contains no operations")
+        plans: list[_ApplyPlan] = []
+        touched: set[Path] = set()
+        root: Path | None = None
+        for op in operations:
+            current_root, path = self._resolve_with_root(
+                {"path": op.path},
+                context,
+            )
+            if root is None:
+                root = current_root
+            elif current_root != root:
+                raise ValueError("workspace.apply_patch root mismatch")
+            if path in touched:
+                raise ValueError(f"workspace.apply_patch repeats path {op.path!r}")
+            touched.add(path)
+            if op.kind == "add":
+                if op.move_to is not None:
+                    raise ValueError("workspace.apply_patch add cannot move")
+                if path.exists():
+                    raise ValueError(f"workspace.apply_patch add target exists: {op.path!r}")
+                text = _join_added_lines(op.add_lines)
+                new_bytes = text.encode("utf-8")
+                rel = _relative_posix(root, path)
+                plans.append(
+                    _ApplyPlan(
+                        kind="add",
+                        path=path,
+                        target=None,
+                        relative_path=rel,
+                        relative_target=None,
+                        old_text="",
+                        new_text=text,
+                        new_bytes=new_bytes,
+                        diff=_text_diff("", text, "/dev/null", rel),
+                    )
+                )
+                continue
+            if op.kind == "delete":
+                if op.hunks or op.move_to is not None:
+                    raise ValueError("workspace.apply_patch delete has no body/move")
+                if not path.exists() or not path.is_file():
+                    raise ValueError(f"workspace.apply_patch delete target missing: {op.path!r}")
+                raw_before = self._observed_content(path)
+                old_text = _decode_for_diff(raw_before)
+                rel = _relative_posix(root, path)
+                plans.append(
+                    _ApplyPlan(
+                        kind="delete",
+                        path=path,
+                        target=None,
+                        relative_path=rel,
+                        relative_target=None,
+                        old_text=old_text,
+                        new_text="",
+                        new_bytes=None,
+                        diff=_text_diff(old_text, "", rel, "/dev/null"),
+                    )
+                )
+                continue
+            if op.kind != "update":
+                raise ValueError(f"unknown apply_patch operation {op.kind!r}")
+            if not op.hunks and op.move_to is None:
+                raise ValueError(f"workspace.apply_patch update has no hunks: {op.path!r}")
+            if not path.exists() or not path.is_file():
+                raise ValueError(f"workspace.apply_patch update target missing: {op.path!r}")
+            raw_before = self._observed_content(path)
+            target_path: Path | None = None
+            rel_target: str | None = None
+            if op.move_to is not None:
+                _, target_path = self._resolve_with_root(
+                    {"path": op.move_to},
+                    context,
+                )
+                if target_path == path:
+                    raise ValueError("workspace.apply_patch move target equals source")
+                if target_path in touched:
+                    raise ValueError(f"workspace.apply_patch repeats path {op.move_to!r}")
+                if target_path.exists():
+                    raise ValueError(f"workspace.apply_patch move target exists: {op.move_to!r}")
+                touched.add(target_path)
+                rel_target = _relative_posix(root, target_path)
+            if op.hunks:
+                try:
+                    old_text = raw_before.decode("utf-8")
+                except UnicodeDecodeError as error:
+                    raise ValueError(
+                        "workspace.apply_patch update requires UTF-8 text file"
+                    ) from error
+                new_text = _apply_update_hunks(old_text, op.hunks)
+                new_bytes = new_text.encode("utf-8")
+            else:
+                old_text = _decode_for_diff(raw_before)
+                new_text = old_text
+                new_bytes = raw_before
+            rel = _relative_posix(root, path)
+            diff = _text_diff(
+                old_text,
+                new_text,
+                rel,
+                rel_target or rel,
+            )
+            if target_path is not None and not diff:
+                diff = f"--- a/{rel}\n+++ b/{rel_target}\n"
+            plans.append(
+                _ApplyPlan(
+                    kind="move" if target_path is not None else "update",
+                    path=path,
+                    target=target_path,
+                    relative_path=rel,
+                    relative_target=rel_target,
+                    old_text=old_text,
+                    new_text=new_text,
+                    new_bytes=new_bytes,
+                    diff=diff,
+                )
+            )
+
+        assert root is not None
+        changed_files: list[str] = []
+        operation_data: list[dict[str, Any]] = []
+        for index, plan in enumerate(plans):
+            if plan.relative_path not in changed_files:
+                changed_files.append(plan.relative_path)
+            if plan.relative_target is not None and plan.relative_target not in changed_files:
+                changed_files.append(plan.relative_target)
+            operation_data.append(
+                {
+                    "index": index,
+                    "kind": plan.kind,
+                    "path": plan.relative_path,
+                    "status": "completed",
+                    "diff": plan.diff,
+                    **(
+                        {"move_to": plan.relative_target}
+                        if plan.relative_target is not None
+                        else {}
+                    ),
+                }
+            )
+
+        # Все проверки и вычисления выполнены до первой записи.
+        for plan in plans:
+            if plan.kind == "add":
+                plan.path.parent.mkdir(parents=True, exist_ok=True)
+                _atomic_write(plan.path, plan.new_bytes or b"")
+            elif plan.kind == "update":
+                _atomic_write(plan.path, plan.new_bytes or b"")
+                self._observed[plan.path] = _bytes_version(plan.new_bytes or b"")
+            elif plan.kind == "delete":
+                plan.path.unlink()
+                self._observed.pop(plan.path, None)
+            elif plan.kind == "move":
+                assert plan.target is not None
+                plan.target.parent.mkdir(parents=True, exist_ok=True)
+                _atomic_write(plan.target, plan.new_bytes or b"")
+                plan.path.unlink()
+                self._observed.pop(plan.path, None)
+                self._observed[plan.target] = _bytes_version(plan.new_bytes or b"")
+
+        return ToolResult(
+            ok=True,
+            output={
+                "phase": "completed",
+                "operations": operation_data,
+                "affected_paths": changed_files,
+                "changed_files": changed_files,
+                "diff": "".join(plan.diff for plan in plans),
+            },
+        )
+
+    def _observed_content(self, path: Path) -> bytes:
+        observed = self._observed.get(path)
+        if observed is None:
+            raise PermissionError(
+                "workspace.apply_patch requires prior workspace.read (read-before-write)"
+            )
+        raw = path.read_bytes()
+        if _bytes_version(raw) != observed:
+            raise ValueError("workspace.apply_patch file changed since last read (stale version)")
+        return raw
+
     def _resolve(self, arguments: Mapping[str, Any], context: ToolContext) -> Path:
         _, path = self._resolve_with_root(arguments, context)
         return path
@@ -673,6 +885,212 @@ class WorkspaceTool:
         if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
             raise ValueError("workspace limit must be a positive integer or None")
         return min(raw, default)
+
+
+@dataclass(slots=True)
+class _ApplyHunk:
+    old_lines: list[str] = field(default_factory=list)
+    new_lines: list[str] = field(default_factory=list)
+    anchor: str | None = None
+
+
+@dataclass(slots=True)
+class _ApplyOperation:
+    kind: str
+    path: str
+    move_to: str | None = None
+    add_lines: list[str] = field(default_factory=list)
+    hunks: list[_ApplyHunk] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class _ApplyPlan:
+    kind: str
+    path: Path
+    target: Path | None
+    relative_path: str
+    relative_target: str | None
+    old_text: str
+    new_text: str
+    new_bytes: bytes | None
+    diff: str
+
+
+def _patch_header_path(line: str, prefix: str) -> str:
+    value = line[len(prefix) :].strip()
+    if not value:
+        raise ValueError(f"apply_patch {prefix!r} requires non-empty path")
+    return value
+
+
+def _parse_apply_patch(text: str) -> list[_ApplyOperation]:
+    lines = text.splitlines()
+    index = 0
+    while index < len(lines) and not lines[index].strip():
+        index += 1
+    if index >= len(lines) or lines[index].strip() != "*** Begin Patch":
+        raise ValueError("apply_patch must start with '*** Begin Patch'")
+    index += 1
+    operations: list[_ApplyOperation] = []
+    current: _ApplyOperation | None = None
+    hunk: _ApplyHunk | None = None
+    ended = False
+
+    def finish_hunk() -> None:
+        nonlocal hunk
+        if hunk is None:
+            return
+        if not hunk.old_lines and not hunk.new_lines:
+            hunk = None
+            return
+        if current is None or current.kind != "update":
+            raise ValueError("apply_patch hunk outside update")
+        current.hunks.append(hunk)
+        hunk = None
+
+    while index < len(lines):
+        raw = lines[index]
+        index += 1
+        stripped = raw.strip()
+        if stripped == "*** End Patch":
+            finish_hunk()
+            ended = True
+            break
+        if raw.startswith("*** Begin Patch"):
+            raise ValueError("apply_patch nested Begin Patch")
+        if raw.startswith("*** Add File:"):
+            finish_hunk()
+            current = _ApplyOperation(
+                kind="add",
+                path=_patch_header_path(raw, "*** Add File:"),
+            )
+            operations.append(current)
+            continue
+        if raw.startswith("*** Delete File:"):
+            finish_hunk()
+            current = _ApplyOperation(
+                kind="delete",
+                path=_patch_header_path(raw, "*** Delete File:"),
+            )
+            operations.append(current)
+            continue
+        if raw.startswith("*** Update File:"):
+            finish_hunk()
+            current = _ApplyOperation(
+                kind="update",
+                path=_patch_header_path(raw, "*** Update File:"),
+            )
+            operations.append(current)
+            continue
+        if raw.startswith("*** Move to:"):
+            finish_hunk()
+            if current is None or current.kind != "update":
+                raise ValueError("apply_patch Move to requires Update File")
+            if current.move_to is not None:
+                raise ValueError("apply_patch duplicate Move to")
+            current.move_to = _patch_header_path(raw, "*** Move to:")
+            continue
+        if raw.startswith("@@"):
+            finish_hunk()
+            if current is None or current.kind != "update":
+                raise ValueError("apply_patch hunk outside Update File")
+            anchor_text = raw[2:].strip()
+            hunk = _ApplyHunk(anchor=anchor_text or None)
+            continue
+        if current is None:
+            if not stripped:
+                continue
+            raise ValueError(f"apply_patch unexpected line: {raw!r}")
+        if current.kind == "add":
+            if raw.startswith("+"):
+                current.add_lines.append(raw[1:])
+                continue
+            if not stripped:
+                continue
+            raise ValueError(f"apply_patch add line must start with '+': {raw!r}")
+        if current.kind == "delete":
+            if not stripped:
+                continue
+            raise ValueError(f"apply_patch delete file has body line: {raw!r}")
+        if hunk is None:
+            if not stripped:
+                continue
+            raise ValueError(f"apply_patch update line outside hunk: {raw!r}")
+        if raw.startswith("\\"):
+            continue
+        if raw == "":
+            continue
+        prefix = raw[0]
+        content = raw[1:]
+        if prefix == " ":
+            hunk.old_lines.append(content)
+            hunk.new_lines.append(content)
+        elif prefix == "-":
+            hunk.old_lines.append(content)
+        elif prefix == "+":
+            hunk.new_lines.append(content)
+        else:
+            raise ValueError(f"apply_patch bad hunk line: {raw!r}")
+
+    if not ended:
+        raise ValueError("apply_patch missing '*** End Patch'")
+    if hunk is not None:
+        finish_hunk()
+    if current is None:
+        raise ValueError("apply_patch contains no operations")
+    for op in operations:
+        if op.kind == "update" and not op.hunks and op.move_to is None:
+            raise ValueError(f"apply_patch Update File has no hunks: {op.path!r}")
+    return operations
+
+
+def _join_added_lines(lines: list[str]) -> str:
+    if not lines:
+        return ""
+    return "\n".join(lines) + "\n"
+
+
+def _apply_update_hunks(text: str, hunks: list[_ApplyHunk]) -> str:
+    newline = "\r\n" if "\r\n" in text else "\n"
+    trailing = text.endswith(("\n", "\r"))
+    lines = text.splitlines()
+    for hunk in hunks:
+        if not hunk.old_lines:
+            raise ValueError("apply_patch update hunk has no old/context lines")
+        old = hunk.old_lines
+        matches = [
+            start
+            for start in range(0, len(lines) - len(old) + 1)
+            if lines[start : start + len(old)] == old
+        ]
+        if not matches:
+            raise ValueError(f"apply_patch hunk context not found: {old[0]!r}")
+        if len(matches) > 1:
+            raise ValueError(f"apply_patch hunk is ambiguous ({len(matches)} matches): {old[0]!r}")
+        start = matches[0]
+        lines = lines[:start] + hunk.new_lines + lines[start + len(old) :]
+    result = newline.join(lines)
+    if trailing and lines:
+        result += newline
+    return result
+
+
+def _decode_for_diff(raw: bytes) -> str:
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return ""
+
+
+def _text_diff(old_text: str, new_text: str, fromfile: str, tofile: str) -> str:
+    return "".join(
+        difflib.unified_diff(
+            old_text.splitlines(keepends=True),
+            new_text.splitlines(keepends=True),
+            fromfile=fromfile,
+            tofile=tofile,
+        )
+    )
 
 
 def _pattern_is_absolute(pattern: str) -> bool:
