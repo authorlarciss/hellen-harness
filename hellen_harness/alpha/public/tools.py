@@ -7,7 +7,7 @@ import json
 import math
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, Protocol, runtime_checkable
@@ -184,6 +184,7 @@ class ToolCall:
     id: str
     name: str
     arguments: dict[str, Any] = field(default_factory=dict)
+    description: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, str) or not self.id.strip():
@@ -192,6 +193,8 @@ class ToolCall:
         if not isinstance(self.arguments, Mapping):
             raise ValueError("tool call arguments must be an object")
         object.__setattr__(self, "arguments", dict(self.arguments))
+        if self.description is not None and not isinstance(self.description, str):
+            raise ValueError("tool call description must be a string or None")
 
     @property
     def call_id(self) -> str:
@@ -207,6 +210,27 @@ class ToolCall:
             default=str,
         )
         return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def extract_tool_description(
+    arguments: Mapping[str, Any],
+) -> tuple[dict[str, Any], str | None]:
+    """Вынуть agent description из arguments (не handler-аргумент)."""
+    normalized = dict(arguments)
+    if "description" not in normalized:
+        return normalized, None
+    raw = normalized.pop("description")
+    return normalized, raw if isinstance(raw, str) else None
+
+
+def normalize_tool_call_description(call: ToolCall) -> ToolCall:
+    """Перенести arguments.description в ToolCall.description и убрать из args."""
+    if "description" not in call.arguments:
+        return call
+    arguments, description = extract_tool_description(call.arguments)
+    if call.description is None and description is not None:
+        return replace(call, arguments=arguments, description=description)
+    return replace(call, arguments=arguments)
 
 
 @dataclass(frozen=True, slots=True)
@@ -366,6 +390,8 @@ ToolPlugin = ITool
 
 __all__ = [
     "EchoTool",
+    "extract_tool_description",
+    "normalize_tool_call_description",
     "ITool",
     "SCOPE_RE",
     "TOOL_CONTRACT",

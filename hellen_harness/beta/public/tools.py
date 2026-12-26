@@ -30,6 +30,7 @@ from hellen_harness.psi.contracts.alpha import (
     ToolPolicyDecision,
     ToolResult,
     ToolSpec,
+    normalize_tool_call_description,
 )
 
 ToolHandler = Callable[[ToolCall, ToolContext], ToolResult | Any | Awaitable[ToolResult | Any]]
@@ -458,6 +459,7 @@ class ToolDispatcher:
         approval_gate: ToolApprovalLike = None,
     ) -> ToolResult:
         ctx = context or ToolContext()
+        call = normalize_tool_call_description(call)
         input_hash = _payload_hash(call.arguments)
         try:
             registration = self._registry.get(call.name)

@@ -67,6 +67,8 @@ from hellen_harness.alpha.public.policy import PolicySpec as PolicySpec
 from hellen_harness.alpha.public.roles import RoleSpec as RoleSpec
 from hellen_harness.alpha.public.stream import StreamEvent as StreamEvent
 from hellen_harness.alpha.public.stream import StreamKind as StreamKind
+from hellen_harness.alpha.public.tool_loop import DescriptionSource as DescriptionSource
+from hellen_harness.alpha.public.tool_loop import ToolDescriptionSource as ToolDescriptionSource
 from hellen_harness.alpha.public.tool_loop import ToolLoopError as ToolLoopError
 from hellen_harness.alpha.public.tool_loop import ToolLoopLimitError as ToolLoopLimitError
 from hellen_harness.alpha.public.tool_loop import ToolLoopResult as ToolLoopResult
@@ -74,6 +76,9 @@ from hellen_harness.alpha.public.tool_loop import ToolLoopTimeoutError as ToolLo
 from hellen_harness.alpha.public.tool_loop import ToolStep as ToolStep
 from hellen_harness.alpha.public.tool_loop import ToolStreamEvent as ToolStreamEvent
 from hellen_harness.alpha.public.tool_loop import ToolStreamKind as ToolStreamKind
+from hellen_harness.alpha.public.tool_loop import (
+    resolve_tool_step_description as resolve_tool_step_description,
+)
 from hellen_harness.alpha.public.tools import TOOL_CONTRACT as TOOL_CONTRACT
 from hellen_harness.alpha.public.tools import TOOL_CONTRACT_RANGE as TOOL_CONTRACT_RANGE
 from hellen_harness.alpha.public.tools import TOOL_ENTRY_GROUP as TOOL_ENTRY_GROUP
@@ -91,9 +96,18 @@ from hellen_harness.alpha.public.tools import ToolPolicyDecision as ToolPolicyDe
 from hellen_harness.alpha.public.tools import ToolResult as ToolResult
 from hellen_harness.alpha.public.tools import ToolRisk as ToolRisk
 from hellen_harness.alpha.public.tools import ToolSpec as ToolSpec
+from hellen_harness.alpha.public.tools import extract_tool_description as extract_tool_description
+from hellen_harness.alpha.public.tools import (
+    normalize_tool_call_description as normalize_tool_call_description,
+)
 from hellen_harness.alpha.public.usage import TokenUsage as TokenUsage
 
 __all__ = [
+    "DescriptionSource",
+    "ToolDescriptionSource",
+    "extract_tool_description",
+    "normalize_tool_call_description",
+    "resolve_tool_step_description",
     "ImageBackendError",
     "ImageBackend",
     "BlobRefBlock",

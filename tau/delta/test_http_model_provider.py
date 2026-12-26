@@ -22,6 +22,7 @@ from hellen_harness.delta.public import AgentResolver, HttpModelProvider
 from hellen_harness.psi.contracts.alpha import (
     BlobRefBlock,
     ChatRequest,
+    DescriptionSource,
     EchoTool,
     IModelProvider,
     ResponderError,
@@ -608,3 +609,38 @@ async def test_http_model_provider_vision_with_tools_and_vision_flag(url: str) -
 
     assert HttpModelProvider(url, "test-model").manifest.vision is False
     assert HttpModelProvider(url, "test-model", vision=True).manifest.vision is True
+
+
+async def test_http_model_provider_extracts_tool_description(url: str) -> None:
+    provider = HttpModelProvider(url, "test-model", timeout=5)
+    FakeModel.mode = "tool"
+    FakeModel.tool_name = "echo"
+    FakeModel.tool_arguments = '{"text":"hi","description":"say hi"}'
+    reply = await provider.complete(_request())
+    call = reply.tool_calls[0]
+    assert call.description == "say hi"
+    assert call.arguments == {"text": "hi"}
+
+    FakeModel.mode = "tool_stream"
+    chunks = [chunk async for chunk in provider.stream(_request())]
+    stream_calls = [call for chunk in chunks for call in chunk.tool_calls]
+    assert stream_calls[0].description == "say hi"
+    assert stream_calls[0].arguments == {"text": "hi"}
+
+    FakeModel.mode = "loop"
+    FakeModel.turn = 0
+    FakeModel.tool_name = "echo"
+    FakeModel.tool_arguments = '{"text":"hi","description":"loop why"}'
+    loop = ToolLoop(
+        provider,
+        ToolDispatcher(ToolRegistry(builtins=[EchoTool()])),
+    )
+    result = await loop.run(_request())
+    step = result.steps[0]
+    assert step.tool_call.arguments == {"text": "hi"}
+    assert step.tool_call.description == "loop why"
+    assert step.description == "loop why"
+    assert step.description_source is DescriptionSource.AGENT
+    second = FakeModel.calls[-1]["body"]
+    assistant = second["messages"][1]["tool_calls"][0]
+    assert json.loads(assistant["function"]["arguments"]) == {"text": "hi"}

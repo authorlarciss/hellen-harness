@@ -119,14 +119,23 @@ type ContentBlock = TextBlock | BlobRefBlock | ToolCallBlock | ToolResultBlock
 
 
 def _tool_call_to_data(call: ToolCall) -> dict[str, Any]:
-    return {"id": call.id, "name": call.name, "arguments": dict(call.arguments)}
+    return {
+        "id": call.id,
+        "name": call.name,
+        "arguments": dict(call.arguments),
+        "description": call.description,
+    }
 
 
 def _tool_call_from_data(data: Mapping[str, Any]) -> ToolCall:
+    description = data.get("description")
+    if description is not None and not isinstance(description, str):
+        raise ValueError("tool_call description must be a string or None")
     return ToolCall(
         id=str(data["id"]),
         name=str(data["name"]),
         arguments=dict(data.get("arguments", {})),
+        description=description,
     )
 
 

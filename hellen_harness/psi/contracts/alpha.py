@@ -27,6 +27,7 @@ from hellen_harness.alpha.public import ChatRequest as ChatRequest
 from hellen_harness.alpha.public import ChatResult as ChatResult
 from hellen_harness.alpha.public import ContentBlock as ContentBlock
 from hellen_harness.alpha.public import ContextSettings as ContextSettings
+from hellen_harness.alpha.public import DescriptionSource as DescriptionSource
 from hellen_harness.alpha.public import EchoModelProvider as EchoModelProvider
 from hellen_harness.alpha.public import EchoTool as EchoTool
 from hellen_harness.alpha.public import ErrorCode as ErrorCode
@@ -64,6 +65,7 @@ from hellen_harness.alpha.public import ToolAuditEvent as ToolAuditEvent
 from hellen_harness.alpha.public import ToolCall as ToolCall
 from hellen_harness.alpha.public import ToolCallBlock as ToolCallBlock
 from hellen_harness.alpha.public import ToolContext as ToolContext
+from hellen_harness.alpha.public import ToolDescriptionSource as ToolDescriptionSource
 from hellen_harness.alpha.public import ToolLoopError as ToolLoopError
 from hellen_harness.alpha.public import ToolLoopLimitError as ToolLoopLimitError
 from hellen_harness.alpha.public import ToolLoopResult as ToolLoopResult
@@ -89,6 +91,13 @@ from hellen_harness.alpha.public import blocks_from_tool_results as blocks_from_
 from hellen_harness.alpha.public import blocks_to_data as blocks_to_data
 from hellen_harness.alpha.public import build_blocks as build_blocks
 from hellen_harness.alpha.public import deserialize_blocks as deserialize_blocks
+from hellen_harness.alpha.public import extract_tool_description as extract_tool_description
+from hellen_harness.alpha.public import (
+    normalize_tool_call_description as normalize_tool_call_description,
+)
+from hellen_harness.alpha.public import (
+    resolve_tool_step_description as resolve_tool_step_description,
+)
 from hellen_harness.alpha.public import serialize_blocks as serialize_blocks
 from hellen_harness.alpha.public.model import ATTACHMENT as ATTACHMENT
 from hellen_harness.alpha.public.model import BUILTIN_KINDS as BUILTIN_KINDS
@@ -141,6 +150,11 @@ from hellen_harness.alpha.public.model import summary_address as summary_address
 from hellen_harness.alpha.public.model import turn_address as turn_address
 
 __all__ = [
+    "DescriptionSource",
+    "ToolDescriptionSource",
+    "extract_tool_description",
+    "normalize_tool_call_description",
+    "resolve_tool_step_description",
     "ImageBackendError",
     "ImageBackend",
     "BlobRefBlock",

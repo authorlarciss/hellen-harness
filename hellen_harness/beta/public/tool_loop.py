@@ -23,6 +23,7 @@ from hellen_harness.psi.contracts.alpha import (
     BlobRefBlock,
     ChatRequest,
     ContentBlock,
+    DescriptionSource,
     IModelProvider,
     PolicyDeniedError,
     ResponderReply,
@@ -34,11 +35,14 @@ from hellen_harness.psi.contracts.alpha import (
     ToolLoopLimitError,
     ToolLoopResult,
     ToolLoopTimeoutError,
+    ToolNotFoundError,
     ToolResult,
     ToolSpec,
     ToolStep,
     ToolStreamEvent,
     ToolStreamKind,
+    normalize_tool_call_description,
+    resolve_tool_step_description,
 )
 
 
@@ -263,6 +267,16 @@ class ToolLoop:
         if call.name not in allowed:
             raise PolicyDeniedError(f"tool {call.name!r} is not visible in session profile")
 
+    def _step_description(
+        self,
+        call: ToolCall,
+    ) -> tuple[str, DescriptionSource]:
+        try:
+            spec = self._dispatcher.registry.get_spec(call.name)
+        except ToolNotFoundError:
+            spec = None
+        return resolve_tool_step_description(call, spec)
+
     async def _stream_impl(
         self,
         request: ChatRequest,
@@ -298,7 +312,8 @@ class ToolLoop:
                             text=chunk.text,
                             usage=chunk.usage,
                         )
-                    for call in chunk.tool_calls:
+                    for raw_call in chunk.tool_calls:
+                        call = normalize_tool_call_description(raw_call)
                         calls.append(call)
                         yield ToolStreamEvent(
                             kind=ToolStreamKind.TOOL_CALL,
@@ -402,12 +417,15 @@ class ToolLoop:
                         result=result,
                     )
                     return
+                step_description, description_source = self._step_description(call)
                 steps.append(
                     ToolStep(
                         iteration=iteration,
                         tool_call=call,
                         tool_result=tool_result,
                         model_text="".join(parts),
+                        description=step_description,
+                        description_source=description_source,
                     )
                 )
                 all_calls.append(call)
@@ -510,15 +528,19 @@ class ToolLoop:
                 raise ToolLoopLimitError(
                     f"tool loop exceeded max_iterations={self._max_iterations}"
                 )
-            for call in reply.tool_calls:
+            for raw_call in reply.tool_calls:
+                call = normalize_tool_call_description(raw_call)
                 self._ensure_tool_visible(request, available_tools, call)
                 result = await self._dispatcher.execute(call, context)
+                step_description, description_source = self._step_description(call)
                 steps.append(
                     ToolStep(
                         iteration=iteration,
                         tool_call=call,
                         tool_result=result,
                         model_text=reply.text,
+                        description=step_description,
+                        description_source=description_source,
                     )
                 )
                 all_calls.append(call)

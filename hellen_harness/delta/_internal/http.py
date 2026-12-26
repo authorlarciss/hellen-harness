@@ -29,6 +29,7 @@ from hellen_harness.psi.contracts.alpha import (
     TextBlock,
     TokenUsage,
     ToolCall,
+    extract_tool_description,
 )
 
 
@@ -128,11 +129,21 @@ def _tool_calls(
         name = function["name"]
         if alias_to_canonical is not None:
             name = alias_to_canonical.get(name, name)
+        arguments, description = extract_tool_description(
+            _parse_arguments(function.get("arguments"))
+        )
+        if description is None:
+            raw_description = item.get("description")
+            if not isinstance(raw_description, str):
+                raw_description = function.get("description")
+            if isinstance(raw_description, str):
+                description = raw_description
         calls.append(
             ToolCall(
                 id=call_id,
                 name=name,
-                arguments=_parse_arguments(function.get("arguments")),
+                arguments=arguments,
+                description=description,
             )
         )
     return tuple(calls)
@@ -257,14 +268,18 @@ class HttpResponder:
                             )
                         entry = tool_parts.setdefault(
                             index_raw,
-                            {"id": "", "name": "", "arguments": ""},
+                            {"id": "", "name": "", "arguments": "", "description": ""},
                         )
                         if isinstance(raw_call.get("id"), str) and raw_call["id"].strip():
                             entry["id"] = raw_call["id"]
+                        if isinstance(raw_call.get("description"), str):
+                            entry["description"] = raw_call["description"]
                         function = raw_call.get("function")
                         if isinstance(function, dict):
                             if isinstance(function.get("name"), str) and function["name"].strip():
                                 entry["name"] = function["name"]
+                            if isinstance(function.get("description"), str):
+                                entry["description"] = function["description"]
                             if isinstance(function.get("arguments"), str):
                                 entry["arguments"] += function["arguments"]
         finally:
@@ -276,11 +291,17 @@ class HttpResponder:
                 entry = tool_parts[index]
                 if not entry["name"]:
                     raise ResponderError("http responder stream tool_call lacks function name")
+                arguments, description = extract_tool_description(
+                    _parse_arguments(entry["arguments"])
+                )
+                if description is None and entry.get("description"):
+                    description = entry["description"]
                 parsed_calls.append(
                     ToolCall(
                         id=entry["id"] or f"call_{index}",
                         name=alias_to_canonical.get(entry["name"], entry["name"]),
-                        arguments=_parse_arguments(entry["arguments"]),
+                        arguments=arguments,
+                        description=description,
                     )
                 )
             yield StreamChunk(tool_calls=tuple(parsed_calls), usage=last_usage)

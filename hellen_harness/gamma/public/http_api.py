@@ -145,7 +145,18 @@ def _blob_ref_data(ref: BlobRef) -> dict[str, Any]:
     }
 
 
-def _turn_data(turn: Turn) -> dict[str, Any]:
+def _step_data(step: Any) -> dict[str, Any]:
+    return {
+        "iteration": step.iteration,
+        "tool_call": _tool_call_data(step.tool_call),
+        "tool_result": _tool_result_data(step.tool_result),
+        "model_text": step.model_text,
+        "description": step.description,
+        "description_source": step.description_source.value,
+    }
+
+
+def _turn_data(turn: Turn, *, steps: tuple[Any, ...] = ()) -> dict[str, Any]:
     return {
         "id": str(turn.id),
         "session_id": str(turn.session_id),
@@ -155,6 +166,7 @@ def _turn_data(turn: Turn) -> dict[str, Any]:
         "branch": turn.branch,
         "frame_id": turn.frame_id,
         "attachments": [_blob_ref_data(ref) for ref in turn.attachments],
+        "steps": [_step_data(step) for step in steps],
         "created_at": turn.created_at.isoformat(),
     }
 
@@ -190,7 +202,12 @@ def _parse_blocks(raw: object) -> tuple[Any, ...]:
 
 
 def _tool_call_data(call: Any) -> dict[str, Any]:
-    return {"id": call.id, "name": call.name, "arguments": call.arguments}
+    return {
+        "id": call.id,
+        "name": call.name,
+        "arguments": call.arguments,
+        "description": call.description,
+    }
 
 
 def _tool_result_data(result: Any) -> dict[str, Any]:
@@ -319,11 +336,18 @@ class AgentApi:
                 return _error(404, "not_found", "missing session id")
             if method == "GET" and tail == "turns":
                 turns = await self.runtime.history(SessionId(session_id))
+                turn_data = []
+                for turn in turns:
+                    turn_steps = await self.runtime.steps(
+                        SessionId(session_id),
+                        turn_id=turn.id,
+                    )
+                    turn_data.append(_turn_data(turn, steps=turn_steps))
                 return Response(
                     200,
                     {
                         "session_id": session_id,
-                        "turns": [_turn_data(turn) for turn in turns],
+                        "turns": turn_data,
                     },
                 )
             if method == "GET" and tail == "range-summaries":
@@ -443,14 +467,16 @@ class AgentApi:
         return self._chat_result(session_id, result)
 
     def _chat_result(self, session_id: str, result: Any) -> Response:
+        steps = tuple(getattr(result, "tool_steps", ()))
         return Response(
             200,
             {
                 "session_id": session_id,
                 "user": _turn_data(result.user_turn),
-                "agent": _turn_data(result.agent_turn),
+                "agent": _turn_data(result.agent_turn, steps=steps),
                 "frame_id": result.frame_id,
                 "usage": _usage_data(result.usage),
+                "steps": [_step_data(step) for step in steps],
             },
         )
 
@@ -608,14 +634,16 @@ class AgentApi:
             blocks=blocks,
             attachments=attachments,
         )
+        steps = tuple(getattr(result, "tool_steps", ()))
         return Response(
             200,
             {
                 "session_id": session_id,
                 "user": _turn_data(result.user_turn),
-                "agent": _turn_data(result.agent_turn),
+                "agent": _turn_data(result.agent_turn, steps=steps),
                 "frame_id": result.frame_id,
                 "usage": _usage_data(result.usage),
+                "steps": [_step_data(step) for step in steps],
             },
         )
 

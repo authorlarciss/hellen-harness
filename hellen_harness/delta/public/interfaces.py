@@ -211,6 +211,13 @@ class IAgentRuntime(Protocol):
 
     async def summaries(self, session_id: SessionId) -> tuple[DynTurn, ...]: ...
 
+    async def steps(
+        self,
+        session_id: SessionId,
+        *,
+        turn_id: TurnId | None = None,
+    ) -> tuple[ToolStep, ...]: ...
+
     async def context_settings(self, session_id: SessionId) -> ContextSettings: ...
 
     async def line_tip(self, session_id: SessionId) -> TurnId | None: ...

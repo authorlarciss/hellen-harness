@@ -31,6 +31,7 @@ from hellen_storage.psi.contracts.alpha import BlobRef
 from hellen_harness.psi.contracts.alpha import (
     Budget,
     ContextMode,
+    DescriptionSource,
     DynAuthor,
     DynId,
     DynTurn,
@@ -317,6 +318,11 @@ class ArchiveSessionStore:
             facets["hellen.agent.step_error"] = (TextValue(value=result.error),)
         if step.model_text.strip():
             facets["hellen.agent.step_model_text"] = (TextValue(value=step.model_text),)
+        facets["hellen.agent.step_description_source"] = (
+            CategoricalValue(value=step.description_source.value),
+        )
+        if step.description is not None:
+            facets["hellen.agent.step_description"] = (TextValue(value=step.description),)
         return Entity(
             id=EntityId(f"step_{uuid4().hex}"),
             kind=STEP_KIND,
@@ -354,11 +360,27 @@ class ArchiveSessionStore:
             output=output,
             error=_text(entity, "hellen.agent.step_error"),
         )
+        description = _text(entity, "hellen.agent.step_description")
+        source_text = _categorical(entity, "hellen.agent.step_description_source") or "none"
+        try:
+            description_source = DescriptionSource(source_text)
+        except ValueError as error:
+            raise ArchiveSessionStoreError(
+                f"step {entity.id!r}: invalid description_source"
+            ) from error
+        call_description = description if description_source is DescriptionSource.AGENT else None
         return ToolStep(
             iteration=_number(entity, "hellen.agent.step_iteration") or 1,
-            tool_call=ToolCall(id=call_id, name=tool, arguments=arguments),
+            tool_call=ToolCall(
+                id=call_id,
+                name=tool,
+                arguments=arguments,
+                description=call_description,
+            ),
             tool_result=result,
             model_text=_text(entity, "hellen.agent.step_model_text") or "",
+            description=description,
+            description_source=description_source,
         )
 
     def _session_entity(self, session: Session) -> Entity:

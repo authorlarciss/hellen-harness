@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from hellen_harness.alpha.public.chat import ResponderReply
-from hellen_harness.alpha.public.tools import ToolCall, ToolResult
+from hellen_harness.alpha.public.tools import ToolCall, ToolResult, ToolSpec
 from hellen_harness.alpha.public.usage import TokenUsage
 
 
@@ -22,6 +22,31 @@ class ToolLoopTimeoutError(ToolLoopError, TimeoutError):
     """Model/tool loop не уложился в timeout_s."""
 
 
+class DescriptionSource(StrEnum):
+    """Источник нормализованного описания ToolStep."""
+
+    AGENT = "agent"
+    TOOL = "tool"
+    GENERATOR = "generator"
+    NONE = "none"
+
+
+#: Алиас для внешнего кода.
+ToolDescriptionSource = DescriptionSource
+
+
+def resolve_tool_step_description(
+    call: ToolCall,
+    spec: ToolSpec | None = None,
+) -> tuple[str, DescriptionSource]:
+    """Agent description → ToolSpec.description → имя tool."""
+    if call.description is not None and call.description.strip():
+        return call.description.strip(), DescriptionSource.AGENT
+    if spec is not None and spec.description.strip():
+        return spec.description.strip(), DescriptionSource.TOOL
+    return call.name, DescriptionSource.GENERATOR
+
+
 @dataclass(frozen=True, slots=True)
 class ToolStep:
     """Один выполненный tool call внутри loop."""
@@ -30,6 +55,8 @@ class ToolStep:
     tool_call: ToolCall
     tool_result: ToolResult
     model_text: str = ""
+    description: str | None = None
+    description_source: DescriptionSource = DescriptionSource.NONE
 
     def __post_init__(self) -> None:
         if isinstance(self.iteration, bool) or not isinstance(self.iteration, int):
@@ -40,6 +67,18 @@ class ToolStep:
             raise ValueError("tool step requires ToolCall")
         if not isinstance(self.tool_result, ToolResult):
             raise ValueError("tool step requires ToolResult")
+        if self.description is not None and not isinstance(self.description, str):
+            raise ValueError("tool step description must be a string or None")
+        if not isinstance(self.description_source, DescriptionSource):
+            object.__setattr__(
+                self,
+                "description_source",
+                DescriptionSource(self.description_source),
+            )
+        if self.description_source is not DescriptionSource.NONE and (
+            self.description is None or not self.description.strip()
+        ):
+            raise ValueError("tool step description_source requires non-empty description")
 
     @property
     def call(self) -> ToolCall:
@@ -137,6 +176,8 @@ class ToolStreamEvent:
 
 
 __all__ = [
+    "DescriptionSource",
+    "ToolDescriptionSource",
     "ToolLoopError",
     "ToolLoopLimitError",
     "ToolLoopResult",
@@ -144,4 +185,5 @@ __all__ = [
     "ToolStep",
     "ToolStreamEvent",
     "ToolStreamKind",
+    "resolve_tool_step_description",
 ]

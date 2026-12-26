@@ -174,6 +174,13 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
     ),
     AxisDefinition(name="step_error", kind=AxisKind.TEXT),
     AxisDefinition(name="step_model_text", kind=AxisKind.TEXT),
+    AxisDefinition(name="step_description", kind=AxisKind.TEXT),
+    AxisDefinition(
+        name="step_description_source",
+        kind=AxisKind.CATEGORICAL,
+        strict=True,
+        values=("agent", "tool", "generator", "none"),
+    ),
     AxisDefinition(
         name="step_kind",
         kind=AxisKind.CATEGORICAL,
