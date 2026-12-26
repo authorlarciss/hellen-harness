@@ -8,9 +8,11 @@ import contextlib
 import copy
 import importlib
 import inspect
+import ipaddress
 import re
+import socket
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -67,9 +69,9 @@ def _owner_key(context: ToolContext) -> str:
     return f"{actor}:{session}"
 
 
-def _normalize_domains(raw: Sequence[str] | None) -> tuple[str, ...] | None:
+def _normalize_domains(raw: Sequence[str] | None) -> tuple[str, ...]:
     if raw is None:
-        return None
+        return ()
     patterns: list[str] = []
     for item in raw:
         if not isinstance(item, str) or not item.strip():
@@ -85,6 +87,8 @@ def _normalize_domains(raw: Sequence[str] | None) -> tuple[str, ...] | None:
 
 
 def browser_host_allowed(url: str, allowed_domains: Sequence[str] | None) -> bool:
+    if not allowed_domains:
+        return False
     try:
         parsed = urlsplit(url)
     except ValueError:
@@ -92,8 +96,6 @@ def browser_host_allowed(url: str, allowed_domains: Sequence[str] | None) -> boo
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         return False
     host = parsed.hostname.lower().rstrip(".")
-    if allowed_domains is None:
-        return True
     for pattern in allowed_domains:
         normalized = pattern.lower().rstrip(".")
         if normalized == "*" or host == normalized:
@@ -105,11 +107,108 @@ def browser_host_allowed(url: str, allowed_domains: Sequence[str] | None) -> boo
     return False
 
 
+def _forbidden_ip_reason(address: str) -> str | None:
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return "invalid IP address"
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if ip.is_loopback:
+        return "loopback"
+    if ip.is_private:
+        return "private"
+    if ip.is_link_local:
+        return "link-local"
+    if ip.is_multicast:
+        return "multicast"
+    if ip.is_unspecified:
+        return "unspecified"
+    if ip.is_reserved:
+        return "reserved"
+    if not ip.is_global:
+        return "non-global"
+    return None
+
+
+def _resolve_browser_host(
+    host: str,
+    port: int,
+    resolver: Callable[[str, int], Sequence[str]] | None,
+) -> tuple[str, ...]:
+    try:
+        literal = ipaddress.ip_address(host)
+    except ValueError:
+        literal = None
+    if literal is not None:
+        return (str(literal),)
+    if resolver is not None:
+        try:
+            resolved = tuple(str(item) for item in resolver(host, port))
+        except Exception as error:  # noqa: BLE001
+            raise BrowserPolicyError(
+                f"browser DNS resolution failed for {host!r}: {error}"
+            ) from error
+        if not resolved:
+            raise BrowserPolicyError(f"browser host {host!r} resolved to no addresses")
+        return resolved
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as error:
+        raise BrowserPolicyError(f"browser DNS resolution failed for {host!r}: {error}") from error
+    addresses: list[str] = []
+    for info in infos:
+        address = str(info[4][0])
+        if address not in addresses:
+            addresses.append(address)
+    if not addresses:
+        raise BrowserPolicyError(f"browser host {host!r} resolved to no addresses")
+    return tuple(addresses)
+
+
+def validate_browser_url(
+    url: str,
+    allowed_domains: Sequence[str] | None,
+    *,
+    allow_private: bool = False,
+    resolver: Callable[[str, int], Sequence[str]] | None = None,
+) -> tuple[str, int, tuple[str, ...]]:
+    """Validate scheme, credentials, allowlist, DNS and SSRF/private networks."""
+    try:
+        parsed = urlsplit(url)
+    except ValueError as error:
+        raise BrowserPolicyError(f"browser URL is invalid: {error}") from error
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"}:
+        raise BrowserPolicyError(f"browser URL scheme {parsed.scheme!r} is not allowed")
+    if parsed.username is not None or parsed.password is not None:
+        raise BrowserPolicyError("browser URL must not contain credentials")
+    host = parsed.hostname
+    if host is None or not host.strip():
+        raise BrowserPolicyError("browser URL requires host")
+    host = host.lower().rstrip(".")
+    if not browser_host_allowed(url, allowed_domains):
+        raise BrowserPolicyError(f"browser URL domain is not allowlisted: {url}")
+    try:
+        port = parsed.port or (443 if scheme == "https" else 80)
+    except ValueError as error:
+        raise BrowserPolicyError(f"browser URL has invalid port: {error}") from error
+    addresses = _resolve_browser_host(host, port, resolver)
+    if not allow_private:
+        for address in addresses:
+            reason = _forbidden_ip_reason(address)
+            if reason is not None:
+                raise BrowserPolicyError(f"browser SSRF denied {host!r} -> {address!r}: {reason}")
+    return host, port, addresses
+
+
 class BrowserBackend:
     """Abstract high-level browser backend for BrowserTool."""
 
-    allowed_domains: tuple[str, ...] | None = None
+    allowed_domains: tuple[str, ...] = ()
     timeout_s: float = DEFAULT_BROWSER_TIMEOUT_S
+    allow_private: bool = False
+    resolver: Callable[[str, int], Sequence[str]] | None = None
 
     async def ensure_available(self) -> None:
         return None
@@ -579,8 +678,14 @@ class PlaywrightBrowserBackend(BrowserBackend):
         timeout_s: float = DEFAULT_BROWSER_TIMEOUT_S,
         headless: bool = True,
         launch_args: Sequence[str] | None = None,
+        allow_private: bool = False,
+        resolver: Callable[[str, int], Sequence[str]] | None = None,
     ) -> None:
+        if not isinstance(allow_private, bool):
+            raise ValueError("browser allow_private must be bool")
         self.allowed_domains = _normalize_domains(allowed_domains)
+        self.allow_private = allow_private
+        self.resolver = resolver
         self.timeout_s = _validate_timeout(timeout_s, what="browser timeout_s")
         self._driver: Any
         if driver is None:
@@ -684,6 +789,12 @@ class PlaywrightBrowserBackend(BrowserBackend):
         self._driver_sessions.add(session_id)
 
     async def navigate(self, session_id: str, url: str) -> dict[str, Any]:
+        validate_browser_url(
+            url,
+            self.allowed_domains,
+            allow_private=self.allow_private,
+            resolver=self.resolver,
+        )
         await self._ensure_driver_session(session_id)
         try:
             raw = await self._call_driver("navigate", session_id, url)
@@ -692,11 +803,22 @@ class PlaywrightBrowserBackend(BrowserBackend):
         except Exception as error:  # noqa: BLE001
             raise BrowserSessionError(f"browser navigate failed: {error}") from error
         result = dict(raw) if isinstance(raw, Mapping) else {}
-        final_url = result.get("url") or url
+        final_url = str(result.get("url") or url)
+        try:
+            validate_browser_url(
+                final_url,
+                self.allowed_domains,
+                allow_private=self.allow_private,
+                resolver=self.resolver,
+            )
+        except BrowserPolicyError as error:
+            with contextlib.suppress(Exception):
+                await self.close_session(session_id)
+            raise BrowserPolicyError(f"browser.navigate redirect rejected: {error}") from error
         result.setdefault("session_id", session_id)
-        result["url"] = str(final_url)
+        result["url"] = final_url
         result.setdefault("title", "")
-        self._current_urls[session_id] = str(final_url)
+        self._current_urls[session_id] = final_url
         return result
 
     async def snapshot(
@@ -754,7 +876,20 @@ class PlaywrightBrowserBackend(BrowserBackend):
         result.setdefault("session_id", session_id)
         result.setdefault("url", self._current_urls.get(session_id, ""))
         result.setdefault("title", "")
-        self._current_urls[session_id] = str(result.get("url") or "")
+        final_url = str(result.get("url") or "")
+        if final_url:
+            try:
+                validate_browser_url(
+                    final_url,
+                    self.allowed_domains,
+                    allow_private=self.allow_private,
+                    resolver=self.resolver,
+                )
+            except BrowserPolicyError as error:
+                with contextlib.suppress(Exception):
+                    await self.close_session(session_id)
+                raise BrowserPolicyError(f"browser.click final URL rejected: {error}") from error
+            self._current_urls[session_id] = final_url
         return result
 
     async def type_text(
@@ -782,7 +917,20 @@ class PlaywrightBrowserBackend(BrowserBackend):
         result.setdefault("session_id", session_id)
         result.setdefault("url", self._current_urls.get(session_id, ""))
         result.setdefault("title", "")
-        self._current_urls[session_id] = str(result.get("url") or "")
+        final_url = str(result.get("url") or "")
+        if final_url:
+            try:
+                validate_browser_url(
+                    final_url,
+                    self.allowed_domains,
+                    allow_private=self.allow_private,
+                    resolver=self.resolver,
+                )
+            except BrowserPolicyError as error:
+                with contextlib.suppress(Exception):
+                    await self.close_session(session_id)
+                raise BrowserPolicyError(f"browser.type final URL rejected: {error}") from error
+            self._current_urls[session_id] = final_url
         return result
 
     async def read_text(
@@ -1021,14 +1169,20 @@ class BrowserTool:
         timeout_s: float = DEFAULT_BROWSER_TIMEOUT_S,
         session_ttl_s: float | None = None,
         max_sessions: int = 8,
+        allow_private: bool | None = None,
+        resolver: Callable[[str, int], Sequence[str]] | None = None,
     ) -> None:
         if backend is not None and driver is not None:
             raise ValueError("pass backend or driver, not both")
+        if allow_private is not None and not isinstance(allow_private, bool):
+            raise ValueError("browser allow_private must be bool or None")
         if backend is None:
             backend = PlaywrightBrowserBackend(
                 driver=driver,
                 allowed_domains=allowed_domains,
                 timeout_s=timeout_s,
+                allow_private=bool(allow_private) if allow_private is not None else False,
+                resolver=resolver,
             )
         self._backend: BrowserBackend = backend
         if allowed_domains is None:
@@ -1036,6 +1190,22 @@ class BrowserTool:
             if isinstance(backend_domains, Sequence) and not isinstance(backend_domains, str):
                 allowed_domains = backend_domains
         self._allowed_domains = _normalize_domains(allowed_domains)
+        backend_allow_private = getattr(backend, "allow_private", False)
+        if allow_private is None:
+            allow_private_value = bool(backend_allow_private)
+        else:
+            allow_private_value = allow_private
+        self._allow_private = allow_private_value
+        if resolver is None:
+            resolver = getattr(backend, "resolver", None)
+        self._resolver = resolver
+        if isinstance(backend, PlaywrightBrowserBackend):
+            if allowed_domains is not None:
+                backend.allowed_domains = self._allowed_domains
+            if allow_private is not None:
+                backend.allow_private = self._allow_private
+            if self._resolver is not None:
+                backend.resolver = self._resolver
         self._blob_store = blob_store
         self._timeout_s = _validate_timeout(timeout_s, what="browser timeout_s")
         if session_ttl_s is not None and (
@@ -1114,11 +1284,12 @@ class BrowserTool:
                     timeout=timeout_s,
                 )
                 output = self._normalize_action_output(session_id, raw)
-                if not self._output_url_allowed(output, state):
+                url_error = self._output_url_error(output, state)
+                if url_error is not None:
                     return self._error(
                         call,
                         "permission_denied",
-                        "browser URL is outside domain allowlist",
+                        url_error,
                         status=ToolResultStatus.OK,
                     )
                 return ToolResult(
@@ -1137,11 +1308,12 @@ class BrowserTool:
                 output = self._normalize_action_output(session_id, raw)
                 if "url" in output:
                     state.url = str(output["url"])
-                if not self._output_url_allowed(output, state):
+                url_error = self._output_url_error(output, state)
+                if url_error is not None:
                     return self._error(
                         call,
                         "permission_denied",
-                        "browser URL is outside domain allowlist",
+                        url_error,
                         status=ToolResultStatus.OK,
                     )
                 return ToolResult(
@@ -1168,11 +1340,12 @@ class BrowserTool:
                 output = self._normalize_action_output(session_id, raw)
                 if "url" in output:
                     state.url = str(output["url"])
-                if not self._output_url_allowed(output, state):
+                url_error = self._output_url_error(output, state)
+                if url_error is not None:
                     return self._error(
                         call,
                         "permission_denied",
-                        "browser URL is outside domain allowlist",
+                        url_error,
                         status=ToolResultStatus.OK,
                     )
                 return ToolResult(
@@ -1251,6 +1424,9 @@ class BrowserTool:
                 status=ToolResultStatus.OK,
             )
         except BrowserPolicyError as error:
+            with contextlib.suppress(Exception):
+                await self._backend.close_session(session_id)
+            self._sessions.pop(session_id, None)
             return self._error(
                 call,
                 "permission_denied",
@@ -1293,11 +1469,18 @@ class BrowserTool:
         if not isinstance(url, str) or not url.strip():
             raise ValueError("browser.navigate requires non-empty url")
         url = url.strip()
-        if not self._url_allowed(url):
+        try:
+            validate_browser_url(
+                url,
+                self._allowed_domains,
+                allow_private=self._allow_private,
+                resolver=self._resolver,
+            )
+        except BrowserPolicyError as error:
             return self._error(
                 call,
                 "permission_denied",
-                f"browser.navigate URL domain is not allowlisted: {url}",
+                str(error),
                 status=ToolResultStatus.OK,
             )
         raw_session = arguments.get("session_id")
@@ -1336,6 +1519,13 @@ class BrowserTool:
                 str(error),
                 status=ToolResultStatus.OK,
             )
+        except BrowserPolicyError as error:
+            return self._error(
+                call,
+                "permission_denied",
+                f"browser.navigate URL rejected: {error}",
+                status=ToolResultStatus.OK,
+            )
         except TimeoutError:
             return self._error(
                 call,
@@ -1356,13 +1546,20 @@ class BrowserTool:
         final_url = str(output.get("url") or url)
         output["url"] = final_url
         output.setdefault("title", "")
-        if not self._url_allowed(final_url):
+        try:
+            validate_browser_url(
+                final_url,
+                self._allowed_domains,
+                allow_private=self._allow_private,
+                resolver=self._resolver,
+            )
+        except BrowserPolicyError as error:
             with contextlib.suppress(Exception):
                 await self._backend.close_session(session_id)
             return self._error(
                 call,
                 "permission_denied",
-                f"browser.navigate ended on a domain outside allowlist: {final_url}",
+                f"browser.navigate redirect rejected: {error}",
                 status=ToolResultStatus.OK,
             )
         now = time.monotonic()
@@ -1508,17 +1705,25 @@ class BrowserTool:
     def _url_allowed(self, url: str) -> bool:
         return browser_host_allowed(url, self._allowed_domains)
 
-    def _output_url_allowed(
+    def _output_url_error(
         self,
         output: Mapping[str, Any],
         state: _BrowserSessionState,
-    ) -> bool:
+    ) -> str | None:
         raw_url = output.get("url")
-        if isinstance(raw_url, str) and raw_url:
-            return self._url_allowed(raw_url)
-        if state.url:
-            return self._url_allowed(state.url)
-        return True
+        candidate = raw_url if isinstance(raw_url, str) and raw_url else state.url
+        if not candidate:
+            return None
+        try:
+            validate_browser_url(
+                candidate,
+                self._allowed_domains,
+                allow_private=self._allow_private,
+                resolver=self._resolver,
+            )
+        except BrowserPolicyError as error:
+            return str(error)
+        return None
 
     @staticmethod
     def _normalize_action_output(
@@ -1595,4 +1800,5 @@ __all__ = [
     "PlaywrightBackend",
     "PlaywrightBrowserBackend",
     "browser_host_allowed",
+    "validate_browser_url",
 ]

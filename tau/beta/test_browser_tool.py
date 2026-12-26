@@ -42,6 +42,8 @@ class FakeDriver:
         self.navigate_sleep = 0.0
         self.click_sleep = 0.0
         self.final_url: str | None = None
+        self.click_url: str | None = None
+        self.type_url: str | None = None
         self.calls: list[tuple[Any, ...]] = []
         self.sessions: set[str] = set()
         self.closed_sessions: list[str] = []
@@ -100,7 +102,7 @@ class FakeDriver:
         if self.click_sleep:
             await asyncio.sleep(self.click_sleep)
         return {
-            "url": self.final_url or "https://example.com/after-click",
+            "url": self.click_url or self.final_url or "https://example.com/after-click",
             "title": "After click",
             "clicked": True,
         }
@@ -115,7 +117,7 @@ class FakeDriver:
     ) -> dict[str, Any]:
         self.calls.append(("type_text", session_id, ref, selector, text))
         return {
-            "url": self.urls.get(session_id, "https://example.com/"),
+            "url": self.type_url or self.urls.get(session_id, "https://example.com/"),
             "title": "Typed",
             "typed": len(text),
         }
@@ -206,7 +208,8 @@ def test_browser_manifest_and_domain_helper() -> None:
     assert not browser_host_allowed("https://evil.com/a", ("example.com",))
     assert not browser_host_allowed("file:///etc/passwd", ("*",))
     assert not browser_host_allowed("https://example.com/a", ())
-    assert browser_host_allowed("https://anything.test/a", None)
+    assert not browser_host_allowed("https://example.com/a", None)
+    assert browser_host_allowed("https://anything.test/a", ("*",))
 
 
 async def test_browser_actions_refs_outputs_and_screenshot_blob(tmp_path: Any) -> None:
@@ -499,3 +502,197 @@ async def test_browser_screenshot_requires_blob_store() -> None:
     assert result.ok is False
     assert result.error_code == "handler_error"
     assert "blob_store" in (result.error or "")
+
+
+async def test_browser_default_allowlist_fail_closed_and_wildcard_opt_in() -> None:
+    driver = FakeDriver()
+    default_tool = BrowserTool(driver=driver)
+    denied = await _call(
+        default_tool,
+        "browser.navigate",
+        {"session_id": "s", "url": "https://example.com/"},
+    )
+    assert denied.ok is False
+    assert denied.error_code == "permission_denied"
+    assert "allowlist" in (denied.error or "")
+    assert not any(call[0] == "navigate" for call in driver.calls)
+
+    empty_tool = BrowserTool(driver=driver, allowed_domains=())
+    empty_denied = await _call(
+        empty_tool,
+        "browser.navigate",
+        {"session_id": "s", "url": "https://example.com/"},
+    )
+    assert empty_denied.ok is False
+    assert empty_denied.error_code == "permission_denied"
+
+    wildcard_tool = BrowserTool(
+        driver=driver,
+        allowed_domains=("*",),
+        resolver=lambda host, port: ("93.184.216.34",),
+    )
+    allowed = await _call(
+        wildcard_tool,
+        "browser.navigate",
+        {"session_id": "s", "url": "https://example.com/"},
+    )
+    assert allowed.ok is True
+    assert any(call[0] == "navigate" and call[2] == "https://example.com/" for call in driver.calls)
+
+
+async def test_browser_ssrf_private_ips_dns_and_allow_private() -> None:
+    private_urls = [
+        "http://127.0.0.1/secret",
+        "http://10.0.0.5/secret",
+        "http://169.254.169.254/latest/meta-data",
+        "http://224.0.0.1/multicast",
+        "http://240.0.0.1/reserved",
+        "http://[::1]/loopback",
+    ]
+    for url in private_urls:
+        driver = FakeDriver()
+        tool = BrowserTool(driver=driver, allowed_domains=("*",))
+        result = await _call(
+            tool,
+            "browser.navigate",
+            {"session_id": "s", "url": url},
+        )
+        assert result.ok is False, url
+        assert result.error_code == "permission_denied", url
+        assert "SSRF" in (result.error or "") or "denied" in (result.error or "")
+        assert not any(call[0] == "navigate" for call in driver.calls), url
+
+    # DNS resolving an allowed public name to loopback/private is denied.
+    for address in ("127.0.0.1", "10.1.2.3", "fe80::1"):
+        driver = FakeDriver()
+
+        def private_resolver(host: str, port: int, addr: str = address) -> tuple[str, ...]:
+            return (addr,)
+
+        tool = BrowserTool(
+            driver=driver,
+            allowed_domains=("public.example",),
+            resolver=private_resolver,
+        )
+        dns_denied = await _call(
+            tool,
+            "browser.navigate",
+            {"session_id": "s", "url": "https://public.example/"},
+        )
+        assert dns_denied.ok is False
+        assert dns_denied.error_code == "permission_denied"
+        assert "SSRF" in (dns_denied.error or "")
+        assert not any(call[0] == "navigate" for call in driver.calls)
+
+    def broken_resolver(host: str, port: int) -> tuple[str, ...]:
+        raise OSError("dns down")
+
+    driver = FakeDriver()
+    dns_tool = BrowserTool(
+        driver=driver,
+        allowed_domains=("public.example",),
+        resolver=broken_resolver,
+    )
+    dns_failed = await _call(
+        dns_tool,
+        "browser.navigate",
+        {"session_id": "s", "url": "https://public.example/"},
+    )
+    assert dns_failed.ok is False
+    assert dns_failed.error_code == "permission_denied"
+    assert "DNS" in (dns_failed.error or "")
+
+    # allow_private is explicit test-only opt-in; allowlist still enforced.
+    driver = FakeDriver()
+    driver.final_url = "http://127.0.0.1:8080/landing"
+    allow_private_tool = BrowserTool(
+        driver=driver,
+        allowed_domains=("127.0.0.1",),
+        allow_private=True,
+    )
+    allowed_private = await _call(
+        allow_private_tool,
+        "browser.navigate",
+        {"session_id": "s", "url": "http://127.0.0.1:8080/start"},
+    )
+    assert allowed_private.ok is True
+    assert any(call[0] == "navigate" for call in driver.calls)
+
+    disallowed_private = await _call(
+        allow_private_tool,
+        "browser.navigate",
+        {"session_id": "s2", "url": "http://127.0.0.2/start"},
+    )
+    assert disallowed_private.ok is False
+    assert disallowed_private.error_code == "permission_denied"
+
+
+async def test_browser_redirect_and_click_type_final_url_rechecked() -> None:
+    # Redirect from allowed public host to private/link-local is rejected.
+    driver = FakeDriver()
+    driver.final_url = "http://169.254.169.254/latest/meta-data"
+    tool = BrowserTool(
+        driver=driver,
+        allowed_domains=("example.com",),
+        resolver=lambda host, port: ("93.184.216.34",),
+    )
+    redirect = await _call(
+        tool,
+        "browser.navigate",
+        {"session_id": "r", "url": "https://example.com/start"},
+    )
+    assert redirect.ok is False
+    assert redirect.error_code == "permission_denied"
+    assert "redirect" in (redirect.error or "") or "SSRF" in (redirect.error or "")
+    assert "r" in driver.closed_sessions
+    assert "r" not in tool.sessions
+
+    # Click/type that land outside allowlist or private network are rejected.
+    driver2 = FakeDriver()
+    tool2 = BrowserTool(
+        driver=driver2,
+        allowed_domains=("example.com",),
+        resolver=lambda host, port: ("93.184.216.34",),
+    )
+    ctx = _ctx()
+    nav = await _call(
+        tool2,
+        "browser.navigate",
+        {"session_id": "s", "url": "https://example.com/"},
+        ctx=ctx,
+    )
+    assert nav.ok is True
+    driver2.click_url = "https://evil.com/after-click"
+    click = await _call(
+        tool2,
+        "browser.click",
+        {"session_id": "s", "ref": "e1"},
+        ctx=ctx,
+    )
+    assert click.ok is False
+    assert click.error_code == "permission_denied"
+    assert "allowlist" in (click.error or "")
+
+    driver3 = FakeDriver()
+    tool3 = BrowserTool(
+        driver=driver3,
+        allowed_domains=("*",),
+        resolver=lambda host, port: ("93.184.216.34",),
+    )
+    nav3 = await _call(
+        tool3,
+        "browser.navigate",
+        {"session_id": "s", "url": "https://example.com/"},
+        ctx=ctx,
+    )
+    assert nav3.ok is True
+    driver3.type_url = "http://127.0.0.1/internal"
+    typed = await _call(
+        tool3,
+        "browser.type",
+        {"session_id": "s", "ref": "e1", "text": "x"},
+        ctx=ctx,
+    )
+    assert typed.ok is False
+    assert typed.error_code == "permission_denied"
+    assert "SSRF" in (typed.error or "")

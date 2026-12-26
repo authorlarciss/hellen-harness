@@ -65,6 +65,7 @@ from hellen_harness.beta.public.browser import (
     PlaywrightBrowserBackend as PlaywrightBrowserBackend,
 )
 from hellen_harness.beta.public.browser import browser_host_allowed as browser_host_allowed
+from hellen_harness.beta.public.browser import validate_browser_url as validate_browser_url
 from hellen_harness.beta.public.builtin_tools import ArchiveTool as ArchiveTool
 from hellen_harness.beta.public.builtin_tools import ImageEditTool as ImageEditTool
 from hellen_harness.beta.public.builtin_tools import ImageReadTool as ImageReadTool
@@ -204,6 +205,7 @@ from hellen_harness.delta.public import HttpModelProvider as HttpModelProvider
 
 __all__ = [
     "browser_host_allowed",
+    "validate_browser_url",
     "PlaywrightBackend",
     "PlaywrightBrowserBackend",
     "DEFAULT_BROWSER_TIMEOUT_S",
