@@ -11,7 +11,7 @@ import contextlib
 import inspect
 import json
 import math
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from dataclasses import replace
 from typing import Any, cast
 
@@ -54,6 +54,20 @@ from hellen_harness.psi.contracts.alpha import (
     normalize_tool_call_description,
     resolve_tool_step_description,
 )
+
+ToolSpillRef = str | Mapping[str, Any]
+ToolSpillSink = Callable[..., ToolSpillRef | Awaitable[ToolSpillRef]]
+
+
+def _json_safe_spill_ref(ref: Any) -> Any:
+    if isinstance(ref, str):
+        return ref
+    if isinstance(ref, Mapping):
+        try:
+            return json.loads(json.dumps(dict(ref), ensure_ascii=False, default=str))
+        except (TypeError, ValueError):
+            return {str(key): str(value) for key, value in ref.items()}
+    return ref
 
 
 def _validate_positive_int(value: int, *, what: str) -> int:
@@ -180,9 +194,13 @@ class ToolLoop:
         max_result_tokens: int | None = DEFAULT_MAX_RESULT_TOKENS,
         input_source: object | None = None,
         pending_inputs: object | None = None,
+        spill_sink: ToolSpillSink | Any | None = None,
+        spill_provider: ToolSpillSink | Any | None = None,
     ) -> None:
         if input_source is not None and pending_inputs is not None:
             raise ValueError("pass input_source or pending_inputs, not both")
+        if spill_sink is not None and spill_provider is not None:
+            raise ValueError("pass spill_sink or spill_provider, not both")
         self._model = model
         self._dispatcher = (
             dispatcher if isinstance(dispatcher, ToolDispatcher) else ToolDispatcher(dispatcher)
@@ -192,6 +210,7 @@ class ToolLoop:
         self._description_generator = description_generator
         self._max_result_tokens = _validate_max_result_tokens(max_result_tokens)
         self._input_source = input_source if input_source is not None else pending_inputs
+        self._spill_sink: Any | None = spill_sink if spill_sink is not None else spill_provider
 
     @property
     def model(self) -> IModelProvider:
@@ -220,6 +239,80 @@ class ToolLoop:
     @property
     def pending_inputs(self) -> object | None:
         return self._input_source
+
+    @property
+    def spill_sink(self) -> Any | None:
+        return self._spill_sink
+
+    @property
+    def spill_provider(self) -> Any | None:
+        return self._spill_sink
+
+    @staticmethod
+    def _spill_callable(sink: Any) -> Callable[..., Any]:
+        if callable(sink):
+            return cast(Callable[..., Any], sink)
+        for name in ("spill", "store", "record", "put", "save", "provide", "save_artifact"):
+            method = getattr(sink, name, None)
+            if callable(method):
+                return cast(Callable[..., Any], method)
+        raise TypeError("spill sink/provider is not callable and has no spill method")
+
+    @staticmethod
+    def _call_spill(
+        fn: Callable[..., Any],
+        result: ToolResult,
+    ) -> Any:
+        try:
+            signature = inspect.signature(fn)
+        except (TypeError, ValueError):
+            return fn(result)
+        positional = [
+            parameter
+            for parameter in signature.parameters.values()
+            if parameter.kind in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD)
+        ]
+        has_varargs = any(
+            parameter.kind is parameter.VAR_POSITIONAL
+            for parameter in signature.parameters.values()
+        )
+        if has_varargs or len(positional) >= 2:
+            return fn(result, result.output)
+        if len(positional) == 1:
+            name = positional[0].name.lower()
+            if (
+                any(token in name for token in ("output", "payload", "value", "data", "content"))
+                and "result" not in name
+            ):
+                return fn(result.output)
+            return fn(result)
+        return fn()
+
+    async def _spill_truncated_result(
+        self,
+        result: ToolResult,
+    ) -> tuple[Any | None, str | None]:
+        sink = self._spill_sink
+        if sink is None:
+            return None, None
+        try:
+            fn = self._spill_callable(sink)
+            raw = self._call_spill(fn, result)
+            value = await _maybe_await(raw)
+            if isinstance(value, str):
+                if not value.strip():
+                    return None, "spill sink returned empty ref"
+                return value, None
+            if isinstance(value, Mapping):
+                normalized = dict(value)
+                if not normalized:
+                    return None, "spill sink returned empty ref mapping"
+                return normalized, None
+            if value is None:
+                return None, "spill sink returned None"
+            raise TypeError("spill sink must return ref string or mapping")
+        except Exception as error:  # noqa: BLE001 - spill is best-effort
+            return None, str(error) or error.__class__.__name__
 
     async def _estimate_tokens(self, text: str) -> int:
         counter = getattr(self._model, "count_tokens", None)
@@ -264,20 +357,55 @@ class ToolLoop:
             return result
         budget = max(1, limit - reserve)
 
-        def encode_wrapper(preview: str) -> str:
+        spill_fields: dict[str, Any] = {}
+        if self._spill_sink is not None:
+            spill_ref, spill_error = await self._spill_truncated_result(result)
+            if spill_error is not None:
+                spill_fields = {
+                    "spill_failed": True,
+                    "spill_error": spill_error[:500],
+                }
+            elif spill_ref is not None:
+                safe_ref = _json_safe_spill_ref(spill_ref)
+                spill_fields = {
+                    "spill_ref": safe_ref,
+                    "spill": safe_ref,
+                }
+
+        def wrapper_payload(
+            preview: str,
+            fields: Mapping[str, Any],
+        ) -> dict[str, Any]:
+            payload: dict[str, Any] = {
+                "truncated": True,
+                "original_chars": len(raw),
+                "preview": preview,
+            }
+            if fields:
+                payload.update(fields)
+            return payload
+
+        def encode_wrapper(
+            preview: str,
+            fields: Mapping[str, Any] | None = None,
+        ) -> str:
+            active_fields = spill_fields if fields is None else fields
             return json.dumps(
-                {
-                    "truncated": True,
-                    "original_chars": len(raw),
-                    "preview": preview,
-                },
+                wrapper_payload(preview, active_fields),
                 ensure_ascii=False,
                 sort_keys=True,
                 default=str,
             )
 
         if await self._estimate_tokens(encode_wrapper("")) > budget:
-            return replace(result, output={"truncated": True})
+            if spill_fields:
+                compact = {"spill_failed": True, "spill_error": "spill budget exceeded"}
+                if await self._estimate_tokens(encode_wrapper("", compact)) <= budget:
+                    spill_fields = compact
+                else:
+                    spill_fields = {}
+            if await self._estimate_tokens(encode_wrapper("")) > budget:
+                return replace(result, output={"truncated": True})
         low = 0
         high = len(raw)
         best = 0
@@ -295,11 +423,7 @@ class ToolLoop:
                 preview = with_ellipsis
         return replace(
             result,
-            output={
-                "truncated": True,
-                "original_chars": len(raw),
-                "preview": preview,
-            },
+            output=wrapper_payload(preview, spill_fields),
         )
 
     def _context_for_request(
@@ -1203,4 +1327,14 @@ class ToolLoop:
         return raw
 
 
-__all__ = ["DEFAULT_MAX_RESULT_TOKENS", "ToolLoop"]
+SpillRef = ToolSpillRef
+SpillSink = ToolSpillSink
+
+__all__ = [
+    "DEFAULT_MAX_RESULT_TOKENS",
+    "SpillRef",
+    "SpillSink",
+    "ToolLoop",
+    "ToolSpillRef",
+    "ToolSpillSink",
+]

@@ -244,7 +244,11 @@ from hellen_harness.beta.public.tool_description import (
 from hellen_harness.beta.public.tool_loop import (
     DEFAULT_MAX_RESULT_TOKENS as DEFAULT_MAX_RESULT_TOKENS,
 )
+from hellen_harness.beta.public.tool_loop import SpillRef as SpillRef
+from hellen_harness.beta.public.tool_loop import SpillSink as SpillSink
 from hellen_harness.beta.public.tool_loop import ToolLoop as ToolLoop
+from hellen_harness.beta.public.tool_loop import ToolSpillRef as ToolSpillRef
+from hellen_harness.beta.public.tool_loop import ToolSpillSink as ToolSpillSink
 from hellen_harness.beta.public.tool_quota import ToolQuotaDecision as ToolQuotaDecision
 from hellen_harness.beta.public.tool_quota import ToolQuotaLease as ToolQuotaLease
 from hellen_harness.beta.public.tool_quota import ToolQuotaPolicy as ToolQuotaPolicy
@@ -526,6 +530,10 @@ __all__ = [
     "ArchiveTool",
     "WorkspaceTool",
     "ToolLoop",
+    "SpillRef",
+    "SpillSink",
+    "ToolSpillRef",
+    "ToolSpillSink",
     "KIND_SUMMARY",
     "SUMMARY_AXES",
     "SummaryRepository",
