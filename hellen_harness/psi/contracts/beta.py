@@ -86,6 +86,19 @@ from hellen_harness.beta.public.compactions import (
 from hellen_harness.beta.public.compactions import (
     CompactionCheckpointRepository as CompactionCheckpointRepository,
 )
+from hellen_harness.beta.public.dyn_generator import (
+    DEFAULT_DYN_GENERATOR_TIMEOUT_S as DEFAULT_DYN_GENERATOR_TIMEOUT_S,
+)
+from hellen_harness.beta.public.dyn_generator import (
+    DynSummaryGeneratorError as DynSummaryGeneratorError,
+)
+from hellen_harness.beta.public.dyn_generator import (
+    DynSummaryTimeoutError as DynSummaryTimeoutError,
+)
+from hellen_harness.beta.public.dyn_generator import generate_dyn_summary as generate_dyn_summary
+from hellen_harness.beta.public.dyn_generator import (
+    parse_dyn_summary_draft as parse_dyn_summary_draft,
+)
 from hellen_harness.beta.public.grants import (
     ApprovalDenyCache as ApprovalDenyCache,
 )
@@ -265,6 +278,9 @@ from hellen_harness.beta.public.web_tools import WebSearchError as WebSearchErro
 from hellen_harness.beta.public.web_tools import WebSearchTool as WebSearchTool
 from hellen_harness.delta.public import ForgeImageBackend as ForgeImageBackend
 from hellen_harness.delta.public import HttpModelProvider as HttpModelProvider
+from hellen_harness.psi.contracts.alpha import (
+    AUTO_DYN_SUMMARY_STATUSES as AUTO_DYN_SUMMARY_STATUSES,
+)
 from hellen_harness.psi.contracts.alpha import CompactionCheckpoint as CompactionCheckpoint
 from hellen_harness.psi.contracts.alpha import (
     CompactionCheckpointStatus as CompactionCheckpointStatus,
@@ -273,6 +289,10 @@ from hellen_harness.psi.contracts.alpha import CompactionId as CompactionId
 from hellen_harness.psi.contracts.alpha import CompactionStatus as CompactionStatus
 from hellen_harness.psi.contracts.alpha import DescriptionSource as DescriptionSource
 from hellen_harness.psi.contracts.alpha import DynOwner as DynOwner
+from hellen_harness.psi.contracts.alpha import DynSummaryDraft as DynSummaryDraft
+from hellen_harness.psi.contracts.alpha import DynSummaryGenerator as DynSummaryGenerator
+from hellen_harness.psi.contracts.alpha import DynSummaryResult as DynSummaryResult
+from hellen_harness.psi.contracts.alpha import GeneratedDynSummary as GeneratedDynSummary
 from hellen_harness.psi.contracts.alpha import InputStep as InputStep
 from hellen_harness.psi.contracts.alpha import Participant as Participant
 from hellen_harness.psi.contracts.alpha import ParticipantDisabledError as ParticipantDisabledError
@@ -291,6 +311,16 @@ from hellen_harness.psi.contracts.alpha import UserInputStatus as UserInputStatu
 from hellen_harness.psi.contracts.alpha import UserInputStep as UserInputStep
 
 __all__ = [
+    "GeneratedDynSummary",
+    "DynSummaryResult",
+    "DynSummaryGenerator",
+    "DynSummaryDraft",
+    "AUTO_DYN_SUMMARY_STATUSES",
+    "parse_dyn_summary_draft",
+    "generate_dyn_summary",
+    "DynSummaryTimeoutError",
+    "DynSummaryGeneratorError",
+    "DEFAULT_DYN_GENERATOR_TIMEOUT_S",
     "context_session_id",
     "context_owner",
     "ShellJobsTool",

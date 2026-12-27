@@ -53,6 +53,7 @@ from hellen_harness.beta.public.tools import ToolAuditSink, ToolDispatcher, Tool
 from hellen_harness.beta.public.usage import UsageRepository
 from hellen_harness.delta.public import AgentResolver, IResponder, ISessionLeaseBackend
 from hellen_harness.psi.contracts.alpha import (
+    DynSummaryGenerator,
     ImageBackend,
     IModelProvider,
     ParticipantInvocation,
@@ -87,6 +88,12 @@ async def build_runtime(
     shell_root: Path | str | None = None,
     job_manager: JobManager | None = None,
     sandbox: SandboxBackend | None = None,
+    dyn_generator: DynSummaryGenerator | Callable[..., Any] | None = None,
+    dyn_summary_generator: DynSummaryGenerator | Callable[..., Any] | None = None,
+    dyn_generator_timeout_s: float | None = None,
+    dyn_generator_timeout: float | None = None,
+    dyn_summary_timeout_s: float | None = None,
+    dyn_summary_generator_timeout_s: float | None = None,
     mcp_adapters: Sequence[McpToolAdapter] = (),
     browser_tool: BrowserTool | None = None,
     max_agent_depth: int | None = DEFAULT_MAX_AGENT_DEPTH,
@@ -299,6 +306,12 @@ async def build_runtime(
         clock=clock,
         tool_loop=tool_loop,
         compactions=compactions,
+        dyn_generator=dyn_generator,
+        dyn_summary_generator=dyn_summary_generator,
+        dyn_generator_timeout_s=dyn_generator_timeout_s,
+        dyn_generator_timeout=dyn_generator_timeout,
+        dyn_summary_timeout_s=dyn_summary_timeout_s,
+        dyn_summary_generator_timeout_s=dyn_summary_generator_timeout_s,
     )
     orchestrator = AgentOrchestrator(
         sessions,
@@ -328,6 +341,7 @@ async def build_runtime(
         tool_registry=tool_registry,
         tool_loop=tool_loop,
         compactions=compactions,
+        dyn_generator=sessions.dyn_generator,
     )
 
 

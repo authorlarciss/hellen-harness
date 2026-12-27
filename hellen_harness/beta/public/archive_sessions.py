@@ -50,6 +50,7 @@ from hellen_harness.psi.contracts.alpha import (
     SessionProfile,
     Step,
     StepKind,
+    TokenUsage,
     ToolCall,
     ToolResult,
     ToolResultStatus,
@@ -1479,6 +1480,18 @@ class ArchiveSessionStore:
             facets["hellen.agent.summary_dyn_parent"] = (
                 ReferenceValue(target=EntityId(str(dyn.dyn_parent))),
             )
+        if dyn.source is not None:
+            facets["hellen.agent.summary_source"] = (TextValue(value=dyn.source),)
+        if dyn.usage is not None:
+            facets["hellen.agent.summary_usage_prompt_tokens"] = (
+                MeasurableValue(value=float(dyn.usage.prompt_tokens)),
+            )
+            facets["hellen.agent.summary_usage_completion_tokens"] = (
+                MeasurableValue(value=float(dyn.usage.completion_tokens)),
+            )
+            facets["hellen.agent.summary_usage_total_tokens"] = (
+                MeasurableValue(value=float(dyn.usage.total_tokens)),
+            )
         return Entity(
             id=EntityId(str(dyn.id)),
             kind=SUMMARY_KIND,
@@ -1513,6 +1526,22 @@ class ArchiveSessionStore:
             owner = DynOwner(owner_text)
         except ValueError as error:
             raise ArchiveSessionStoreError(f"dyn {entity.id!r}: invalid owner") from error
+        source = _text(entity, "hellen.agent.summary_source")
+        usage: TokenUsage | None = None
+        prompt_tokens = _number(entity, "hellen.agent.summary_usage_prompt_tokens")
+        completion_tokens = _number(entity, "hellen.agent.summary_usage_completion_tokens")
+        total_tokens = _number(entity, "hellen.agent.summary_usage_total_tokens")
+        if prompt_tokens is not None or completion_tokens is not None or total_tokens is not None:
+            prompt_value = prompt_tokens or 0
+            completion_value = completion_tokens or 0
+            total_value = (
+                total_tokens if total_tokens is not None else (prompt_value + completion_value)
+            )
+            usage = TokenUsage(
+                prompt_tokens=prompt_value,
+                completion_tokens=completion_value,
+                total_tokens=total_value,
+            )
         return DynTurn(
             id=DynId(str(entity.id)),
             session_id=SessionId(session_text),
@@ -1536,6 +1565,8 @@ class ArchiveSessionStore:
             end_turn_id=TurnId(end_text) if end_text is not None else TurnId(static_text),
             status=status,
             owner=owner,
+            source=source,
+            usage=usage,
         )
 
 

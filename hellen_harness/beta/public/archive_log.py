@@ -40,6 +40,7 @@ from hellen_harness.psi.contracts.alpha import (
     SessionId,
     Step,
     StepKind,
+    TokenUsage,
     Turn,
     TurnAuthor,
     TurnId,
@@ -474,6 +475,8 @@ class ArchiveSessionLog:
         status: DynStatus | str = DynStatus.ACTIVE,
         supersedes: DynId | str | None = None,
         owner: DynOwner | str | None = None,
+        source: str | None = None,
+        usage: TokenUsage | None = None,
     ) -> DynTurn:
         self._require_lease(session_id, client_id)
         session = await self.session(session_id)
@@ -574,6 +577,8 @@ class ArchiveSessionLog:
             end_turn_id=end_id,
             status=resolved_status,
             owner=resolved_owner,
+            source=source,
+            usage=usage,
         )
         return await self._store.append_dyn(dyn)
 

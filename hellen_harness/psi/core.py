@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -37,6 +37,7 @@ from hellen_harness.psi.contracts.alpha import (
     ContextMode,
     ContextSettings,
     DynOwner,
+    DynSummaryGenerator,
     DynTurn,
     Participant,
     ParticipantStatus,
@@ -76,6 +77,7 @@ class AgentRuntime:
     tool_registry: ToolRegistry | None = None
     tool_loop: ToolLoop | None = None
     compactions: CompactionCheckpointRepository | None = None
+    dyn_generator: DynSummaryGenerator | Callable[..., Any] | None = None
 
     async def put_role(self, spec: RoleSpec) -> Entity:
         return await self.roles.put_role(spec)

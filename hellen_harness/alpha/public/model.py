@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, Any, ClassVar, NewType
 from hellen_alphabet.psi.contracts.alpha import Address, Kind
 from hellen_storage.psi.contracts.alpha import BlobRef
 
+from hellen_harness.alpha.public.usage import TokenUsage
+
 if TYPE_CHECKING:
     from hellen_harness.alpha.public.identity import SessionProfile
 
@@ -540,6 +542,8 @@ class DynTurn:
     end_turn_id: TurnId | None = None
     status: DynStatus = DynStatus.ACTIVE
     owner: DynOwner = DynOwner.SHARED
+    source: str | None = None
+    usage: TokenUsage | None = None
 
     def __post_init__(self) -> None:
         for name, value in (
@@ -587,6 +591,12 @@ class DynTurn:
                 object.__setattr__(self, "owner", DynOwner(self.owner))
             except ValueError as error:
                 raise ValueError(f"invalid dyn owner: {self.owner!r}") from error
+        if self.source is not None and (
+            not isinstance(self.source, str) or not self.source.strip()
+        ):
+            raise ValueError("dyn source must be non-empty string or None")
+        if self.usage is not None and not isinstance(self.usage, TokenUsage):
+            raise ValueError("dyn usage must be TokenUsage or None")
 
     @property
     def start_turn(self) -> TurnId:

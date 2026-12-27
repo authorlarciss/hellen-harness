@@ -113,6 +113,13 @@ from hellen_harness.alpha.public import (
     resolve_tool_step_description as resolve_tool_step_description,
 )
 from hellen_harness.alpha.public import serialize_blocks as serialize_blocks
+from hellen_harness.alpha.public.dyn_generator import (
+    AUTO_DYN_SUMMARY_STATUSES as AUTO_DYN_SUMMARY_STATUSES,
+)
+from hellen_harness.alpha.public.dyn_generator import DynSummaryDraft as DynSummaryDraft
+from hellen_harness.alpha.public.dyn_generator import DynSummaryGenerator as DynSummaryGenerator
+from hellen_harness.alpha.public.dyn_generator import DynSummaryResult as DynSummaryResult
+from hellen_harness.alpha.public.dyn_generator import GeneratedDynSummary as GeneratedDynSummary
 from hellen_harness.alpha.public.model import AGENT_TURN_STATUSES as AGENT_TURN_STATUSES
 from hellen_harness.alpha.public.model import ATTACHMENT as ATTACHMENT
 from hellen_harness.alpha.public.model import BUILTIN_KINDS as BUILTIN_KINDS
@@ -193,6 +200,11 @@ from hellen_harness.alpha.public.participant_invoke import (
 from hellen_harness.alpha.public.participant_invoke import ParticipantInvoker as ParticipantInvoker
 
 __all__ = [
+    "GeneratedDynSummary",
+    "DynSummaryResult",
+    "DynSummaryGenerator",
+    "DynSummaryDraft",
+    "AUTO_DYN_SUMMARY_STATUSES",
     "CompactionId",
     "COMPACTION_APPLICABLE_STATUSES",
     "CompactionStatus",

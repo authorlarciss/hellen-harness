@@ -30,6 +30,13 @@ from hellen_harness.alpha.public.content_blocks import build_blocks as build_blo
 from hellen_harness.alpha.public.content_blocks import deserialize_blocks as deserialize_blocks
 from hellen_harness.alpha.public.content_blocks import serialize_blocks as serialize_blocks
 from hellen_harness.alpha.public.context import ContextSettings as ContextSettings
+from hellen_harness.alpha.public.dyn_generator import (
+    AUTO_DYN_SUMMARY_STATUSES as AUTO_DYN_SUMMARY_STATUSES,
+)
+from hellen_harness.alpha.public.dyn_generator import DynSummaryDraft as DynSummaryDraft
+from hellen_harness.alpha.public.dyn_generator import DynSummaryGenerator as DynSummaryGenerator
+from hellen_harness.alpha.public.dyn_generator import DynSummaryResult as DynSummaryResult
+from hellen_harness.alpha.public.dyn_generator import GeneratedDynSummary as GeneratedDynSummary
 from hellen_harness.alpha.public.errors import AgentError as AgentError
 from hellen_harness.alpha.public.errors import ApprovalRequiredError as ApprovalRequiredError
 from hellen_harness.alpha.public.errors import BudgetExceededError as BudgetExceededError
@@ -147,6 +154,11 @@ from hellen_harness.alpha.public.web import WebSearchItem as WebSearchItem
 from hellen_harness.alpha.public.web import WebSearchProvider as WebSearchProvider
 
 __all__ = [
+    "GeneratedDynSummary",
+    "DynSummaryResult",
+    "DynSummaryGenerator",
+    "DynSummaryDraft",
+    "AUTO_DYN_SUMMARY_STATUSES",
     "CompactionId",
     "COMPACTION_APPLICABLE_STATUSES",
     "CompactionStatus",

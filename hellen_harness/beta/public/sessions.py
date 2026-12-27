@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import math
 import os
 import socket
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
@@ -18,6 +20,10 @@ from hellen_harness.beta.public.approvals import ApprovalRepository
 from hellen_harness.beta.public.compactions import CompactionCheckpointRepository
 from hellen_harness.beta.public.context import assemble_prompt
 from hellen_harness.beta.public.context_config import ContextConfigRepository
+from hellen_harness.beta.public.dyn_generator import (
+    DEFAULT_DYN_GENERATOR_TIMEOUT_S,
+    generate_dyn_summary,
+)
 from hellen_harness.beta.public.history import active_pins, effects_from, line, turns_from
 from hellen_harness.beta.public.identity import profile_from_entity, role_from_entity
 from hellen_harness.beta.public.line_state import LineStateRepository
@@ -47,8 +53,10 @@ from hellen_harness.psi.contracts.alpha import (
     DynId,
     DynOwner,
     DynStatus,
+    DynSummaryGenerator,
     DynTurn,
     Effect,
+    FinishReason,
     Participant,
     ParticipantDisabledError,
     ParticipantKind,
@@ -72,6 +80,7 @@ from hellen_harness.psi.contracts.alpha import (
     StreamKind,
     Summary,
     TextBlock,
+    TokenUsage,
     ToolCallBlock,
     ToolContext,
     ToolLoopResult,
@@ -82,6 +91,7 @@ from hellen_harness.psi.contracts.alpha import (
     TurnAuthor,
     TurnId,
     TurnKind,
+    TurnStatus,
     UnknownSessionError,
     UserInputStep,
 )
@@ -238,6 +248,12 @@ class SessionService:
         heartbeat_interval_s: float = 60.0,
         tool_loop: ToolLoop | None = None,
         compactions: CompactionCheckpointRepository | None = None,
+        dyn_generator: DynSummaryGenerator | Callable[..., Any] | None = None,
+        dyn_summary_generator: DynSummaryGenerator | Callable[..., Any] | None = None,
+        dyn_generator_timeout_s: float | None = None,
+        dyn_generator_timeout: float | None = None,
+        dyn_summary_timeout_s: float | None = None,
+        dyn_summary_generator_timeout_s: float | None = None,
     ) -> None:
         self._log = log
         self._roles = roles
@@ -255,6 +271,41 @@ class SessionService:
         self._heartbeat_interval_s = heartbeat_interval_s
         self._tool_loop = tool_loop
         self._compactions = compactions
+        generator_values = [
+            value for value in (dyn_generator, dyn_summary_generator) if value is not None
+        ]
+        if len(generator_values) == 2 and generator_values[0] is not generator_values[1]:
+            raise ValueError("pass dyn_generator or dyn_summary_generator, not both")
+        self._dyn_generator = generator_values[0] if generator_values else None
+        timeout_values = [
+            value
+            for value in (
+                dyn_generator_timeout_s,
+                dyn_generator_timeout,
+                dyn_summary_timeout_s,
+                dyn_summary_generator_timeout_s,
+            )
+            if value is not None
+        ]
+        if len(set(timeout_values)) > 1:
+            raise ValueError("conflicting dyn generator timeout values")
+        timeout_value = timeout_values[0] if timeout_values else DEFAULT_DYN_GENERATOR_TIMEOUT_S
+        if (
+            isinstance(timeout_value, bool)
+            or not isinstance(timeout_value, (int, float))
+            or not math.isfinite(timeout_value)
+            or timeout_value <= 0
+        ):
+            raise ValueError("dyn generator timeout must be a positive finite number")
+        self._dyn_generator_timeout_s = float(timeout_value)
+
+    @property
+    def dyn_generator(self) -> DynSummaryGenerator | Callable[..., Any] | None:
+        return self._dyn_generator
+
+    @property
+    def dyn_generator_timeout_s(self) -> float:
+        return self._dyn_generator_timeout_s
 
     async def _load_compactions(
         self,
@@ -474,6 +525,115 @@ class SessionService:
             await self._approvals.consume(approval_id)
         return created
 
+    @staticmethod
+    def _auto_summary_owner(
+        user_turn: Turn,
+        agent_turn: Turn,
+        participant_owner: DynOwner | None,
+    ) -> DynOwner:
+        if not agent_turn.owner.is_shared:
+            return agent_turn.owner
+        if not user_turn.owner.is_shared:
+            return user_turn.owner
+        if participant_owner is not None:
+            return participant_owner
+        return DynOwner.SHARED
+
+    async def _maybe_generate_dyn_summary(
+        self,
+        session: Session,
+        user_turn: Turn,
+        agent_turn: Turn,
+        *,
+        owner: DynOwner,
+        client_id: ClientId,
+    ) -> DynTurn | None:
+        generator = self._dyn_generator
+        if generator is None:
+            return None
+        if session.context_mode is ContextMode.STATIC:
+            return None
+        if user_turn.status is not TurnStatus.COMPLETE:
+            return None
+        if agent_turn.status is not TurnStatus.COMPLETE:
+            return None
+        if agent_turn.finish_reason not in {None, FinishReason.STOP}:
+            return None
+        if agent_turn.parent_id != user_turn.id:
+            return None
+        if not (user_turn.owner.is_shared or user_turn.owner == owner) or not (
+            agent_turn.owner.is_shared or agent_turn.owner == owner
+        ):
+            return None
+        start_id = user_turn.id
+        end_id = agent_turn.id
+        try:
+            records = await self._log.read(session.id)
+            all_turns = turns_from(records, session.id)
+            owner_turns = tuple(
+                turn for turn in all_turns if turn.owner.is_shared or turn.owner == owner
+            )
+            positions = {turn.id: index for index, turn in enumerate(owner_turns)}
+            start_pos = positions.get(start_id)
+            end_pos = positions.get(end_id)
+            if start_pos is None or end_pos is None or start_pos > end_pos:
+                return None
+            new_positions = set(range(start_pos, end_pos + 1))
+            existing = await self._log.dyn(session.id, owner=owner)
+            overlapping: list[DynTurn] = []
+            for item in existing:
+                if item.start_turn == start_id and item.end_turn == end_id:
+                    return None
+                item_start = positions.get(item.start_turn)
+                item_end = positions.get(item.end_turn)
+                if item_start is not None and item_end is not None:
+                    item_positions = set(
+                        range(min(item_start, item_end), max(item_start, item_end) + 1)
+                    )
+                else:
+                    item_positions = set(range(item.covers_from, item.covers_to + 1))
+                if new_positions & item_positions:
+                    overlapping.append(item)
+            supersedes: DynId | None = None
+            if overlapping:
+                if any(item.source is None for item in overlapping):
+                    return None
+                if len(overlapping) != 1:
+                    return None
+                supersedes = overlapping[0].id
+            draft = await generate_dyn_summary(
+                generator,
+                session,
+                (start_id, end_id),
+                owner,
+                timeout_s=self._dyn_generator_timeout_s,
+            )
+            source = draft.source or "auto"
+            now = self._clock()
+            dyn = await self._log.write_dyn(
+                session.id,
+                start_turn=start_id,
+                end_turn=end_id,
+                text=draft.text,
+                client_id=client_id,
+                now=now,
+                status=draft.status,
+                supersedes=supersedes,
+                owner=owner,
+                source=source,
+                usage=draft.usage,
+            )
+            if draft.usage is not None:
+                with contextlib.suppress(Exception):
+                    await self._usage.record(
+                        session.id,
+                        agent_turn.id,
+                        draft.usage,
+                    )
+            return dyn
+        except Exception:
+            return None
+
     async def _generate(
         self,
         session: Session,
@@ -685,6 +845,17 @@ class SessionService:
                 approval_id=approval_id,
             )
             await self._line_state.set(session_id, agent_turn.id)
+            await self._maybe_generate_dyn_summary(
+                session,
+                new_user,
+                agent_turn,
+                owner=self._auto_summary_owner(
+                    new_user,
+                    agent_turn,
+                    None,
+                ),
+                client_id=client_id,
+            )
         return ChatResult(
             user_turn=new_user,
             agent_turn=agent_turn,
@@ -798,6 +969,17 @@ class SessionService:
                 exchange_id=resolved_exchange if is_participant else None,
             )
             await self._line_state.set(session_id, agent_turn.id)
+            await self._maybe_generate_dyn_summary(
+                session,
+                user_turn,
+                agent_turn,
+                owner=self._auto_summary_owner(
+                    user_turn,
+                    agent_turn,
+                    participant_owner,
+                ),
+                client_id=client_id,
+            )
         return ChatResult(
             user_turn=user_turn,
             agent_turn=agent_turn,
@@ -1007,6 +1189,17 @@ class SessionService:
             if usage is not None:
                 await self._usage.record(session_id, agent_turn.id, usage)
             await self._line_state.set(session_id, agent_turn.id)
+            await self._maybe_generate_dyn_summary(
+                session,
+                user_turn,
+                agent_turn,
+                owner=self._auto_summary_owner(
+                    user_turn,
+                    agent_turn,
+                    participant_owner,
+                ),
+                client_id=client_id,
+            )
 
         return ChatResult(
             user_turn=user_turn,
@@ -1265,6 +1458,17 @@ class SessionService:
             if usage is not None:
                 await self._usage.record(session_id, agent_turn.id, usage)
             await self._line_state.set(session_id, agent_turn.id)
+            await self._maybe_generate_dyn_summary(
+                session,
+                user_turn,
+                agent_turn,
+                owner=self._auto_summary_owner(
+                    user_turn,
+                    agent_turn,
+                    participant_owner,
+                ),
+                client_id=client_id,
+            )
             yield StreamEvent(
                 StreamKind.DONE,
                 turn=agent_turn,
@@ -1593,6 +1797,8 @@ class SessionService:
         status: DynStatus | str = DynStatus.ACTIVE,
         supersedes: DynId | str | None = None,
         owner: DynOwner | str | None = None,
+        source: str | None = None,
+        usage: TokenUsage | None = None,
     ) -> DynTurn:
         """Записать agent-выжимку турна или range; static-сессия отвергается."""
         if text is None or not text.strip():
@@ -1636,6 +1842,8 @@ class SessionService:
                     status=status,
                     supersedes=supersedes,
                     owner=owner,
+                    source=source,
+                    usage=usage,
                 )
             else:
                 dyn = await self._log.write_dyn(
@@ -1651,6 +1859,8 @@ class SessionService:
                     status=status,
                     supersedes=supersedes,
                     owner=owner,
+                    source=source,
+                    usage=usage,
                 )
         return dyn
 

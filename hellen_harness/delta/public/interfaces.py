@@ -42,6 +42,7 @@ from hellen_harness.psi.contracts.alpha import (
     StreamChunk,
     StreamEvent,
     Summary,
+    TokenUsage,
     Turn,
     TurnAuthor,
     TurnId,
@@ -224,6 +225,8 @@ class ISessionLog(Protocol):
         status: DynStatus | str = DynStatus.ACTIVE,
         supersedes: DynId | str | None = None,
         owner: DynOwner | str | None = None,
+        source: str | None = None,
+        usage: TokenUsage | None = None,
     ) -> DynTurn: ...
 
     async def release(

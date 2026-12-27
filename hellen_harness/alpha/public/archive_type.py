@@ -369,6 +369,10 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
         multi=True,
         target=Kind("hellen.agent.turn"),
     ),
+    AxisDefinition(name="summary_source", kind=AxisKind.TEXT, searchable=True),
+    AxisDefinition(name="summary_usage_prompt_tokens", kind=AxisKind.MEASURABLE),
+    AxisDefinition(name="summary_usage_completion_tokens", kind=AxisKind.MEASURABLE),
+    AxisDefinition(name="summary_usage_total_tokens", kind=AxisKind.MEASURABLE),
     AxisDefinition(name="summary_text", kind=AxisKind.TEXT, searchable=True),
     AxisDefinition(
         name="summary_supersedes",
