@@ -115,6 +115,7 @@ from hellen_harness.beta.public.desktop import DesktopUnavailableError as Deskto
 from hellen_harness.beta.public.desktop import (
     UnavailableDesktopBackend as UnavailableDesktopBackend,
 )
+from hellen_harness.beta.public.desktop import X11DesktopBackend as X11DesktopBackend
 from hellen_harness.beta.public.dyn_generator import (
     DEFAULT_DYN_GENERATOR_TIMEOUT_S as DEFAULT_DYN_GENERATOR_TIMEOUT_S,
 )
@@ -391,6 +392,7 @@ __all__ = [
     "DesktopTool",
     "DesktopUnavailableError",
     "UnavailableDesktopBackend",
+    "X11DesktopBackend",
     "DEFAULT_IDEMPOTENCY_MAX_ENTRIES",
     "DEFAULT_IDEMPOTENCY_TTL_S",
     "TOOL_IDEMPOTENT_REPLAY_KEY",

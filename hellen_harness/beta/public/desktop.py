@@ -11,13 +11,17 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import ctypes
 import fnmatch
 import inspect
 import math
+import os
+import shutil
+import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Protocol, cast, runtime_checkable
 
 from hellen_storage.psi.contracts.alpha import IBlobStore
 
@@ -1180,6 +1184,884 @@ class DesktopTool:
         )
 
 
+class _XClassHint(ctypes.Structure):
+    _fields_ = [("res_name", ctypes.c_void_p), ("res_class", ctypes.c_void_p)]
+
+
+class X11DesktopBackend:
+    """Linux/X11 desktop backend via libX11/libXtst ctypes (+ ImageMagick import).
+
+    Native Wayland is not supported; XWayland works when DISPLAY is available.
+    macOS/Windows fail closed as unavailable. Screenshot requires ImageMagick
+    ``import`` and returns PNG bytes. All X11/XTest/import errors fail closed.
+    """
+
+    _MODIFIER_KEYSYMS = {
+        "ctrl": "Control_L",
+        "control": "Control_L",
+        "shift": "Shift_L",
+        "alt": "Alt_L",
+        "meta": "Meta_L",
+        "super": "Super_L",
+        "win": "Super_L",
+        "cmd": "Super_L",
+    }
+    _KEY_ALIASES = {
+        "enter": "Return",
+        "return": "Return",
+        "esc": "Escape",
+        "escape": "Escape",
+        "tab": "Tab",
+        "space": "space",
+        "backspace": "BackSpace",
+        "delete": "Delete",
+        "del": "Delete",
+        "insert": "Insert",
+        "home": "Home",
+        "end": "End",
+        "pageup": "Prior",
+        "pagedown": "Next",
+        "up": "Up",
+        "down": "Down",
+        "left": "Left",
+        "right": "Right",
+        "printscreen": "Print",
+    }
+
+    def __init__(
+        self,
+        display: str | None = None,
+        *,
+        x11_lib: Any | None = None,
+        xtst_lib: Any | None = None,
+        libx11: Any | None = None,
+        libxtst: Any | None = None,
+        loader: Callable[[str], Any] | None = None,
+        load_library: Callable[[str], Any] | None = None,
+        which: Callable[[str], str | None] | None = None,
+        runner: Callable[..., Any] | None = None,
+        env: Mapping[str, str] | None = None,
+        platform: str | None = None,
+    ) -> None:
+        if x11_lib is not None and libx11 is not None:
+            raise ValueError("pass x11_lib or libx11, not both")
+        if xtst_lib is not None and libxtst is not None:
+            raise ValueError("pass xtst_lib or libxtst, not both")
+        if loader is not None and load_library is not None:
+            raise ValueError("pass loader or load_library, not both")
+        self._display_name = display
+        self._x11_injected = x11_lib if x11_lib is not None else libx11
+        self._xtst_injected = xtst_lib if xtst_lib is not None else libxtst
+        self._loader = loader or load_library or ctypes.CDLL
+        self._which = which or shutil.which
+        self._runner = runner
+        self._env = dict(env) if env is not None else dict(os.environ)
+        self._platform = platform or sys.platform
+        self._x11: Any | None = None
+        self._xtst: Any | None = None
+        self._display_handle: Any | None = None
+        self._closed = False
+        self._bindings: dict[str, dict[str, Any]] = {"x11": {}, "xtst": {}}
+
+    @property
+    def display(self) -> str | None:
+        raw = self._display_name if self._display_name is not None else self._env.get("DISPLAY")
+        if raw is None:
+            return None
+        return raw.strip() or None
+
+    def _configure_symbol(
+        self,
+        lib: Any,
+        name: str,
+        *,
+        argtypes: list[Any] | None = None,
+        restype: Any = None,
+        required: bool = False,
+    ) -> Any | None:
+        try:
+            fn = getattr(lib, name)
+        except AttributeError:
+            if required:
+                raise DesktopUnavailableError(f"X11 library is missing symbol {name}") from None
+            return None
+        if not callable(fn):
+            if required:
+                raise DesktopUnavailableError(f"X11 symbol {name} is not callable")
+            return None
+        if argtypes is not None:
+            with contextlib.suppress(AttributeError, TypeError):
+                fn.argtypes = argtypes
+                fn.restype = restype
+        return fn
+
+    def _load_libraries(self) -> None:
+        if self._x11 is not None and self._xtst is not None:
+            return
+        if self._x11_injected is not None:
+            x11 = self._x11_injected
+        else:
+            x11 = None
+            errors: list[str] = []
+            for name in ("libX11.so.6", "libX11.so"):
+                try:
+                    x11 = self._loader(name)
+                    break
+                except OSError as error:
+                    errors.append(f"{name}: {error}")
+            if x11 is None:
+                raise DesktopUnavailableError("libX11 is unavailable: " + "; ".join(errors))
+        if self._xtst_injected is not None:
+            xtst = self._xtst_injected
+        else:
+            xtst = None
+            errors = []
+            for name in ("libXtst.so.6", "libXtst.so"):
+                try:
+                    xtst = self._loader(name)
+                    break
+                except OSError as error:
+                    errors.append(f"{name}: {error}")
+            if xtst is None:
+                raise DesktopUnavailableError("libXtst is unavailable: " + "; ".join(errors))
+        bindings: dict[str, dict[str, Any]] = {"x11": {}, "xtst": {}}
+        disp = ctypes.c_void_p
+        ulong = ctypes.c_ulong
+        int_type = ctypes.c_int
+        uint = ctypes.c_uint
+        char_p = ctypes.c_char_p
+        x11_specs: dict[str, tuple[list[Any] | None, Any, bool]] = {
+            "XOpenDisplay": ([char_p], disp, True),
+            "XCloseDisplay": ([disp], int_type, True),
+            "XDefaultRootWindow": ([disp], ulong, True),
+            "XQueryTree": (
+                [
+                    disp,
+                    ulong,
+                    ctypes.POINTER(ulong),
+                    ctypes.POINTER(ulong),
+                    ctypes.POINTER(ctypes.POINTER(ulong)),
+                    ctypes.POINTER(uint),
+                ],
+                int_type,
+                True,
+            ),
+            "XFree": ([disp], int_type, True),
+            "XGetGeometry": (
+                [
+                    disp,
+                    ulong,
+                    ctypes.POINTER(ulong),
+                    ctypes.POINTER(int_type),
+                    ctypes.POINTER(int_type),
+                    ctypes.POINTER(uint),
+                    ctypes.POINTER(uint),
+                    ctypes.POINTER(uint),
+                    ctypes.POINTER(uint),
+                ],
+                int_type,
+                False,
+            ),
+            "XFetchName": (
+                [disp, ulong, ctypes.POINTER(disp)],
+                int_type,
+                False,
+            ),
+            "XGetClassHint": ([disp, ulong, ctypes.POINTER(_XClassHint)], int_type, False),
+            "XFlush": ([disp], int_type, False),
+            "XSync": ([disp, int_type], int_type, False),
+            "XStringToKeysym": ([char_p], ulong, False),
+            "XKeysymToKeycode": ([disp, ulong], ctypes.c_ubyte, False),
+            "XSetInputFocus": ([disp, ulong, int_type, ulong], int_type, False),
+            "XRaiseWindow": ([disp, ulong], int_type, False),
+            "XGetInputFocus": (
+                [disp, ctypes.POINTER(ulong), ctypes.POINTER(int_type)],
+                int_type,
+                False,
+            ),
+            "XDefaultScreen": ([disp], int_type, False),
+        }
+        for name, (argtypes, restype, required) in x11_specs.items():
+            fn = self._configure_symbol(
+                x11,
+                name,
+                argtypes=argtypes,
+                restype=restype,
+                required=required,
+            )
+            if fn is not None:
+                bindings["x11"][name] = fn
+        xtst_specs: dict[str, tuple[list[Any] | None, Any, bool]] = {
+            "XTestFakeMotionEvent": ([disp, int_type, int_type, int_type, ulong], int_type, False),
+            "XTestFakeButtonEvent": ([disp, uint, int_type, ulong], int_type, False),
+            "XTestFakeKeyEvent": ([disp, uint, int_type, ulong], int_type, False),
+        }
+        for name, (argtypes, restype, required) in xtst_specs.items():
+            fn = self._configure_symbol(
+                xtst,
+                name,
+                argtypes=argtypes,
+                restype=restype,
+                required=required,
+            )
+            if fn is not None:
+                bindings["xtst"][name] = fn
+        self._x11 = x11
+        self._xtst = xtst
+        self._bindings = bindings
+
+    def _x11_fn(self, name: str) -> Callable[..., Any]:
+        fn = self._bindings.get("x11", {}).get(name)
+        if not callable(fn):
+            raise DesktopUnavailableError(f"X11 symbol {name} is unavailable")
+        return cast(Callable[..., Any], fn)
+
+    def _xtst_fn(self, name: str) -> Callable[..., Any]:
+        fn = self._bindings.get("xtst", {}).get(name)
+        if not callable(fn):
+            raise DesktopUnavailableError(f"XTest symbol {name} is unavailable")
+        return cast(Callable[..., Any], fn)
+
+    def _x11_optional(self, name: str) -> Callable[..., Any] | None:
+        fn = self._bindings.get("x11", {}).get(name)
+        return fn if callable(fn) else None
+
+    async def ensure_available(self) -> None:
+        await self._ensure_ready()
+
+    async def _ensure_ready(self) -> None:
+        if self._closed:
+            raise DesktopUnavailableError("X11 desktop backend is closed")
+        if self._display_handle is not None:
+            return
+        if not self._platform.startswith("linux"):
+            raise DesktopUnavailableError(
+                f"X11 desktop backend is only available on Linux (platform={self._platform})"
+            )
+        display = self.display
+        if display is None:
+            wayland = self._env.get("WAYLAND_DISPLAY")
+            if wayland:
+                raise DesktopUnavailableError(
+                    "X11 desktop backend requires DISPLAY (native Wayland unsupported; "
+                    "XWayland DISPLAY works)"
+                )
+            raise DesktopUnavailableError("X11 desktop backend requires DISPLAY")
+        self._load_libraries()
+        try:
+            handle = self._x11_fn("XOpenDisplay")(display.encode("utf-8"))
+        except DesktopError:
+            raise
+        except Exception as error:  # noqa: BLE001
+            raise DesktopUnavailableError(f"X11 display open failed: {error}") from error
+        if not handle:
+            raise DesktopUnavailableError(f"X11 display is unavailable: {display!r}")
+        self._display_handle = handle
+
+    def _display_value(self) -> Any:
+        if self._display_handle is None:
+            raise DesktopUnavailableError("X11 display is not open")
+        return self._display_handle
+
+    def _root_window(self, display: Any) -> int:
+        return int(self._x11_fn("XDefaultRootWindow")(display))
+
+    def _query_window_children(self, display: Any, window: int) -> list[int]:
+        root_return = ctypes.c_ulong()
+        parent_return = ctypes.c_ulong()
+        children = ctypes.POINTER(ctypes.c_ulong)()
+        nchildren = ctypes.c_uint()
+        try:
+            ok = self._x11_fn("XQueryTree")(
+                display,
+                window,
+                ctypes.byref(root_return),
+                ctypes.byref(parent_return),
+                ctypes.byref(children),
+                ctypes.byref(nchildren),
+            )
+        except DesktopError:
+            raise
+        except Exception as error:  # noqa: BLE001
+            raise DesktopSessionError(f"X11 XQueryTree failed: {error}") from error
+        if not ok:
+            raise DesktopSessionError("X11 XQueryTree failed")
+        try:
+            return [int(children[index]) for index in range(int(nchildren.value))]
+        finally:
+            if children:
+                with contextlib.suppress(Exception):
+                    self._x11_fn("XFree")(ctypes.cast(children, ctypes.c_void_p))
+
+    def _fetch_window_title(self, display: Any, window: int) -> str:
+        fn = self._x11_optional("XFetchName")
+        if fn is None:
+            return ""
+        name_ptr = ctypes.c_void_p()
+        try:
+            ok = fn(display, window, ctypes.byref(name_ptr))
+        except Exception:  # noqa: BLE001 - malformed X11 window title
+            return ""
+        try:
+            if not ok or not name_ptr.value:
+                return ""
+            return ctypes.string_at(name_ptr.value).decode("utf-8", "replace")
+        finally:
+            if name_ptr.value:
+                with contextlib.suppress(Exception):
+                    self._x11_fn("XFree")(name_ptr)
+
+    def _fetch_window_class(self, display: Any, window: int) -> str:
+        fn = self._x11_optional("XGetClassHint")
+        if fn is None:
+            return ""
+        hint = _XClassHint()
+        try:
+            ok = fn(display, window, ctypes.byref(hint))
+        except Exception:  # noqa: BLE001 - malformed X11 class hint
+            return ""
+        if not ok:
+            return ""
+        try:
+            res_name = (
+                ctypes.string_at(hint.res_name).decode("utf-8", "replace") if hint.res_name else ""
+            )
+            res_class = (
+                ctypes.string_at(hint.res_class).decode("utf-8", "replace")
+                if hint.res_class
+                else ""
+            )
+            return res_class or res_name
+        finally:
+            for ptr in (hint.res_name, hint.res_class):
+                if ptr:
+                    with contextlib.suppress(Exception):
+                        self._x11_fn("XFree")(ctypes.c_void_p(ptr))
+
+    def _fetch_window_geometry(
+        self,
+        display: Any,
+        window: int,
+    ) -> tuple[int, int, int, int] | None:
+        fn = self._x11_optional("XGetGeometry")
+        if fn is None:
+            return None
+        root_return = ctypes.c_ulong()
+        x = ctypes.c_int()
+        y = ctypes.c_int()
+        width = ctypes.c_uint()
+        height = ctypes.c_uint()
+        border = ctypes.c_uint()
+        depth = ctypes.c_uint()
+        try:
+            ok = fn(
+                display,
+                window,
+                ctypes.byref(root_return),
+                ctypes.byref(x),
+                ctypes.byref(y),
+                ctypes.byref(width),
+                ctypes.byref(height),
+                ctypes.byref(border),
+                ctypes.byref(depth),
+            )
+        except Exception:  # noqa: BLE001 - skipped/unreadable window
+            return None
+        if not ok:
+            return None
+        return int(x.value), int(y.value), int(width.value), int(height.value)
+
+    def _parse_xid(self, value: str | int) -> int:
+        if isinstance(value, bool):
+            raise DesktopSessionError("X11 window id must be an integer or hex string")
+        if isinstance(value, int):
+            if value < 0:
+                raise DesktopSessionError("X11 window id must be non-negative")
+            return value
+        if not isinstance(value, str) or not value.strip():
+            raise DesktopSessionError("X11 window id must be non-empty")
+        try:
+            parsed = int(value.strip(), 0)
+        except ValueError as error:
+            raise DesktopSessionError(f"invalid X11 window id: {value!r}") from error
+        if parsed < 0:
+            raise DesktopSessionError("X11 window id must be non-negative")
+        return parsed
+
+    @staticmethod
+    def _window_id_text(window: int) -> str:
+        return f"0x{window:x}"
+
+    @staticmethod
+    def _matches_pattern(pattern: str, value: str) -> bool:
+        if pattern == "*":
+            return True
+        if pattern == value:
+            return True
+        if any(ch in pattern for ch in "*?[]"):
+            return fnmatch.fnmatchcase(value, pattern)
+        return pattern.lower() in value.lower()
+
+    def _matches_filters(
+        self,
+        window: Mapping[str, Any],
+        filters: Mapping[str, Any] | None,
+    ) -> bool:
+        if not filters:
+            return True
+        for key, raw_expected in filters.items():
+            if raw_expected is None:
+                continue
+            if key in {"id", "window_id", "xid"}:
+                if str(raw_expected).lower() not in {
+                    str(window.get("id", "")).lower(),
+                    str(window.get("window_id", "")).lower(),
+                    str(window.get("xid", "")).lower(),
+                }:
+                    return False
+            elif key in {"title", "title_contains", "title_pattern"}:
+                if not self._matches_pattern(str(raw_expected), str(window.get("title", ""))):
+                    return False
+            elif key in {"class", "class_name", "app", "app_class"}:
+                value = str(window.get("class", window.get("class_name", "")))
+                if not self._matches_pattern(str(raw_expected), value):
+                    return False
+            elif key == "min_width":
+                if int(window.get("width", 0)) < int(raw_expected):
+                    return False
+            elif key == "min_height":
+                if int(window.get("height", 0)) < int(raw_expected):
+                    return False
+            elif key in {"width", "height", "x", "y"} and int(window.get(key, 0)) != int(
+                raw_expected
+            ):
+                return False
+        return True
+
+    async def list_windows(
+        self,
+        session_id: str,
+        *,
+        filters: Mapping[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        del session_id
+        await self._ensure_ready()
+        display = self._display_value()
+        root = self._root_window(display)
+        try:
+            children = self._query_window_children(display, root)
+        except DesktopError:
+            raise
+        except Exception as error:  # noqa: BLE001
+            raise DesktopSessionError(f"X11 list windows failed: {error}") from error
+        windows: list[dict[str, Any]] = []
+        for child in children:
+            if child == root:
+                continue
+            geometry = self._fetch_window_geometry(display, child)
+            if geometry is None:
+                continue
+            x, y, width, height = geometry
+            if width <= 0 or height <= 0:
+                continue
+            title = self._fetch_window_title(display, child)
+            class_name = self._fetch_window_class(display, child)
+            window_id = self._window_id_text(child)
+            info: dict[str, Any] = {
+                "id": window_id,
+                "window_id": window_id,
+                "xid": child,
+                "title": title,
+                "class": class_name,
+                "class_name": class_name,
+                "app": class_name,
+                "geometry": {"x": x, "y": y, "width": width, "height": height},
+                "x": x,
+                "y": y,
+                "width": width,
+                "height": height,
+            }
+            if self._matches_filters(info, filters):
+                windows.append(info)
+        return windows
+
+    def _focus_symbols_available(self) -> bool:
+        return (
+            self._x11_optional("XSetInputFocus") is not None
+            and self._x11_optional("XRaiseWindow") is not None
+        )
+
+    def _focus_window_id(self, window_id: int) -> None:
+        display = self._display_value()
+        set_focus = self._x11_optional("XSetInputFocus")
+        raise_window = self._x11_optional("XRaiseWindow")
+        if set_focus is None or raise_window is None:
+            raise DesktopUnavailableError("X11 focus API is unavailable")
+        try:
+            raise_window(display, window_id)
+            set_focus(display, window_id, 2, 0)
+            self._flush_display()
+        except DesktopError:
+            raise
+        except Exception as error:  # noqa: BLE001
+            raise DesktopSessionError(f"X11 focus failed: {error}") from error
+
+    async def focus_window(self, window_id: str | int) -> dict[str, Any]:
+        await self._ensure_ready()
+        parsed = self._parse_xid(window_id)
+        self._focus_window_id(parsed)
+        return {"focused": True, "window_id": self._window_id_text(parsed)}
+
+    def _get_active_window_id(self) -> int | None:
+        display = self._display_value()
+        get_focus = self._x11_optional("XGetInputFocus")
+        if get_focus is None:
+            raise DesktopUnavailableError("X11 active-window API is unavailable")
+        focus = ctypes.c_ulong()
+        revert = ctypes.c_int()
+        try:
+            get_focus(display, ctypes.byref(focus), ctypes.byref(revert))
+        except DesktopError:
+            raise
+        except Exception as error:  # noqa: BLE001
+            raise DesktopSessionError(f"X11 active window query failed: {error}") from error
+        value = int(focus.value)
+        if value in {0, 1}:
+            return None
+        return value
+
+    async def active_window(self, session_id: str | None = None) -> str | None:
+        del session_id
+        await self._ensure_ready()
+        value = self._get_active_window_id()
+        if value in {None, 0, 1}:
+            return None
+        return self._window_id_text(value)
+
+    get_active_window = active_window
+
+    def _flush_display(self) -> None:
+        display = self._display_value()
+        sync = self._x11_optional("XSync")
+        flush = self._x11_optional("XFlush")
+        try:
+            if sync is not None:
+                sync(display, 0)
+            elif flush is not None:
+                flush(display)
+        except Exception:  # noqa: BLE001 - best-effort flush; next X call fails closed
+            return
+
+    def _keycode_for_keysym(self, keysym_name: str) -> int:
+        display = self._display_value()
+        to_keysym = (
+            self._x11_fn("XStringToKeysym") if self._x11_optional("XStringToKeysym") else None
+        )
+        if to_keysym is None:
+            raise DesktopUnavailableError("X11 key mapping API is unavailable")
+        to_keycode = self._x11_optional("XKeysymToKeycode")
+        if to_keycode is None:
+            raise DesktopUnavailableError("X11 key mapping API is unavailable")
+        try:
+            keysym = to_keysym(keysym_name.encode("utf-8"))
+            if not keysym:
+                raise DesktopSessionError(f"unsupported X11 key: {keysym_name!r}")
+            keycode = int(to_keycode(display, keysym))
+        except DesktopError:
+            raise
+        except Exception as error:  # noqa: BLE001
+            raise DesktopSessionError(f"X11 key mapping failed: {error}") from error
+        if keycode <= 0:
+            raise DesktopSessionError(f"X11 key has no keycode: {keysym_name!r}")
+        return keycode
+
+    def _key_keysym_name(self, key: str) -> str:
+        lowered = key.strip().lower()
+        if lowered in self._KEY_ALIASES:
+            return self._KEY_ALIASES[lowered]
+        if len(key) == 1:
+            return key
+        if key.startswith("F") and key[1:].isdigit():
+            return key
+        for prefix in ("0x", "0X"):
+            if key.startswith(prefix):
+                return key
+        return key
+
+    def _modifier_keysym_names(self, modifiers: Sequence[str]) -> list[str]:
+        names: list[str] = []
+        for item in modifiers:
+            if not isinstance(item, str) or not item.strip():
+                raise DesktopSessionError("X11 modifiers must contain non-empty strings")
+            lowered = item.strip().lower()
+            mapped = self._MODIFIER_KEYSYMS.get(lowered, self._key_keysym_name(item.strip()))
+            names.append(mapped)
+        return names
+
+    def _fake_key_event(self, keycode: int, *, press: bool) -> None:
+        display = self._display_value()
+        fake = self._xtst_fn("XTestFakeKeyEvent")
+        try:
+            ok = fake(display, keycode, 1 if press else 0, 0)
+        except DesktopError:
+            raise
+        except Exception as error:  # noqa: BLE001
+            raise DesktopSessionError(f"XTest key event failed: {error}") from error
+        if ok == 0:
+            raise DesktopSessionError("XTestFakeKeyEvent failed")
+
+    def _send_click_events(self, x: int, y: int, button: str) -> None:
+        display = self._display_value()
+        button_codes = {"left": 1, "middle": 2, "right": 3}
+        code = button_codes.get(button)
+        if code is None:
+            raise DesktopSessionError(f"unsupported X11 mouse button: {button!r}")
+        screen_fn = self._x11_optional("XDefaultScreen")
+        screen = int(screen_fn(display)) if screen_fn is not None else 0
+        motion = self._xtst_fn("XTestFakeMotionEvent")
+        button_fn = self._xtst_fn("XTestFakeButtonEvent")
+        try:
+            result = motion(display, screen, int(x), int(y), 0)
+            if result == 0:
+                raise DesktopSessionError("XTestFakeMotionEvent failed")
+            result = button_fn(display, code, 1, 0)
+            if result == 0:
+                raise DesktopSessionError("XTestFakeButtonEvent press failed")
+            result = button_fn(display, code, 0, 0)
+            if result == 0:
+                raise DesktopSessionError("XTestFakeButtonEvent release failed")
+        except DesktopError:
+            raise
+        except Exception as error:  # noqa: BLE001
+            raise DesktopSessionError(f"XTest click failed: {error}") from error
+        self._flush_display()
+
+    def _send_text_events(self, text: str) -> None:
+        for char in text:
+            if char == "\n":
+                key_name = "Return"
+                shift = False
+            elif char == "	":
+                key_name = "Tab"
+                shift = False
+            elif char == " ":
+                key_name = "space"
+                shift = False
+            else:
+                key_name = char
+                shift = char.isupper() or char in '~!@#$%^&*()_+{}|:"<>?'
+            keycode = self._keycode_for_keysym(key_name)
+            shift_code: int | None = None
+            if shift:
+                shift_code = self._keycode_for_keysym("Shift_L")
+            try:
+                if shift_code is not None:
+                    self._fake_key_event(shift_code, press=True)
+                self._fake_key_event(keycode, press=True)
+                self._fake_key_event(keycode, press=False)
+                if shift_code is not None:
+                    self._fake_key_event(shift_code, press=False)
+            except DesktopError:
+                raise
+        self._flush_display()
+
+    def _send_key_events(self, key: str, modifiers: Sequence[str]) -> None:
+        key_name = self._key_keysym_name(key)
+        keycode = self._keycode_for_keysym(key_name)
+        modifier_codes = [
+            self._keycode_for_keysym(name) for name in self._modifier_keysym_names(modifiers)
+        ]
+        try:
+            for code in modifier_codes:
+                self._fake_key_event(code, press=True)
+            self._fake_key_event(keycode, press=True)
+            self._fake_key_event(keycode, press=False)
+            for code in reversed(modifier_codes):
+                self._fake_key_event(code, press=False)
+        except DesktopError:
+            raise
+        self._flush_display()
+
+    async def _focus_target(self, window_id: str | None) -> None:
+        if window_id is None:
+            return
+        parsed = self._parse_xid(window_id)
+        if self._focus_symbols_available():
+            self._focus_window_id(parsed)
+
+    async def _call_input_focus(self, window_id: str | None) -> None:
+        await self._focus_target(window_id)
+
+    async def click(
+        self,
+        session_id: str,
+        x: int,
+        y: int,
+        *,
+        button: str = "left",
+        screen: str | None = None,
+        window_id: str | None = None,
+    ) -> dict[str, Any]:
+        del session_id, screen
+        await self._ensure_ready()
+        if isinstance(x, bool) or not isinstance(x, int) or x < 0:
+            raise DesktopSessionError("X11 click x must be non-negative integer")
+        if isinstance(y, bool) or not isinstance(y, int) or y < 0:
+            raise DesktopSessionError("X11 click y must be non-negative integer")
+        if button not in {"left", "middle", "right"}:
+            raise DesktopSessionError("X11 click button must be left/middle/right")
+        await self._focus_target(window_id)
+        self._send_click_events(x, y, button)
+        return {"clicked": True, "x": x, "y": y, "button": button}
+
+    async def type_text(
+        self,
+        session_id: str,
+        *,
+        text: str,
+        screen: str | None = None,
+        window_id: str | None = None,
+    ) -> dict[str, Any]:
+        del session_id, screen
+        await self._ensure_ready()
+        if not isinstance(text, str):
+            raise DesktopSessionError("X11 type requires string text")
+        await self._focus_target(window_id)
+        self._send_text_events(text)
+        return {"typed": True, "characters": len(text)}
+
+    async def key(
+        self,
+        session_id: str,
+        *,
+        key: str,
+        modifiers: Sequence[str] = (),
+        screen: str | None = None,
+        window_id: str | None = None,
+    ) -> dict[str, Any]:
+        del session_id, screen
+        await self._ensure_ready()
+        if not isinstance(key, str) or not key.strip():
+            raise DesktopSessionError("X11 key requires non-empty string")
+        await self._focus_target(window_id)
+        self._send_key_events(key.strip(), modifiers)
+        return {
+            "pressed": True,
+            "key": key.strip(),
+            "modifiers": list(modifiers),
+        }
+
+    def _import_binary(self) -> str:
+        path = self._which("import")
+        if not path:
+            raise DesktopUnavailableError("ImageMagick 'import' is required for X11 screenshots")
+        return path
+
+    def _screenshot_argv(self, window_id: str | None) -> list[str]:
+        display = self.display or ":0"
+        target = window_id if window_id is not None else "root"
+        return [
+            self._import_binary(),
+            "-display",
+            display,
+            "-window",
+            target,
+            "png:-",
+        ]
+
+    async def _run_import(self, argv: Sequence[str]) -> bytes:
+        display = self.display or ":0"
+        env = dict(self._env)
+        env["DISPLAY"] = display
+        if self._runner is not None:
+            try:
+                try:
+                    signature = inspect.signature(self._runner)
+                    positional = [
+                        item
+                        for item in signature.parameters.values()
+                        if item.kind
+                        in (
+                            inspect.Parameter.POSITIONAL_ONLY,
+                            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                        )
+                    ]
+                    has_varargs = any(
+                        item.kind is inspect.Parameter.VAR_POSITIONAL
+                        for item in signature.parameters.values()
+                    )
+                    if has_varargs or len(positional) >= 2:
+                        raw = self._runner(list(argv), env)
+                    else:
+                        raw = self._runner(list(argv))
+                except (TypeError, ValueError):
+                    raw = self._runner(list(argv))
+                if inspect.isawaitable(raw):
+                    raw = await raw
+                if isinstance(raw, bytearray):
+                    return bytes(raw)
+                if isinstance(raw, bytes):
+                    return raw
+                raise DesktopSessionError("X11 screenshot runner must return bytes")
+            except DesktopError:
+                raise
+            except Exception as error:  # noqa: BLE001
+                raise DesktopSessionError(f"X11 screenshot runner failed: {error}") from error
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *argv,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=env,
+            )
+            stdout, stderr = await process.communicate()
+        except OSError as error:
+            raise DesktopUnavailableError(
+                f"X11 screenshot command failed to start: {error}"
+            ) from error
+        if process.returncode != 0:
+            detail = stderr.decode("utf-8", "replace").strip()[:500]
+            raise DesktopSessionError(
+                f"X11 screenshot failed with exit {process.returncode}"
+                + (f": {detail}" if detail else "")
+            )
+        return bytes(stdout)
+
+    async def screenshot(
+        self,
+        session_id: str,
+        *,
+        screen: str | None = None,
+        window_id: str | None = None,
+    ) -> bytes:
+        del session_id, screen
+        await self._ensure_ready()
+        target_id = (
+            self._window_id_text(self._parse_xid(window_id)) if window_id is not None else None
+        )
+        argv = self._screenshot_argv(target_id)
+        data = await self._run_import(argv)
+        if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise DesktopSessionError("X11 screenshot did not return PNG bytes")
+        return data
+
+    async def abort(self, session_id: str) -> None:
+        del session_id
+        return None
+
+    async def close(self) -> None:
+        if self._closed:
+            return
+        handle = self._display_handle
+        self._display_handle = None
+        if handle is not None:
+            with contextlib.suppress(Exception):
+                close_fn = self._x11_optional("XCloseDisplay")
+                if close_fn is not None:
+                    close_fn(handle)
+        self._closed = True
+
+
 @dataclass(frozen=True, slots=True)
 class _DesktopTarget:
     kind: str
@@ -1216,4 +2098,5 @@ __all__ = [
     "DesktopTool",
     "DesktopUnavailableError",
     "UnavailableDesktopBackend",
+    "X11DesktopBackend",
 ]
