@@ -15,6 +15,7 @@ import shlex
 import signal
 import ssl
 import time
+import warnings
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -196,6 +197,32 @@ def _redact_mapping(
     if isinstance(value, str):
         return _redact_text(value, secret_list)
     return value
+
+
+def _normalize_ca_bundle(value: Any) -> Path | None:
+    if value is None:
+        return None
+    if not isinstance(value, (str, Path)):
+        raise ValueError("MCP ca_bundle must be a filesystem path or None")
+    raw = str(value)
+    if not raw.strip() or any(ch in raw for ch in "\r\n\x00"):
+        raise ValueError("MCP ca_bundle must be a non-empty valid path or None")
+    return Path(raw).expanduser()
+
+
+def _create_ssl_context(ca_bundle: Path | None, tls_verify: bool) -> ssl.SSLContext:
+    try:
+        context = (
+            ssl.create_default_context(cafile=str(ca_bundle))
+            if ca_bundle is not None
+            else ssl.create_default_context()
+        )
+    except (OSError, ssl.SSLError, ValueError) as error:
+        raise ValueError(f"MCP TLS CA bundle is invalid: {error}") from error
+    if not tls_verify:
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+    return context
 
 
 def _validate_oauth_secret(value: Any, what: str, *, required: bool = False) -> str | None:
@@ -402,6 +429,8 @@ class McpServerConfig:
         headers: Mapping[str, str] | None = None,
         bearer_token: str | None = None,
         oauth: McpOAuthConfig | Mapping[str, Any] | None = None,
+        ca_bundle: Path | str | None = None,
+        tls_verify: bool = True,
         max_redirects: int = 5,
     ) -> None:
         raw_id = server_id if server_id is not None else (name if name is not None else id)
@@ -486,6 +515,20 @@ class McpServerConfig:
                 configured_oauth = oauth
             else:
                 raise ValueError("MCP oauth must be McpOAuthConfig or mapping")
+        if not isinstance(tls_verify, bool):
+            raise ValueError("MCP tls_verify must be bool")
+        normalized_ca_bundle = _normalize_ca_bundle(ca_bundle)
+        if normalized_transport not in _HTTP_TRANSPORTS and (
+            normalized_ca_bundle is not None or tls_verify is False
+        ):
+            raise ValueError("MCP TLS options require http(s) transport")
+        if tls_verify is False:
+            warnings.warn(
+                "MCP TLS certificate verification disabled (tls_verify=False); "
+                "this explicit opt-in is insecure",
+                RuntimeWarning,
+                stacklevel=2,
+            )
         if isinstance(max_redirects, bool) or not isinstance(max_redirects, int):
             raise ValueError("MCP max_redirects must be an integer")
         if max_redirects < 0 or max_redirects > 20:
@@ -504,6 +547,8 @@ class McpServerConfig:
         self.headers = cleaned_headers
         self.bearer_token = bearer_token
         self.oauth = configured_oauth
+        self.ca_bundle = normalized_ca_bundle
+        self.tls_verify = tls_verify
         self.max_redirects = max_redirects
 
     @property
@@ -546,6 +591,17 @@ class McpServerConfig:
                 data.get("bearer", data.get("auth_token", data.get("token"))),
             ),
             oauth=data.get("oauth", data.get("oauth_config")),
+            ca_bundle=data.get(
+                "ca_bundle",
+                data.get("caBundle", data.get("ca_file", data.get("cafile"))),
+            ),
+            tls_verify=data.get(
+                "tls_verify",
+                data.get(
+                    "tlsVerify",
+                    data.get("verify_tls", data.get("verifyTls", True)),
+                ),
+            ),
             max_redirects=int(data.get("max_redirects", 5)),
         )
 
@@ -554,7 +610,9 @@ class McpServerConfig:
             return (
                 f"McpServerConfig(server_id={self.server_id!r}, transport={self.transport!r}, "
                 f"url={self.safe_url!r}, allowed={self.allowed!r}, trusted={self.trusted!r}, "
-                "headers=<redacted>, bearer_token=<redacted>, oauth=<redacted>)"
+                "headers=<redacted>, bearer_token=<redacted>, oauth=<redacted>, "
+                f"ca_bundle={str(self.ca_bundle) if self.ca_bundle is not None else None!r}, "
+                f"tls_verify={self.tls_verify!r})"
             )
         return (
             f"McpServerConfig(server_id={self.server_id!r}, command={self.command!r}, "
@@ -1849,6 +1907,8 @@ class OAuthTokenProvider:
         oauth_config: McpOAuthConfig | Mapping[str, Any] | None = None,
         clock: Callable[[], Any] | None = None,
         timeout_s: float = DEFAULT_MCP_TIMEOUT_S,
+        ca_bundle: Path | str | None = None,
+        tls_verify: bool = True,
     ) -> None:
         if config is not None and oauth_config is not None:
             raise ValueError("pass config or oauth_config, not both")
@@ -1868,8 +1928,12 @@ class OAuthTokenProvider:
             or timeout_s <= 0
         ):
             raise ValueError("MCP OAuth timeout_s must be positive finite number")
+        if not isinstance(tls_verify, bool):
+            raise ValueError("MCP OAuth tls_verify must be bool")
         self._config = resolved_config
         self._timeout_s = float(timeout_s)
+        self._ca_bundle = _normalize_ca_bundle(ca_bundle)
+        self._tls_verify = tls_verify
         self._clock: Callable[[], Any] = clock or time.time
         self._lock = asyncio.Lock()
         self._access_token: str | None = resolved_config.access_token
@@ -1982,6 +2046,12 @@ class OAuthTokenProvider:
     async def clear(self) -> None:
         await self.invalidate()
 
+    def _build_ssl_context(self) -> ssl.SSLContext:
+        try:
+            return _create_ssl_context(self._ca_bundle, self._tls_verify)
+        except ValueError as error:
+            raise McpOAuthError(str(error)) from error
+
     async def _token_http_post(
         self,
         fields: Mapping[str, str],
@@ -1993,7 +2063,7 @@ class OAuthTokenProvider:
         if host is None or scheme not in _HTTP_TRANSPORTS:
             raise McpOAuthError("MCP OAuth token_url is invalid")
         port = parsed.port or (443 if scheme == "https" else 80)
-        ssl_context = ssl.create_default_context() if scheme == "https" else None
+        ssl_context = self._build_ssl_context() if scheme == "https" else None
         host_header = f"[{host}]" if ":" in host and not host.startswith("[") else host
         if parsed.port is not None and parsed.port != (443 if scheme == "https" else 80):
             host_header = f"{host_header}:{port}"
@@ -2195,6 +2265,8 @@ class McpHttpClient:
         server_id: str = "mcp",
         max_redirects: int | None = None,
         oauth_provider: OAuthTokenProvider | None = None,
+        ca_bundle: Path | str | None = None,
+        tls_verify: bool = True,
     ) -> None:
         if isinstance(config_or_url, McpServerConfig):
             self.config = config_or_url
@@ -2211,11 +2283,20 @@ class McpHttpClient:
                 timeout_s=timeout_s,
                 protocol_version=protocol_version,
                 max_redirects=5 if max_redirects is None else max_redirects,
+                ca_bundle=ca_bundle,
+                tls_verify=tls_verify,
             )
         else:
             raise ValueError("McpHttpClient requires config or url")
         if not self.config.is_http:
             raise ValueError("McpHttpClient requires http(s) server config")
+        if self.config.tls_verify is False:
+            warnings.warn(
+                "MCP HTTP TLS certificate verification disabled (tls_verify=False); "
+                "this explicit opt-in is insecure",
+                RuntimeWarning,
+                stacklevel=2,
+            )
         self.timeout_s = float(
             timeout_s if timeout_s != DEFAULT_MCP_TIMEOUT_S else self.config.timeout_s
         )
@@ -2243,6 +2324,8 @@ class McpHttpClient:
             self._oauth_provider = OAuthTokenProvider(
                 self.config.oauth,
                 timeout_s=self.timeout_s,
+                ca_bundle=self.config.ca_bundle,
+                tls_verify=self.config.tls_verify,
             )
         else:
             self._oauth_provider = None
@@ -2287,6 +2370,29 @@ class McpHttpClient:
     def oauth_token_provider(self) -> OAuthTokenProvider | None:
         return self._oauth_provider
 
+    @property
+    def ca_bundle(self) -> Path | None:
+        return self.config.ca_bundle
+
+    @property
+    def tls_verify(self) -> bool:
+        return self.config.tls_verify
+
+    def _build_ssl_context(self) -> ssl.SSLContext:
+        try:
+            return _create_ssl_context(self.config.ca_bundle, self.config.tls_verify)
+        except ValueError as error:
+            raise McpUnavailableError(str(error)) from error
+
+    def _ssl_context(self) -> ssl.SSLContext:
+        return self._build_ssl_context()
+
+    def build_ssl_context(self) -> ssl.SSLContext:
+        return self._build_ssl_context()
+
+    def _tls_context(self) -> ssl.SSLContext:
+        return self._build_ssl_context()
+
     def _secrets(self) -> tuple[str, ...]:
         values = [self.config.bearer_token or ""]
         values.extend(self.config.headers.values())
@@ -2310,7 +2416,7 @@ class McpHttpClient:
         if not host:
             raise McpProtocolError("MCP HTTP URL has no host")
         port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
-        ssl_context = ssl.create_default_context() if parsed.scheme.lower() == "https" else None
+        ssl_context = self._build_ssl_context() if parsed.scheme.lower() == "https" else None
         try:
             return await asyncio.open_connection(
                 host,
@@ -3483,6 +3589,13 @@ class McpToolAdapter:
                     "untrusted": True,
                     "transport": config.transport,
                     "url": config.safe_url if config.is_http else None,
+                    "tls_verify": config.tls_verify if config.is_http else None,
+                    "tls_insecure": (not config.tls_verify if config.is_http else False),
+                    "ca_bundle": (
+                        str(config.ca_bundle)
+                        if config.is_http and config.ca_bundle is not None
+                        else None
+                    ),
                     "original_server": config.server_id,
                     "original_tool": raw_name,
                     "server": server_seg,
@@ -3555,6 +3668,13 @@ class McpToolAdapter:
                     "untrusted": True,
                     "transport": config.transport,
                     "url": config.safe_url if config.is_http else None,
+                    "tls_verify": config.tls_verify if config.is_http else None,
+                    "tls_insecure": (not config.tls_verify if config.is_http else False),
+                    "ca_bundle": (
+                        str(config.ca_bundle)
+                        if config.is_http and config.ca_bundle is not None
+                        else None
+                    ),
                     "original_server": config.server_id,
                     "server": server_seg,
                     "instructions": instructions.get(config.server_id),
