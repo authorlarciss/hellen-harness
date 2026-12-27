@@ -51,6 +51,7 @@ class FakeX11DesktopBackend(X11DesktopBackend):
         *,
         which: Any = None,
         runner: Any = None,
+        screenshot_timeout_s: float | None = 2.0,
     ) -> None:
         super().__init__(
             display=":99",
@@ -58,6 +59,7 @@ class FakeX11DesktopBackend(X11DesktopBackend):
             platform="linux",
             which=which or (lambda name: "/usr/bin/import" if name == "import" else None),
             runner=runner,
+            screenshot_timeout_s=screenshot_timeout_s,
         )
         self.ready_calls = 0
         self.focus_calls: list[int] = []
@@ -338,6 +340,165 @@ async def test_x11_fake_screenshot_argv_png_and_fail_closed() -> None:
 
     with pytest.raises(DesktopSessionError, match="screenshot runner"):
         await BrokenRunnerBackend(runner=broken_runner).screenshot("s1")
+
+
+async def test_x11_screenshot_import_failure_falls_back_to_ffmpeg() -> None:
+    which = lambda name: {  # noqa: E731
+        "import": "/usr/bin/import",
+        "ffmpeg": "/usr/bin/ffmpeg",
+    }.get(name)
+    calls: list[tuple[str, list[str]]] = []
+
+    class FallbackBackend(FakeX11DesktopBackend):
+        async def _run_import(self, argv: Sequence[str]) -> bytes:
+            calls.append(("import", list(argv)))
+            raise DesktopSessionError("ImageMagick import failed")
+
+        async def _run_ffmpeg(self, argv: Sequence[str]) -> bytes:
+            calls.append(("ffmpeg", list(argv)))
+            return PNG
+
+    backend = FallbackBackend(which=which)
+    assert await backend.screenshot("s1", screen="primary") == PNG
+    assert [name for name, _ in calls] == ["import", "ffmpeg"]
+    assert calls[0][1] == [
+        "/usr/bin/import",
+        "-display",
+        ":99",
+        "-window",
+        "root",
+        "png:-",
+    ]
+    assert calls[1][1] == [
+        "/usr/bin/ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "x11grab",
+        "-i",
+        ":99",
+        "-frames:v",
+        "1",
+        "-f",
+        "image2pipe",
+        "-vcodec",
+        "png",
+        "pipe:1",
+    ]
+
+
+async def test_x11_screenshot_import_non_png_falls_back_to_ffmpeg() -> None:
+    which = lambda name: "/usr/bin/ffmpeg" if name == "ffmpeg" else None  # noqa: E731
+    calls: list[str] = []
+
+    class FallbackBackend(FakeX11DesktopBackend):
+        async def _run_ffmpeg(self, argv: Sequence[str]) -> bytes:
+            calls.append(list(argv)[0])
+            return PNG
+
+    backend = FallbackBackend(which=which)
+    assert await backend.screenshot("s1", window_id="0x65") == PNG
+    assert calls == ["/usr/bin/ffmpeg"]
+
+    # Import present but returns non-PNG; ffmpeg fallback still succeeds.
+    both = lambda name: {  # noqa: E731
+        "import": "/usr/bin/import",
+        "ffmpeg": "/usr/bin/ffmpeg",
+    }.get(name)
+    calls.clear()
+
+    class BothBackend(FallbackBackend):
+        async def _run_import(self, argv: Sequence[str]) -> bytes:
+            calls.append("import")
+            return b"not-png"
+
+    backend_both = BothBackend(which=both)
+    assert await backend_both.screenshot("s1") == PNG
+    assert calls == ["import", "/usr/bin/ffmpeg"]
+
+
+async def test_x11_screenshot_ffmpeg_runner_env_and_fail_closed() -> None:
+    runner_calls: list[tuple[list[str], dict[str, str]]] = []
+
+    def runner(argv: list[str], env: dict[str, str]) -> bytes:
+        runner_calls.append((argv, env))
+        return PNG
+
+    class RunnerBackend(FakeX11DesktopBackend):
+        async def _run_import(self, argv: Sequence[str]) -> bytes:
+            return await X11DesktopBackend._run_command(self, argv)
+
+        async def _run_ffmpeg(self, argv: Sequence[str]) -> bytes:
+            return await X11DesktopBackend._run_command(self, argv)
+
+    which = lambda name: "/usr/bin/ffmpeg" if name == "ffmpeg" else None  # noqa: E731
+    backend = RunnerBackend(which=which, runner=runner)
+    assert await backend.screenshot("s1") == PNG
+    assert runner_calls
+    argv, env = runner_calls[0]
+    assert argv == [
+        "/usr/bin/ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "x11grab",
+        "-i",
+        ":99",
+        "-frames:v",
+        "1",
+        "-f",
+        "image2pipe",
+        "-vcodec",
+        "png",
+        "pipe:1",
+    ]
+    assert env["DISPLAY"] == ":99"
+
+    # Missing both providers is unavailable fail-closed.
+    with pytest.raises(DesktopUnavailableError, match="import|ffmpeg"):
+        await FakeX11DesktopBackend(which=lambda name: None).screenshot("s1")
+
+    # Non-PNG from ffmpeg fails closed.
+    class BadFfmpegBackend(FakeX11DesktopBackend):
+        async def _run_ffmpeg(self, argv: Sequence[str]) -> bytes:
+            return b"not-png"
+
+    with pytest.raises(DesktopSessionError, match="ffmpeg.*PNG|PNG"):
+        await BadFfmpegBackend(which=which).screenshot("s1")
+
+    # Error from ffmpeg (with no import) fails closed.
+    class BrokenFfmpegBackend(FakeX11DesktopBackend):
+        async def _run_ffmpeg(self, argv: Sequence[str]) -> bytes:
+            raise DesktopSessionError("ffmpeg exit 1")
+
+    with pytest.raises(DesktopSessionError, match="ffmpeg failed|ffmpeg"):
+        await BrokenFfmpegBackend(which=which).screenshot("s1")
+
+
+async def test_x11_screenshot_import_timeout_falls_back_to_ffmpeg() -> None:
+    import asyncio
+
+    which = lambda name: {  # noqa: E731
+        "import": "/usr/bin/import",
+        "ffmpeg": "/usr/bin/ffmpeg",
+    }.get(name)
+    calls: list[str] = []
+
+    class SlowImportBackend(FakeX11DesktopBackend):
+        async def _run_import(self, argv: Sequence[str]) -> bytes:
+            calls.append("import")
+            await asyncio.sleep(0.2)
+            return PNG
+
+        async def _run_ffmpeg(self, argv: Sequence[str]) -> bytes:
+            calls.append("ffmpeg")
+            return PNG
+
+    backend = SlowImportBackend(which=which, screenshot_timeout_s=0.05)
+    assert await backend.screenshot("s1") == PNG
+    assert calls == ["import", "ffmpeg"]
 
 
 @pytest.mark.skipif(

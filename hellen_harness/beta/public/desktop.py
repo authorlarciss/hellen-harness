@@ -1189,11 +1189,14 @@ class _XClassHint(ctypes.Structure):
 
 
 class X11DesktopBackend:
-    """Linux/X11 desktop backend via libX11/libXtst ctypes (+ ImageMagick import).
+    """Linux/X11 desktop backend via libX11/libXtst ctypes (+ screenshot tool).
 
     Native Wayland is not supported; XWayland works when DISPLAY is available.
-    macOS/Windows fail closed as unavailable. Screenshot requires ImageMagick
-    ``import`` and returns PNG bytes. All X11/XTest/import errors fail closed.
+    macOS/Windows fail closed as unavailable. Screenshots try ImageMagick
+    ``import`` first when available and fall back to ffmpeg x11grab on missing
+    binary/failure/non-PNG/timeout; both return PNG bytes. ffmpeg x11grab
+    captures the root display for the requested DISPLAY (ImageMagick handles
+    window-specific targets). All X11/XTest/screenshot errors fail closed.
     """
 
     _MODIFIER_KEYSYMS = {
@@ -1242,6 +1245,7 @@ class X11DesktopBackend:
         runner: Callable[..., Any] | None = None,
         env: Mapping[str, str] | None = None,
         platform: str | None = None,
+        screenshot_timeout_s: float | None = 2.0,
     ) -> None:
         if x11_lib is not None and libx11 is not None:
             raise ValueError("pass x11_lib or libx11, not both")
@@ -1257,6 +1261,16 @@ class X11DesktopBackend:
         self._runner = runner
         self._env = dict(env) if env is not None else dict(os.environ)
         self._platform = platform or sys.platform
+        if screenshot_timeout_s is not None and (
+            isinstance(screenshot_timeout_s, bool)
+            or not isinstance(screenshot_timeout_s, (int, float))
+            or not math.isfinite(float(screenshot_timeout_s))
+            or screenshot_timeout_s <= 0
+        ):
+            raise ValueError("X11 screenshot_timeout_s must be positive or None")
+        self._screenshot_timeout_s = (
+            None if screenshot_timeout_s is None else float(screenshot_timeout_s)
+        )
         self._x11: Any | None = None
         self._xtst: Any | None = None
         self._display_handle: Any | None = None
@@ -1954,7 +1968,13 @@ class X11DesktopBackend:
     def _import_binary(self) -> str:
         path = self._which("import")
         if not path:
-            raise DesktopUnavailableError("ImageMagick 'import' is required for X11 screenshots")
+            raise DesktopUnavailableError("ImageMagick 'import' is unavailable for X11 screenshots")
+        return path
+
+    def _ffmpeg_binary(self) -> str:
+        path = self._which("ffmpeg")
+        if not path:
+            raise DesktopUnavailableError("ffmpeg is unavailable for X11 x11grab screenshots")
         return path
 
     def _screenshot_argv(self, window_id: str | None) -> list[str]:
@@ -1969,33 +1989,138 @@ class X11DesktopBackend:
             "png:-",
         ]
 
-    async def _run_import(self, argv: Sequence[str]) -> bytes:
+    def _ffmpeg_argv(self) -> list[str]:
+        display = self.display or ":0"
+        return [
+            self._ffmpeg_binary(),
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "x11grab",
+            "-i",
+            display,
+            "-frames:v",
+            "1",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "png",
+            "pipe:1",
+        ]
+
+    def _screenshot_candidates(
+        self,
+        window_id: str | None,
+    ) -> list[tuple[str, list[str]]]:
+        """Return provider attempts in order.
+
+        ImageMagick ``import`` is tried first when available; its known
+        hangs/failures/non-PNG output fall back to ffmpeg x11grab. If ffmpeg
+        is the only available provider it is used directly. Missing both is
+        fail-closed.
+        """
+        candidates: list[tuple[str, list[str]]] = []
+        display = self.display or ":0"
+        import_path = self._which("import")
+        if import_path:
+            target = window_id if window_id is not None else "root"
+            candidates.append(
+                (
+                    "import",
+                    [
+                        import_path,
+                        "-display",
+                        display,
+                        "-window",
+                        target,
+                        "png:-",
+                    ],
+                )
+            )
+        ffmpeg_path = self._which("ffmpeg")
+        if ffmpeg_path:
+            candidates.append(
+                (
+                    "ffmpeg",
+                    [
+                        ffmpeg_path,
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-f",
+                        "x11grab",
+                        "-i",
+                        display,
+                        "-frames:v",
+                        "1",
+                        "-f",
+                        "image2pipe",
+                        "-vcodec",
+                        "png",
+                        "pipe:1",
+                    ],
+                )
+            )
+        if not candidates:
+            raise DesktopUnavailableError(
+                "X11 screenshot requires ImageMagick 'import' or ffmpeg x11grab"
+            )
+        return candidates
+
+    def _invoke_runner(
+        self,
+        argv: list[str],
+        env: dict[str, str],
+    ) -> Any:
+        runner = self._runner
+        if runner is None:
+            raise DesktopSessionError("X11 screenshot runner is not configured")
+        try:
+            signature = inspect.signature(runner)
+        except (TypeError, ValueError):
+            return runner(argv)
+        parameters = list(signature.parameters.values())
+        positional = [
+            item
+            for item in parameters
+            if item.kind
+            in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        ]
+        if any(item.kind is inspect.Parameter.VAR_POSITIONAL for item in parameters):
+            return runner(argv, env)
+        args: list[Any] = []
+        for index, item in enumerate(positional):
+            name = item.name.lower()
+            if name in {"env", "environment"}:
+                args.append(env)
+            elif index == 0 or name in {"argv", "args", "command"}:
+                args.append(argv)
+            else:
+                args.append(env)
+        kwargs: dict[str, Any] = {}
+        for item in parameters:
+            if item.kind is not inspect.Parameter.KEYWORD_ONLY:
+                continue
+            name = item.name.lower()
+            if name in {"env", "environment"}:
+                kwargs[item.name] = env
+            elif name in {"argv", "args", "command"}:
+                kwargs[item.name] = argv
+            elif item.default is inspect.Parameter.empty:
+                kwargs[item.name] = env
+        if any(item.kind is inspect.Parameter.VAR_KEYWORD for item in parameters):
+            kwargs.setdefault("env", env)
+            kwargs.setdefault("argv", argv)
+        return runner(*args, **kwargs)
+
+    async def _run_command(self, argv: Sequence[str]) -> bytes:
         display = self.display or ":0"
         env = dict(self._env)
         env["DISPLAY"] = display
         if self._runner is not None:
             try:
-                try:
-                    signature = inspect.signature(self._runner)
-                    positional = [
-                        item
-                        for item in signature.parameters.values()
-                        if item.kind
-                        in (
-                            inspect.Parameter.POSITIONAL_ONLY,
-                            inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                        )
-                    ]
-                    has_varargs = any(
-                        item.kind is inspect.Parameter.VAR_POSITIONAL
-                        for item in signature.parameters.values()
-                    )
-                    if has_varargs or len(positional) >= 2:
-                        raw = self._runner(list(argv), env)
-                    else:
-                        raw = self._runner(list(argv))
-                except (TypeError, ValueError):
-                    raw = self._runner(list(argv))
+                raw = self._invoke_runner(list(argv), env)
                 if inspect.isawaitable(raw):
                     raw = await raw
                 if isinstance(raw, bytearray):
@@ -2027,6 +2152,21 @@ class X11DesktopBackend:
             )
         return bytes(stdout)
 
+    async def _run_import(self, argv: Sequence[str]) -> bytes:
+        return await self._run_command(argv)
+
+    async def _run_ffmpeg(self, argv: Sequence[str]) -> bytes:
+        return await self._run_command(argv)
+
+    async def _run_screenshot_provider(
+        self,
+        name: str,
+        argv: Sequence[str],
+    ) -> bytes:
+        if name == "import":
+            return await self._run_import(argv)
+        return await self._run_ffmpeg(argv)
+
     async def screenshot(
         self,
         session_id: str,
@@ -2039,11 +2179,34 @@ class X11DesktopBackend:
         target_id = (
             self._window_id_text(self._parse_xid(window_id)) if window_id is not None else None
         )
-        argv = self._screenshot_argv(target_id)
-        data = await self._run_import(argv)
-        if not data.startswith(b"\x89PNG\r\n\x1a\n"):
-            raise DesktopSessionError("X11 screenshot did not return PNG bytes")
-        return data
+        candidates = self._screenshot_candidates(target_id)
+        errors: list[str] = []
+        for name, argv in candidates:
+            try:
+                operation = self._run_screenshot_provider(name, argv)
+                if self._screenshot_timeout_s is not None:
+                    data = await asyncio.wait_for(
+                        operation,
+                        timeout=self._screenshot_timeout_s,
+                    )
+                else:
+                    data = await operation
+            except TimeoutError:
+                errors.append(f"{name} timed out after {self._screenshot_timeout_s}s")
+                continue
+            except DesktopError as error:
+                errors.append(f"{name} failed: {error}")
+                continue
+            except Exception as error:  # noqa: BLE001 - provider failure falls back
+                errors.append(f"{name} failed: {error}")
+                continue
+            if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+                errors.append(f"{name} did not return PNG bytes")
+                continue
+            return data
+        raise DesktopSessionError(
+            "X11 screenshot failed" + (": " + "; ".join(errors) if errors else "")
+        )
 
     async def abort(self, session_id: str) -> None:
         del session_id
