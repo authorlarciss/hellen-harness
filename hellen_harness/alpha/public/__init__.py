@@ -54,7 +54,16 @@ from hellen_harness.alpha.public.identity import SessionProfile as SessionProfil
 from hellen_harness.alpha.public.image import ImageBackend as ImageBackend
 from hellen_harness.alpha.public.image import ImageBackendError as ImageBackendError
 from hellen_harness.alpha.public.model import AGENT_TURN_STATUSES as AGENT_TURN_STATUSES
+from hellen_harness.alpha.public.model import (
+    COMPACTION_APPLICABLE_STATUSES as COMPACTION_APPLICABLE_STATUSES,
+)
 from hellen_harness.alpha.public.model import USER_TURN_STATUSES as USER_TURN_STATUSES
+from hellen_harness.alpha.public.model import CompactionCheckpoint as CompactionCheckpoint
+from hellen_harness.alpha.public.model import (
+    CompactionCheckpointStatus as CompactionCheckpointStatus,
+)
+from hellen_harness.alpha.public.model import CompactionId as CompactionId
+from hellen_harness.alpha.public.model import CompactionStatus as CompactionStatus
 from hellen_harness.alpha.public.model import DynOwner as DynOwner
 from hellen_harness.alpha.public.model import FinishReason as FinishReason
 from hellen_harness.alpha.public.model import Participant as Participant
@@ -138,6 +147,11 @@ from hellen_harness.alpha.public.web import WebSearchItem as WebSearchItem
 from hellen_harness.alpha.public.web import WebSearchProvider as WebSearchProvider
 
 __all__ = [
+    "CompactionId",
+    "COMPACTION_APPLICABLE_STATUSES",
+    "CompactionStatus",
+    "CompactionCheckpointStatus",
+    "CompactionCheckpoint",
     "ParticipantInvoker",
     "ParticipantInvocation",
     "ParticipantNotAgentError",

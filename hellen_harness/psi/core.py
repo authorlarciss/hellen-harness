@@ -11,6 +11,7 @@ from hellen_axis.psi.contracts.alpha import Entity
 from hellen_storage.psi.contracts.alpha import BlobRef
 
 from hellen_harness.beta.public.approvals import ApprovalRepository
+from hellen_harness.beta.public.compactions import CompactionCheckpointRepository
 from hellen_harness.beta.public.context_config import ContextConfigRepository
 from hellen_harness.beta.public.line_state import LineStateRepository
 from hellen_harness.beta.public.models import ModelRegistry
@@ -29,6 +30,9 @@ from hellen_harness.psi.contracts.alpha import (
     Approval,
     Budget,
     ChatResult,
+    CompactionCheckpoint,
+    CompactionId,
+    CompactionStatus,
     ContentBlock,
     ContextMode,
     ContextSettings,
@@ -71,6 +75,7 @@ class AgentRuntime:
     model_registry: ModelRegistry | None = None
     tool_registry: ToolRegistry | None = None
     tool_loop: ToolLoop | None = None
+    compactions: CompactionCheckpointRepository | None = None
 
     async def put_role(self, spec: RoleSpec) -> Entity:
         return await self.roles.put_role(spec)
@@ -467,6 +472,61 @@ class AgentRuntime:
 
     async def get_pin(self, session_id: SessionId, pin_id: PinId) -> Pin | None:
         return await self.sessions.get_pin(session_id, pin_id)
+
+    async def create_compaction_checkpoint(
+        self,
+        session_id: SessionId,
+        text: str,
+        *,
+        checkpoint_id: CompactionId | None = None,
+        turn_ids: tuple[TurnId, ...] | None = None,
+        owner: DynOwner | str | None = None,
+        status: CompactionStatus | str = CompactionStatus.ACTIVE,
+        supersedes: CompactionId | str | None = None,
+        sealed: bool = True,
+    ) -> CompactionCheckpoint:
+        return await self.sessions.create_compaction_checkpoint(
+            session_id,
+            text,
+            checkpoint_id=checkpoint_id,
+            turn_ids=turn_ids,
+            owner=owner,
+            status=status,
+            supersedes=supersedes,
+            sealed=sealed,
+        )
+
+    async def compaction_checkpoints(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+    ) -> tuple[CompactionCheckpoint, ...]:
+        return await self.sessions.compaction_checkpoints(session_id, owner=owner)
+
+    async def list_compaction_checkpoints(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+    ) -> tuple[CompactionCheckpoint, ...]:
+        return await self.sessions.list_compaction_checkpoints(
+            session_id,
+            owner=owner,
+        )
+
+    async def get_compaction_checkpoint(
+        self,
+        session_id: SessionId,
+        checkpoint_id: CompactionId,
+        *,
+        owner: DynOwner | str | None = None,
+    ) -> CompactionCheckpoint | None:
+        return await self.sessions.get_compaction_checkpoint(
+            session_id,
+            checkpoint_id,
+            owner=owner,
+        )
 
     async def list_sessions(self) -> tuple[Session, ...]:
         return await self.sessions.sessions()

@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from hellen_harness.psi.contracts.alpha import (
     ClientId,
+    CompactionId,
     DynId,
     EffectId,
     PinId,
@@ -43,12 +44,17 @@ def new_summary_id() -> SummaryId:
     return SummaryId(_new("sum"))
 
 
+def new_compaction_id() -> CompactionId:
+    return CompactionId(_new("cmp"))
+
+
 def new_client_id() -> ClientId:
     return ClientId(_new("c"))
 
 
 __all__ = [
     "new_client_id",
+    "new_compaction_id",
     "new_dyn_id",
     "new_effect_id",
     "new_pin_id",

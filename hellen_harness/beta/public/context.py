@@ -11,8 +11,10 @@ from typing import cast
 from hellen_axis.psi.contracts.alpha import CategoricalValue, Entity, MeasurableValue, TextValue
 
 from hellen_harness.psi.contracts.alpha import (
+    COMPACTION_APPLICABLE_STATUSES,
     DYN_APPLICABLE_STATUSES,
     AgentRole,
+    CompactionCheckpoint,
     ContextMode,
     DynAuthor,
     DynOwner,
@@ -81,6 +83,9 @@ def assemble_prompt(
     participant_id: str | None = None,
     context_owner: DynOwner | str | None = None,
     include_shared_dyn: bool = False,
+    compactions: tuple[CompactionCheckpoint, ...] = (),
+    checkpoints: tuple[CompactionCheckpoint, ...] | None = None,
+    compaction_checkpoints: tuple[CompactionCheckpoint, ...] | None = None,
 ) -> str:
     """Детерминированный текст: роль, пины, эффекты, история, запрос.
 
@@ -102,6 +107,19 @@ def assemble_prompt(
     history = tuple(
         turn for turn in all_history if turn.owner.is_shared or turn.owner == context_owner_resolved
     )
+    raw_compactions: list[CompactionCheckpoint] = list(compactions)
+    if checkpoints is not None:
+        raw_compactions.extend(checkpoints)
+    if compaction_checkpoints is not None:
+        raw_compactions.extend(compaction_checkpoints)
+    normalized_compactions: list[CompactionCheckpoint] = []
+    seen_compaction_ids: set[str] = set()
+    for checkpoint in raw_compactions:
+        checkpoint_id = str(checkpoint.id)
+        if checkpoint_id in seen_compaction_ids:
+            continue
+        seen_compaction_ids.add(checkpoint_id)
+        normalized_compactions.append(checkpoint)
     if role_identity is not None:
         lines = [
             "HELLEN CONTEXT v2",
@@ -218,6 +236,92 @@ def assemble_prompt(
         else:
             summary_at[start] = summary
             summary_skip.update(coverage)
+
+    compaction_at: dict[int, CompactionCheckpoint] = {}
+    compaction_skip: set[int] = set()
+    visible_compactions = [
+        checkpoint
+        for checkpoint in normalized_compactions
+        if checkpoint.owner.is_shared or checkpoint.owner == context_owner_resolved
+    ]
+    superseded_checkpoint_ids = {
+        str(checkpoint.supersedes)
+        for checkpoint in visible_compactions
+        if checkpoint.supersedes is not None
+    }
+    compaction_candidates: list[tuple[CompactionCheckpoint, set[int], int]] = []
+    for checkpoint in visible_compactions:
+        if str(checkpoint.id) in superseded_checkpoint_ids:
+            continue
+        if checkpoint.status not in COMPACTION_APPLICABLE_STATUSES:
+            continue
+        if not checkpoint.sealed:
+            continue
+        checkpoint_mode = (
+            checkpoint.context_mode
+            if checkpoint.context_mode is not None
+            else checkpoint.snapshot.context_mode
+        )
+        if checkpoint_mode is not mode:
+            continue
+        owner_history = tuple(
+            turn for turn in all_history if turn.owner.is_shared or turn.owner == checkpoint.owner
+        )
+        if len(checkpoint.turn_ids) > len(owner_history):
+            continue
+        if tuple(turn.id for turn in owner_history[: len(checkpoint.turn_ids)]) != (
+            checkpoint.turn_ids
+        ):
+            continue
+        if any(turn_id not in visible_id_to_index for turn_id in checkpoint.turn_ids):
+            continue
+        coverage_indices = {visible_id_to_index[turn_id] for turn_id in checkpoint.turn_ids}
+        last_visible_index = max(coverage_indices)
+        live_hashes = {
+            line_hash(owner_history[: len(checkpoint.turn_ids)]),
+            line_hash(history[: last_visible_index + 1]),
+        }
+        full_indices = [
+            full_id_to_index[turn_id]
+            for turn_id in checkpoint.turn_ids
+            if turn_id in full_id_to_index
+        ]
+        if len(full_indices) == len(checkpoint.turn_ids):
+            live_hashes.add(line_hash(all_history[: max(full_indices) + 1]))
+        if checkpoint.source_hash not in live_hashes:
+            continue
+        if checkpoint.tip is not None and checkpoint.tip != checkpoint.turn_ids[-1]:
+            continue
+        compaction_candidates.append((checkpoint, coverage_indices, min(coverage_indices)))
+    conflicting_compactions: set[int] = set()
+    for left in range(len(compaction_candidates)):
+        left_checkpoint, left_coverage, _ = compaction_candidates[left]
+        for right in range(left + 1, len(compaction_candidates)):
+            right_checkpoint, right_coverage, _ = compaction_candidates[right]
+            if left_checkpoint.owner == right_checkpoint.owner:
+                continue
+            if left_coverage & right_coverage:
+                conflicting_compactions.add(left)
+                conflicting_compactions.add(right)
+    # Same-owner overlap: keep larger coverage (legacy summary priority).
+    owner_compaction_covered: dict[DynOwner, set[int]] = {}
+    ordered_compactions = sorted(
+        enumerate(compaction_candidates),
+        key=lambda item: (
+            -len(item[1][1]),
+            item[1][0].created_at,
+            str(item[1][0].id),
+        ),
+    )
+    for candidate_index, (checkpoint, coverage, compaction_start) in ordered_compactions:
+        if candidate_index in conflicting_compactions:
+            continue
+        owner_covered = owner_compaction_covered.setdefault(checkpoint.owner, set())
+        if coverage & owner_covered:
+            continue
+        owner_covered.update(coverage)
+        compaction_at[compaction_start] = checkpoint
+        compaction_skip.update(coverage)
 
     # Dyn range projection (ADR-0011): per-turn compatibility + whole-turn ranges.
     dyn_range_at: dict[int, tuple[DynTurn, int]] = {}
@@ -412,6 +516,13 @@ def assemble_prompt(
 
     index = 0
     while index < len(history):
+        if index in compaction_at:
+            lines.append(f"[compaction summary]: {compaction_at[index].text}")
+            index += 1
+            continue
+        if index in compaction_skip:
+            index += 1
+            continue
         if index in range_at:
             summary, length = range_at[index]
             lines.append(f"[range summary]: {summary.text}")

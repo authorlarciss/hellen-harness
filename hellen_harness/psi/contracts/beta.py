@@ -76,6 +76,16 @@ from hellen_harness.beta.public.builtin_tools import ImageEditTool as ImageEditT
 from hellen_harness.beta.public.builtin_tools import ImageReadTool as ImageReadTool
 from hellen_harness.beta.public.builtin_tools import ShellExecTool as ShellExecTool
 from hellen_harness.beta.public.builtin_tools import WorkspaceTool as WorkspaceTool
+from hellen_harness.beta.public.compactions import COMPACTION_AXES as COMPACTION_AXES
+from hellen_harness.beta.public.compactions import (
+    COMPACTION_CHECKPOINT_AXES as COMPACTION_CHECKPOINT_AXES,
+)
+from hellen_harness.beta.public.compactions import (
+    KIND_COMPACTION_CHECKPOINT as KIND_COMPACTION_CHECKPOINT,
+)
+from hellen_harness.beta.public.compactions import (
+    CompactionCheckpointRepository as CompactionCheckpointRepository,
+)
 from hellen_harness.beta.public.grants import (
     ApprovalDenyCache as ApprovalDenyCache,
 )
@@ -219,6 +229,12 @@ from hellen_harness.beta.public.web_tools import WebSearchError as WebSearchErro
 from hellen_harness.beta.public.web_tools import WebSearchTool as WebSearchTool
 from hellen_harness.delta.public import ForgeImageBackend as ForgeImageBackend
 from hellen_harness.delta.public import HttpModelProvider as HttpModelProvider
+from hellen_harness.psi.contracts.alpha import CompactionCheckpoint as CompactionCheckpoint
+from hellen_harness.psi.contracts.alpha import (
+    CompactionCheckpointStatus as CompactionCheckpointStatus,
+)
+from hellen_harness.psi.contracts.alpha import CompactionId as CompactionId
+from hellen_harness.psi.contracts.alpha import CompactionStatus as CompactionStatus
 from hellen_harness.psi.contracts.alpha import DescriptionSource as DescriptionSource
 from hellen_harness.psi.contracts.alpha import DynOwner as DynOwner
 from hellen_harness.psi.contracts.alpha import InputStep as InputStep
@@ -239,6 +255,14 @@ from hellen_harness.psi.contracts.alpha import UserInputStatus as UserInputStatu
 from hellen_harness.psi.contracts.alpha import UserInputStep as UserInputStep
 
 __all__ = [
+    "KIND_COMPACTION_CHECKPOINT",
+    "COMPACTION_CHECKPOINT_AXES",
+    "COMPACTION_AXES",
+    "CompactionCheckpointRepository",
+    "CompactionStatus",
+    "CompactionId",
+    "CompactionCheckpointStatus",
+    "CompactionCheckpoint",
     "DEFAULT_PARTICIPANT_INVOKE_TIMEOUT_S",
     "PARTICIPANT_INVOKE_TOOL_NAME",
     "PARTICIPANT_INVOKE_SCOPE",

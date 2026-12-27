@@ -29,6 +29,7 @@ from hellen_harness.beta.public.builtin_tools import (
     WebSearchTool,
     WorkspaceTool,
 )
+from hellen_harness.beta.public.compactions import CompactionCheckpointRepository
 from hellen_harness.beta.public.context_config import ContextConfigRepository
 from hellen_harness.beta.public.line_state import LineStateRepository
 from hellen_harness.beta.public.mcp import McpToolAdapter
@@ -124,6 +125,8 @@ async def build_runtime(
     await line_state.ensure_schema()
     summaries = SummaryRepository(storage, clock=clock)
     await summaries.ensure_schema()
+    compactions = CompactionCheckpointRepository(storage, clock=clock)
+    await compactions.ensure_schema()
     policy = PolicyEngine(roles)
     resolver = AgentResolver()
     plugin_mode = (
@@ -265,6 +268,7 @@ async def build_runtime(
         responder or resolver.make_echo_responder(),
         clock=clock,
         tool_loop=tool_loop,
+        compactions=compactions,
     )
     orchestrator = AgentOrchestrator(
         sessions,
@@ -293,6 +297,7 @@ async def build_runtime(
         model_registry=model_registry,
         tool_registry=tool_registry,
         tool_loop=tool_loop,
+        compactions=compactions,
     )
 
 

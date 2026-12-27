@@ -22,6 +22,7 @@ DynId = NewType("DynId", str)
 PinId = NewType("PinId", str)
 EffectId = NewType("EffectId", str)
 SummaryId = NewType("SummaryId", str)
+CompactionId = NewType("CompactionId", str)
 ClientId = NewType("ClientId", str)
 
 
@@ -794,6 +795,100 @@ class Summary:
         return self.owner.participant_id
 
 
+# ---------------------------------------------------------- compaction
+class CompactionStatus(StrEnum):
+    ACTIVE = "active"
+    SEALED = "sealed"
+    SUPERSEDED = "superseded"
+    STALE = "stale"
+    UNKNOWN = "unknown"
+
+
+CompactionCheckpointStatus = CompactionStatus
+COMPACTION_APPLICABLE_STATUSES = frozenset({CompactionStatus.ACTIVE, CompactionStatus.SEALED})
+
+
+@dataclass(frozen=True, slots=True)
+class CompactionCheckpoint:
+    """Sealed prefix compaction checkpoint (ADR-0011)."""
+
+    id: CompactionId
+    session_id: SessionId
+    turn_ids: tuple[TurnId, ...]
+    snapshot: Snapshot
+    text: str
+    created_at: datetime
+    owner: DynOwner = DynOwner.SHARED
+    tip: TurnId | None = None
+    context_mode: ContextMode | None = None
+    source_hash: str | None = None
+    status: CompactionStatus = CompactionStatus.ACTIVE
+    supersedes: CompactionId | None = None
+    sealed: bool = True
+
+    def __post_init__(self) -> None:
+        if not str(self.id) or not str(self.session_id):
+            raise ValueError("compaction id and session_id must be non-empty")
+        if not isinstance(self.snapshot, Snapshot):
+            raise ValueError("compaction snapshot must be Snapshot")
+        turns = tuple(self.turn_ids)
+        if not turns:
+            raise ValueError("compaction turn_ids must be non-empty")
+        if len(set(turns)) != len(turns):
+            raise ValueError("compaction turn_ids must be unique")
+        if not isinstance(self.text, str) or not self.text.strip():
+            raise ValueError("compaction text must be non-empty")
+        if self.created_at.tzinfo is None or self.created_at.utcoffset() is None:
+            raise ValueError("compaction created_at must be timezone-aware")
+        object.__setattr__(self, "created_at", self.created_at.astimezone(UTC))
+        object.__setattr__(self, "turn_ids", turns)
+        if self.owner is None:
+            object.__setattr__(self, "owner", DynOwner.SHARED)
+        elif not isinstance(self.owner, DynOwner):
+            try:
+                object.__setattr__(self, "owner", DynOwner(self.owner))
+            except ValueError as error:
+                raise ValueError(f"invalid compaction owner: {self.owner!r}") from error
+        tip = self.tip if self.tip is not None else self.snapshot.tip
+        if tip is not None and not str(tip).strip():
+            raise ValueError("compaction tip must be non-empty or None")
+        object.__setattr__(self, "tip", tip)
+        mode = self.context_mode if self.context_mode is not None else self.snapshot.context_mode
+        if not isinstance(mode, ContextMode):
+            mode = ContextMode(mode)
+        object.__setattr__(self, "context_mode", mode)
+        source_hash = self.source_hash
+        if source_hash is None:
+            source_hash = self.snapshot.line_hash
+        if not isinstance(source_hash, str) or not source_hash.strip():
+            raise ValueError("compaction source_hash must be non-empty")
+        object.__setattr__(self, "source_hash", source_hash)
+        if self.status is None:
+            object.__setattr__(self, "status", CompactionStatus.ACTIVE)
+        elif not isinstance(self.status, CompactionStatus):
+            object.__setattr__(self, "status", CompactionStatus(self.status))
+        if self.supersedes == self.id:
+            raise ValueError("compaction cannot supersede itself")
+        if not isinstance(self.sealed, bool):
+            raise ValueError("compaction sealed must be bool")
+
+    @property
+    def is_sealed(self) -> bool:
+        return self.sealed
+
+    @property
+    def read_only(self) -> bool:
+        return True
+
+    @property
+    def is_shared_owner(self) -> bool:
+        return self.owner.is_shared
+
+    @property
+    def owner_participant_id(self) -> str | None:
+        return self.owner.participant_id
+
+
 # ------------------------------------------------------------- log record
 SCHEMA_VERSION = 1
 
@@ -828,6 +923,11 @@ class LogRecord:
 
 
 __all__ = [
+    "CompactionId",
+    "COMPACTION_APPLICABLE_STATUSES",
+    "CompactionStatus",
+    "CompactionCheckpointStatus",
+    "CompactionCheckpoint",
     "ParticipantNotAgentError",
     "ParticipantDisabledError",
     "ParticipantNotFoundError",

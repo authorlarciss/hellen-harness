@@ -389,6 +389,30 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
     ),
     AxisDefinition(name="compaction_line_hash", kind=AxisKind.TEXT),
     AxisDefinition(
+        name="compaction_context_mode",
+        kind=AxisKind.CATEGORICAL,
+        strict=True,
+        values=("dynamic", "static"),
+    ),
+    AxisDefinition(name="compaction_source_hash", kind=AxisKind.TEXT),
+    AxisDefinition(
+        name="compaction_status",
+        kind=AxisKind.CATEGORICAL,
+        strict=True,
+        values=("active", "sealed", "superseded", "stale", "unknown"),
+    ),
+    AxisDefinition(
+        name="compaction_supersedes",
+        kind=AxisKind.REFERENCE,
+        target=Kind("hellen.agent.compaction_checkpoint"),
+    ),
+    AxisDefinition(
+        name="compaction_sealed",
+        kind=AxisKind.CATEGORICAL,
+        strict=True,
+        values=("true", "false"),
+    ),
+    AxisDefinition(
         name="compaction_covers",
         kind=AxisKind.REFERENCE,
         multi=True,

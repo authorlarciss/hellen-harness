@@ -15,6 +15,7 @@ from hellen_axis.psi.contracts.alpha import CategoricalValue, Entity
 from hellen_storage.psi.contracts.alpha import BlobRef
 
 from hellen_harness.beta.public.approvals import ApprovalRepository
+from hellen_harness.beta.public.compactions import CompactionCheckpointRepository
 from hellen_harness.beta.public.context import assemble_prompt
 from hellen_harness.beta.public.context_config import ContextConfigRepository
 from hellen_harness.beta.public.history import active_pins, effects_from, line, turns_from
@@ -37,6 +38,9 @@ from hellen_harness.psi.contracts.alpha import (
     ChatRequest,
     ChatResult,
     ClientId,
+    CompactionCheckpoint,
+    CompactionId,
+    CompactionStatus,
     ContentBlock,
     ContextMode,
     ContextSettings,
@@ -57,10 +61,12 @@ from hellen_harness.psi.contracts.alpha import (
     PolicyDeniedError,
     ResponderError,
     RoleNotFoundError,
+    RoleStoreError,
     Session,
     SessionId,
     SessionNotFoundError,
     SessionProfile,
+    Snapshot,
     Step,
     StreamEvent,
     StreamKind,
@@ -80,7 +86,14 @@ from hellen_harness.psi.contracts.alpha import (
     UserInputStep,
 )
 from hellen_harness.psi.contracts.delta import IResponder, ISessionLog, IStreamingResponder
-from hellen_harness.psi.contracts.iota import frame_id, new_client_id, new_pin_id, new_session_id
+from hellen_harness.psi.contracts.iota import (
+    frame_id,
+    line_hash,
+    new_client_id,
+    new_compaction_id,
+    new_pin_id,
+    new_session_id,
+)
 
 
 def _clock() -> datetime:
@@ -224,6 +237,7 @@ class SessionService:
         lease_ttl: int = 900,
         heartbeat_interval_s: float = 60.0,
         tool_loop: ToolLoop | None = None,
+        compactions: CompactionCheckpointRepository | None = None,
     ) -> None:
         self._log = log
         self._roles = roles
@@ -240,6 +254,15 @@ class SessionService:
         self._lease_ttl = lease_ttl
         self._heartbeat_interval_s = heartbeat_interval_s
         self._tool_loop = tool_loop
+        self._compactions = compactions
+
+    async def _load_compactions(
+        self,
+        session_id: SessionId,
+    ) -> tuple[CompactionCheckpoint, ...]:
+        if self._compactions is None:
+            return ()
+        return await self._compactions.list(session_id)
 
     async def _load_active_pins(
         self,
@@ -464,6 +487,7 @@ class SessionService:
         settings: ContextSettings,
         summaries: tuple[Summary, ...],
         client_id: ClientId,
+        compactions: tuple[CompactionCheckpoint, ...] = (),
         actor: Actor = Actor.USER,
         approval_id: str | None = None,
         role_identity: AgentRole | None = None,
@@ -497,6 +521,7 @@ class SessionService:
             profile=profile_arg,
             participant_id=participant_id,
             include_shared_dyn=include_shared_dyn,
+            compactions=compactions,
         )
         frame = frame_id(
             session_id=str(session.id),
@@ -619,6 +644,7 @@ class SessionService:
         dyn = await self._log.dyn(session_id)
         settings = await self._context.get(session_id, session.context_mode)
         summaries = await self._summaries.list(session_id)
+        compactions = await self._load_compactions(session_id)
         decision = await self._policy.decide(role, actor, session.budget)
         if not decision.allowed:
             raise PolicyDeniedError(f"role {role_id!r}: {decision.reason}")
@@ -646,6 +672,7 @@ class SessionService:
                 settings=settings,
                 summaries=summaries,
                 client_id=client_id,
+                compactions=compactions,
                 actor=actor,
                 approval_id=approval_id,
             )
@@ -714,6 +741,7 @@ class SessionService:
         dyn = await self._log.dyn(session_id)
         settings = await self._context.get(session_id, session.context_mode)
         summaries = await self._summaries.list(session_id)
+        compactions = await self._load_compactions(session_id)
         decision = await self._policy.decide(role, actor, session.budget)
         if not decision.allowed:
             raise PolicyDeniedError(f"role {role_id!r}: {decision.reason}")
@@ -740,6 +768,7 @@ class SessionService:
                 settings=settings,
                 summaries=summaries,
                 client_id=client_id,
+                compactions=compactions,
                 actor=actor,
                 approval_id=approval_id,
                 role_identity=selection.role_identity,
@@ -824,6 +853,7 @@ class SessionService:
         dyn = await self._log.dyn(session_id)
         settings = await self._context.get(session_id, session.context_mode)
         summaries = await self._summaries.list(session_id)
+        compactions = await self._load_compactions(session_id)
         decision = await self._policy.decide(role, actor, session.budget)
         if not decision.allowed:
             raise PolicyDeniedError(f"role {role_id!r}: {decision.reason}")
@@ -874,6 +904,7 @@ class SessionService:
                 profile=selection.profile_arg,
                 participant_id=(participant.participant_id if participant is not None else None),
                 include_shared_dyn=is_participant,
+                compactions=compactions,
             )
             frame = frame_id(
                 session_id=str(session.id),
@@ -1025,6 +1056,7 @@ class SessionService:
         dyn = await self._log.dyn(session_id)
         settings = await self._context.get(session_id, session.context_mode)
         summaries = await self._summaries.list(session_id)
+        compactions = await self._load_compactions(session_id)
         decision = await self._policy.decide(role, actor, session.budget)
         if not decision.allowed:
             raise PolicyDeniedError(f"role {role_id!r}: {decision.reason}")
@@ -1076,6 +1108,7 @@ class SessionService:
                 profile=selection.profile_arg,
                 participant_id=(participant.participant_id if participant is not None else None),
                 include_shared_dyn=is_participant,
+                compactions=compactions,
             )
             frame = frame_id(
                 session_id=str(session.id),
@@ -1407,6 +1440,119 @@ class SessionService:
             return await self._log.get_pin(session_id, pin_id)
         except UnknownSessionError as error:
             raise SessionNotFoundError(f"session {session_id!r} not found") from error
+
+    async def create_compaction_checkpoint(
+        self,
+        session_id: SessionId,
+        text: str,
+        *,
+        checkpoint_id: CompactionId | None = None,
+        turn_ids: tuple[TurnId, ...] | None = None,
+        owner: DynOwner | str | None = None,
+        status: CompactionStatus | str = CompactionStatus.ACTIVE,
+        supersedes: CompactionId | str | None = None,
+        sealed: bool = True,
+    ) -> CompactionCheckpoint:
+        if self._compactions is None:
+            raise RoleStoreError("compaction repository is not configured")
+        try:
+            session = await self._log.session(session_id)
+        except UnknownSessionError as error:
+            raise SessionNotFoundError(f"session {session_id!r} not found") from error
+        records = await self._log.read(session_id)
+        tip = await self._line_state.get(session_id)
+        current_line = line(turns_from(records, session_id), tip=tip)
+        if not current_line:
+            raise ValueError("cannot compact an empty session line")
+        resolved_owner = DynOwner.SHARED if owner is None else DynOwner.coerce(owner)
+        owner_line = tuple(
+            turn for turn in current_line if turn.owner.is_shared or turn.owner == resolved_owner
+        )
+        if not owner_line:
+            raise ValueError("cannot compact an empty owner-visible line")
+        if turn_ids is None:
+            selected_turns = owner_line
+        else:
+            selected_ids = tuple(turn_ids)
+            if not selected_ids:
+                raise ValueError("compaction turn_ids must be non-empty")
+            prefix_ids = tuple(turn.id for turn in owner_line[: len(selected_ids)])
+            if selected_ids != prefix_ids:
+                raise ValueError("compaction checkpoint must cover a sealed line prefix")
+            selected_turns = owner_line[: len(selected_ids)]
+        if not text.strip():
+            raise ValueError("compaction text must be non-empty")
+        settings = await self._context.get(session_id, session.context_mode)
+        selected_ids = tuple(turn.id for turn in selected_turns)
+        resolved_status = (
+            status if isinstance(status, CompactionStatus) else CompactionStatus(status)
+        )
+        resolved_supersedes = None if supersedes is None else CompactionId(str(supersedes))
+        snapshot_hash = line_hash(selected_turns)
+        checkpoint = CompactionCheckpoint(
+            id=checkpoint_id if checkpoint_id is not None else new_compaction_id(),
+            session_id=session_id,
+            turn_ids=selected_ids,
+            snapshot=Snapshot(
+                line_hash=snapshot_hash,
+                context_mode=settings.mode,
+                tip=selected_turns[-1].id,
+            ),
+            text=text,
+            created_at=self._clock(),
+            owner=resolved_owner,
+            tip=selected_turns[-1].id,
+            context_mode=settings.mode,
+            source_hash=snapshot_hash,
+            status=resolved_status,
+            supersedes=resolved_supersedes,
+            sealed=sealed,
+        )
+        client_id = new_client_id()
+        async with self._lease_keeper(session_id, client_id):
+            created = await self._compactions.create(checkpoint)
+        return created
+
+    async def compaction_checkpoints(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+    ) -> tuple[CompactionCheckpoint, ...]:
+        try:
+            await self._log.session(session_id)
+        except UnknownSessionError as error:
+            raise SessionNotFoundError(f"session {session_id!r} not found") from error
+        if self._compactions is None:
+            return ()
+        return await self._compactions.list(session_id, owner=owner)
+
+    async def list_compaction_checkpoints(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+    ) -> tuple[CompactionCheckpoint, ...]:
+        return await self.compaction_checkpoints(session_id, owner=owner)
+
+    async def get_compaction_checkpoint(
+        self,
+        session_id: SessionId,
+        checkpoint_id: CompactionId,
+        *,
+        owner: DynOwner | str | None = None,
+    ) -> CompactionCheckpoint | None:
+        try:
+            await self._log.session(session_id)
+        except UnknownSessionError as error:
+            raise SessionNotFoundError(f"session {session_id!r} not found") from error
+        if self._compactions is None:
+            return None
+        return await self._compactions.get(
+            checkpoint_id,
+            session_id=session_id,
+            owner=owner,
+        )
 
     async def write_summary(
         self,

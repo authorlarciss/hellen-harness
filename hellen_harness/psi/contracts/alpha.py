@@ -116,6 +116,9 @@ from hellen_harness.alpha.public import serialize_blocks as serialize_blocks
 from hellen_harness.alpha.public.model import AGENT_TURN_STATUSES as AGENT_TURN_STATUSES
 from hellen_harness.alpha.public.model import ATTACHMENT as ATTACHMENT
 from hellen_harness.alpha.public.model import BUILTIN_KINDS as BUILTIN_KINDS
+from hellen_harness.alpha.public.model import (
+    COMPACTION_APPLICABLE_STATUSES as COMPACTION_APPLICABLE_STATUSES,
+)
 from hellen_harness.alpha.public.model import DYN as DYN
 from hellen_harness.alpha.public.model import DYN_APPLICABLE_STATUSES as DYN_APPLICABLE_STATUSES
 from hellen_harness.alpha.public.model import EFFECT as EFFECT
@@ -132,6 +135,12 @@ from hellen_harness.alpha.public.model import TURN_USER as TURN_USER
 from hellen_harness.alpha.public.model import USER_TURN_STATUSES as USER_TURN_STATUSES
 from hellen_harness.alpha.public.model import Budget as Budget
 from hellen_harness.alpha.public.model import ClientId as ClientId
+from hellen_harness.alpha.public.model import CompactionCheckpoint as CompactionCheckpoint
+from hellen_harness.alpha.public.model import (
+    CompactionCheckpointStatus as CompactionCheckpointStatus,
+)
+from hellen_harness.alpha.public.model import CompactionId as CompactionId
+from hellen_harness.alpha.public.model import CompactionStatus as CompactionStatus
 from hellen_harness.alpha.public.model import ContextMode as ContextMode
 from hellen_harness.alpha.public.model import DynAuthor as DynAuthor
 from hellen_harness.alpha.public.model import DynId as DynId
@@ -184,6 +193,11 @@ from hellen_harness.alpha.public.participant_invoke import (
 from hellen_harness.alpha.public.participant_invoke import ParticipantInvoker as ParticipantInvoker
 
 __all__ = [
+    "CompactionId",
+    "COMPACTION_APPLICABLE_STATUSES",
+    "CompactionStatus",
+    "CompactionCheckpointStatus",
+    "CompactionCheckpoint",
     "ParticipantInvoker",
     "ParticipantInvocation",
     "ParticipantNotAgentError",

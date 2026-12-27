@@ -16,6 +16,9 @@ from hellen_harness.psi.contracts.alpha import (
     ChatRequest,
     ChatResult,
     ClientId,
+    CompactionCheckpoint,
+    CompactionId,
+    CompactionStatus,
     ContentBlock,
     ContextMode,
     ContextSettings,
@@ -427,6 +430,41 @@ class IAgentRuntime(Protocol):
     async def set_context(
         self, session_id: SessionId, settings: ContextSettings
     ) -> ContextSettings: ...
+
+    async def create_compaction_checkpoint(
+        self,
+        session_id: SessionId,
+        text: str,
+        *,
+        checkpoint_id: CompactionId | None = None,
+        turn_ids: tuple[TurnId, ...] | None = None,
+        owner: DynOwner | str | None = None,
+        status: CompactionStatus | str = CompactionStatus.ACTIVE,
+        supersedes: CompactionId | str | None = None,
+        sealed: bool = True,
+    ) -> CompactionCheckpoint: ...
+
+    async def compaction_checkpoints(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+    ) -> tuple[CompactionCheckpoint, ...]: ...
+
+    async def list_compaction_checkpoints(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+    ) -> tuple[CompactionCheckpoint, ...]: ...
+
+    async def get_compaction_checkpoint(
+        self,
+        session_id: SessionId,
+        checkpoint_id: CompactionId,
+        *,
+        owner: DynOwner | str | None = None,
+    ) -> CompactionCheckpoint | None: ...
 
     async def summarize_range(
         self,
