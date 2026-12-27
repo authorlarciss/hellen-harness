@@ -12,7 +12,7 @@ import os
 import re
 import stat
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
@@ -247,6 +247,172 @@ class ArchiveTool:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class WorkspaceObservation:
+    """Наблюдение файла: canonical path + content version + stat metadata."""
+
+    path: str
+    version: str
+    size: int | None = None
+    mode: int | None = None
+    mtime_ns: int | None = None
+    realpath: str | None = None
+
+    @property
+    def canonical_path(self) -> str:
+        return self.path
+
+
+class WorkspaceObservationStore:
+    """Shared/injectable in-memory store наблюдений workspace.
+
+    Ключ — canonical resolved path; значение — version (content hash) и
+    stat metadata. По умолчанию WorkspaceTool использует общий in-memory
+    store, но тесты/интеграции могут инжектировать отдельный экземпляр.
+    """
+
+    def __init__(self) -> None:
+        self._observations: dict[str, WorkspaceObservation] = {}
+
+    @staticmethod
+    def canonical_path(path: Path | str) -> str:
+        return str(Path(path).expanduser().resolve())
+
+    def observe(
+        self,
+        path: Path | str,
+        version: str,
+        *,
+        size: int | None = None,
+        mode: int | None = None,
+        mtime_ns: int | None = None,
+        realpath: str | None = None,
+    ) -> WorkspaceObservation:
+        if not isinstance(version, str) or not version:
+            raise ValueError("workspace observation version must be a non-empty string")
+        canonical = self.canonical_path(path)
+        observation = WorkspaceObservation(
+            path=canonical,
+            version=version,
+            size=size,
+            mode=mode,
+            mtime_ns=mtime_ns,
+            realpath=realpath if realpath is not None else canonical,
+        )
+        self._observations[canonical] = observation
+        return observation
+
+    def record(self, path: Path | str, version: str, **kwargs: Any) -> WorkspaceObservation:
+        return self.observe(path, version, **kwargs)
+
+    def register(self, path: Path | str, version: str, **kwargs: Any) -> WorkspaceObservation:
+        return self.observe(path, version, **kwargs)
+
+    def observe_bytes(
+        self,
+        path: Path | str,
+        data: bytes,
+        *,
+        mode: int | None = None,
+        mtime_ns: int | None = None,
+        realpath: str | None = None,
+    ) -> WorkspaceObservation:
+        return self.observe(
+            path,
+            _bytes_version(data),
+            size=len(data),
+            mode=mode,
+            mtime_ns=mtime_ns,
+            realpath=realpath,
+        )
+
+    def observe_file(
+        self,
+        path: Path | str,
+        *,
+        data: bytes | None = None,
+    ) -> WorkspaceObservation:
+        canonical = Path(path).expanduser().resolve()
+        raw = canonical.read_bytes() if data is None else data
+        st = canonical.stat()
+        return self.observe_bytes(
+            canonical,
+            raw,
+            mode=stat.S_IMODE(st.st_mode),
+            mtime_ns=st.st_mtime_ns,
+            realpath=str(canonical),
+        )
+
+    def stat(self, path: Path | str, **kwargs: Any) -> WorkspaceObservation:
+        return self.observe_file(path, **kwargs)
+
+    def observe_stat(self, path: Path | str, **kwargs: Any) -> WorkspaceObservation:
+        return self.observe_file(path, **kwargs)
+
+    def set(self, path: Path | str, version: str, **kwargs: Any) -> WorkspaceObservation:
+        return self.observe(path, version, **kwargs)
+
+    def get(self, path: Path | str) -> WorkspaceObservation | None:
+        return self._observations.get(self.canonical_path(path))
+
+    def version(self, path: Path | str) -> str | None:
+        observation = self.get(path)
+        return observation.version if observation is not None else None
+
+    def get_version(self, path: Path | str) -> str | None:
+        return self.version(path)
+
+    def has(self, path: Path | str) -> bool:
+        return self.get(path) is not None
+
+    def check(
+        self,
+        path: Path | str,
+        version: str | None = None,
+    ) -> WorkspaceObservation | None:
+        observation = self.get(path)
+        if observation is None:
+            return None
+        if version is not None and observation.version != version:
+            return None
+        return observation
+
+    def matches(self, path: Path | str, version: str) -> bool:
+        return self.check(path, version) is not None
+
+    def remove(self, path: Path | str) -> WorkspaceObservation | None:
+        return self._observations.pop(self.canonical_path(path), None)
+
+    def pop(self, path: Path | str) -> WorkspaceObservation | None:
+        return self.remove(path)
+
+    def invalidate(self, path: Path | str) -> WorkspaceObservation | None:
+        return self.remove(path)
+
+    def clear(self) -> None:
+        self._observations.clear()
+
+    @property
+    def observations(self) -> dict[str, WorkspaceObservation]:
+        return dict(self._observations)
+
+    @property
+    def entries(self) -> dict[str, WorkspaceObservation]:
+        return self.observations
+
+    def __contains__(self, path: object) -> bool:
+        if isinstance(path, (str, Path)):
+            return self.canonical_path(path) in self._observations
+        return False
+
+    def __len__(self) -> int:
+        return len(self._observations)
+
+
+DEFAULT_WORKSPACE_OBSERVATION_STORE = WorkspaceObservationStore()
+default_workspace_observation_store = DEFAULT_WORKSPACE_OBSERVATION_STORE
+
+
 class WorkspaceTool:
     """File tools внутри разрешённого root/cwd.
 
@@ -257,7 +423,9 @@ class WorkspaceTool:
     - `workspace.grep` (scope workspace.read; Python regex);
     - `workspace.write` (scope workspace.write, risk write, approval required);
     - `workspace.edit` (scope workspace.write, risk write, approval required,
-      read-before-write, literal old/new).
+      read-before-write, literal old/new);
+    - `workspace.apply_patch` (scope workspace.write; add/update/delete/move,
+      observation required for update/delete/move).
     """
 
     manifest = ToolManifest(
@@ -396,6 +564,9 @@ class WorkspaceTool:
         glob_limit: int = 100,
         grep_limit: int = 250,
         grep_preview_bytes: int = 2000,
+        observation_store: WorkspaceObservationStore | None = None,
+        observations: WorkspaceObservationStore | None = None,
+        store: WorkspaceObservationStore | None = None,
     ) -> None:
         self._root = Path(root) if root is not None else None
         for name, value in (
@@ -410,26 +581,41 @@ class WorkspaceTool:
         self._glob_limit = glob_limit
         self._grep_limit = grep_limit
         self._grep_preview_bytes = grep_preview_bytes
-        self._observed: dict[Path, str] = {}
+        provided_stores = [
+            item for item in (observation_store, observations, store) if item is not None
+        ]
+        if len(provided_stores) > 1:
+            raise ValueError("pass observation_store/observations/store, not multiple stores")
+        resolved_store = (
+            provided_stores[0] if provided_stores else DEFAULT_WORKSPACE_OBSERVATION_STORE
+        )
+        if not isinstance(resolved_store, WorkspaceObservationStore):
+            raise ValueError("workspace observation_store must be WorkspaceObservationStore")
+        self._observation_store = resolved_store
+
+    @property
+    def observation_store(self) -> WorkspaceObservationStore:
+        return self._observation_store
+
+    @property
+    def observations(self) -> WorkspaceObservationStore:
+        return self._observation_store
 
     async def call(self, call: ToolCall, context: ToolContext) -> ToolResult:
         if call.name == "workspace.read":
             path = self._resolve(call.arguments, context)
             data = path.read_bytes()
             text = data.decode("utf-8")
-            self._observed[path] = _bytes_version(data)
+            self._observe_bytes(path, data)
             return ToolResult(ok=True, output=text)
         if call.name == "workspace.write":
-            path = self._resolve(call.arguments, context)
-            content = call.arguments.get("content")
-            if not isinstance(content, str):
-                raise ValueError("workspace.write requires string content")
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content, encoding="utf-8")
-            return ToolResult(
-                ok=True,
-                output={"path": str(path), "bytes": len(content.encode("utf-8"))},
-            )
+            return self._write(call.arguments, context)
+        if call.name == "workspace.stat":
+            return self._stat(call.arguments, context)
+        if call.name == "workspace.delete":
+            return self._delete(call.arguments, context)
+        if call.name == "workspace.move":
+            return self._move(call.arguments, context)
         if call.name == "workspace.list":
             return self._list(call.arguments, context)
         if call.name == "workspace.glob":
@@ -441,6 +627,276 @@ class WorkspaceTool:
         if call.name == "workspace.apply_patch":
             return self._apply_patch(call.arguments, context)
         raise ValueError(f"unknown workspace tool {call.name!r}")
+
+    def _observe_bytes(
+        self,
+        path: Path,
+        data: bytes,
+        *,
+        canonical: Path | None = None,
+    ) -> WorkspaceObservation:
+        target = canonical if canonical is not None else path.resolve()
+        st = target.stat() if target.exists() else None
+        return self._observation_store.observe_bytes(
+            target,
+            data,
+            mode=stat.S_IMODE(st.st_mode) if st is not None else None,
+            mtime_ns=st.st_mtime_ns if st is not None else None,
+            realpath=str(target),
+        )
+
+    def _require_observed(
+        self,
+        path: Path,
+        action: str,
+        *,
+        allow_binary: bool = True,
+    ) -> tuple[bytes, WorkspaceObservation]:
+        canonical = path.resolve()
+        observation = self._observation_store.get(canonical)
+        if observation is None:
+            raise PermissionError(
+                f"workspace.{action} requires prior workspace.read/stat (read-before-write)"
+            )
+        raw = canonical.read_bytes()
+        if _bytes_version(raw) != observation.version:
+            raise ValueError(f"workspace.{action} file changed since last read (stale version)")
+        if not allow_binary:
+            try:
+                raw.decode("utf-8")
+            except UnicodeDecodeError as error:
+                raise ValueError(
+                    f"workspace.{action} cannot update binary file (requires UTF-8 text)"
+                ) from error
+        return raw, observation
+
+    @staticmethod
+    def _assert_symlink_stable(
+        logical: Path,
+        expected: Path,
+        action: str,
+        stage: str,
+    ) -> None:
+        try:
+            actual = logical.resolve()
+        except OSError:
+            actual = logical
+        if actual != expected:
+            raise PermissionError(
+                f"workspace.{action} symlink target changed ({stage}): "
+                f"expected {expected}, got {actual}"
+            )
+
+    def _symlink_guard(
+        self,
+        logical: Path | None,
+        expected: Path,
+        action: str,
+        stage: str,
+    ) -> Callable[[], None] | None:
+        if logical is None:
+            return None
+        return lambda: self._assert_symlink_stable(
+            logical,
+            expected,
+            action,
+            stage,
+        )
+
+    def _atomic_write_guarded(
+        self,
+        path: Path,
+        data: bytes,
+        *,
+        logical: Path | None,
+        expected: Path,
+        action: str,
+    ) -> None:
+        guard = self._symlink_guard(
+            logical,
+            expected,
+            action,
+            "before replace",
+        )
+        accepts_guard = False
+        if guard is not None:
+            try:
+                params = inspect.signature(_atomic_write).parameters.values()
+                accepts_guard = any(
+                    item.name == "pre_replace" or item.kind is item.VAR_KEYWORD for item in params
+                )
+            except (TypeError, ValueError):
+                accepts_guard = False
+        if accepts_guard and guard is not None:
+            _atomic_write(path, data, pre_replace=guard)
+        else:
+            _atomic_write(path, data)
+
+    def _write(self, arguments: Mapping[str, Any], context: ToolContext) -> ToolResult:
+        _, path, logical = self._resolve_details(arguments, context)
+        content = arguments.get("content")
+        if not isinstance(content, str):
+            raise ValueError("workspace.write requires string content")
+        data = content.encode("utf-8")
+        self._assert_symlink_stable(logical, path, "write", "before")
+        exists = path.exists()
+        if not exists and logical.is_symlink():
+            raise ValueError("workspace.write refuses broken symlink target")
+        if exists and not path.is_file():
+            raise ValueError(f"workspace.write path {str(path)!r} is not a file")
+        if exists:
+            current_raw = path.read_bytes()
+            try:
+                current_raw.decode("utf-8")
+            except UnicodeDecodeError as error:
+                raise ValueError(
+                    "workspace.write cannot overwrite binary file (requires UTF-8 text)"
+                ) from error
+            raw_before, _ = self._require_observed(path, "write", allow_binary=False)
+            version_before = _bytes_version(raw_before)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self._atomic_write_guarded(
+                path,
+                data,
+                logical=logical,
+                expected=path,
+                action="write",
+            )
+            self._assert_symlink_stable(logical, path, "write", "after")
+            version_after = _bytes_version(data)
+            observation = self._observe_bytes(path, data)
+            return ToolResult(
+                ok=True,
+                output={
+                    "path": str(path),
+                    "bytes": len(data),
+                    "created": False,
+                    "version_before": version_before,
+                    "version_after": version_after,
+                    "mode": observation.mode,
+                },
+            )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._atomic_write_guarded(
+            path,
+            data,
+            logical=logical,
+            expected=path,
+            action="write",
+        )
+        self._assert_symlink_stable(logical, path, "write", "after")
+        observation = self._observe_bytes(path, data)
+        return ToolResult(
+            ok=True,
+            output={
+                "path": str(path),
+                "bytes": len(data),
+                "created": True,
+                "version_after": _bytes_version(data),
+                "mode": observation.mode,
+            },
+        )
+
+    def _stat(self, arguments: Mapping[str, Any], context: ToolContext) -> ToolResult:
+        root, path, _logical = self._resolve_details(arguments, context)
+        if not path.exists():
+            raise ValueError(f"workspace.stat path {str(path)!r} not found")
+        st = path.stat()
+        kind = "symlink" if path.is_symlink() else "dir" if path.is_dir() else "file"
+        if path.is_file():
+            data = path.read_bytes()
+            observation = self._observe_bytes(path, data)
+            return ToolResult(
+                ok=True,
+                output={
+                    "path": _relative_posix(root, path),
+                    "canonical_path": str(path),
+                    "kind": "file",
+                    "size": st.st_size,
+                    "mode": stat.S_IMODE(st.st_mode),
+                    "mtime_ns": st.st_mtime_ns,
+                    "version": observation.version,
+                },
+            )
+        return ToolResult(
+            ok=True,
+            output={
+                "path": _relative_posix(root, path),
+                "canonical_path": str(path),
+                "kind": kind,
+                "size": st.st_size,
+                "mode": stat.S_IMODE(st.st_mode),
+                "mtime_ns": st.st_mtime_ns,
+                "version": None,
+            },
+        )
+
+    def _delete(self, arguments: Mapping[str, Any], context: ToolContext) -> ToolResult:
+        _, path, logical = self._resolve_details(arguments, context)
+        if not path.exists() or not path.is_file():
+            raise ValueError(f"workspace.delete path {str(path)!r} not found")
+        self._assert_symlink_stable(logical, path, "delete", "before")
+        raw, observation = self._require_observed(path, "delete")
+        _ = raw
+        self._assert_symlink_stable(logical, path, "delete", "before unlink")
+        path.unlink()
+        self._assert_symlink_stable(logical, path, "delete", "after")
+        self._observation_store.remove(path)
+        return ToolResult(
+            ok=True,
+            output={
+                "path": str(path),
+                "deleted": True,
+                "version_before": observation.version,
+            },
+        )
+
+    def _move(self, arguments: Mapping[str, Any], context: ToolContext) -> ToolResult:
+        source_arg = arguments.get("path", arguments.get("source", arguments.get("from")))
+        target_arg = arguments.get(
+            "destination",
+            arguments.get("dest", arguments.get("to", arguments.get("target"))),
+        )
+        if not isinstance(source_arg, str) or not source_arg.strip():
+            raise ValueError("workspace.move requires non-empty source path")
+        if not isinstance(target_arg, str) or not target_arg.strip():
+            raise ValueError("workspace.move requires non-empty destination path")
+        _, source, source_logical = self._resolve_details(
+            {"path": source_arg},
+            context,
+        )
+        _, target, target_logical = self._resolve_details(
+            {"path": target_arg},
+            context,
+        )
+        if not source.exists() or not source.is_file():
+            raise ValueError(f"workspace.move source {str(source)!r} not found")
+        if source == target:
+            raise ValueError("workspace.move source and destination are equal")
+        if target.exists() or target_logical.is_symlink():
+            raise ValueError(f"workspace.move destination exists: {str(target)!r}")
+        self._assert_symlink_stable(source_logical, source, "move", "before")
+        self._assert_symlink_stable(target_logical, target, "move", "before")
+        raw, observation = self._require_observed(source, "move")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        self._assert_symlink_stable(source_logical, source, "move", "before rename")
+        self._assert_symlink_stable(target_logical, target, "move", "before rename")
+        os.replace(source, target)
+        self._assert_symlink_stable(source_logical, source, "move", "after")
+        self._assert_symlink_stable(target_logical, target, "move", "after")
+        self._observation_store.remove(source)
+        new_observation = self._observe_bytes(target, raw)
+        return ToolResult(
+            ok=True,
+            output={
+                "path": str(source),
+                "destination": str(target),
+                "moved": True,
+                "bytes": len(raw),
+                "version": new_observation.version,
+                "version_before": observation.version,
+            },
+        )
 
     def _list(self, arguments: Mapping[str, Any], context: ToolContext) -> ToolResult:
         root, path = self._resolve_with_root(arguments, context, default=".")
@@ -599,7 +1055,7 @@ class WorkspaceTool:
         return files
 
     def _edit(self, arguments: Mapping[str, Any], context: ToolContext) -> ToolResult:
-        path = self._resolve(arguments, context)
+        _, path, logical = self._resolve_details(arguments, context)
         old_string = arguments.get("old_string")
         new_string = arguments.get("new_string")
         if not isinstance(old_string, str) or not old_string:
@@ -617,19 +1073,26 @@ class WorkspaceTool:
                 raise ValueError("workspace.edit accepts replace_all or count, not both")
         if not path.exists() or not path.is_file():
             raise ValueError(f"workspace.edit path {str(path)!r} not found")
-        observed = self._observed.get(path)
-        if observed is None:
-            raise PermissionError(
-                "workspace.edit requires prior workspace.read (read-before-write)"
-            )
-        raw_before = path.read_bytes()
+        self._assert_symlink_stable(logical, path, "edit", "before")
+        current_raw = path.read_bytes()
+        try:
+            current_raw.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise ValueError(
+                "workspace.edit cannot update binary file (requires UTF-8 text)"
+            ) from error
+        raw_before, observation = self._require_observed(
+            path,
+            "edit",
+            allow_binary=False,
+        )
         version_before = _bytes_version(raw_before)
-        if version_before != observed:
-            raise ValueError("workspace.edit file changed since last read (stale version)")
         try:
             text = raw_before.decode("utf-8")
         except UnicodeDecodeError as error:
-            raise ValueError("workspace.edit requires UTF-8 text file") from error
+            raise ValueError(
+                "workspace.edit cannot update binary file (requires UTF-8 text)"
+            ) from error
         occurrences = text.count(old_string)
         if occurrences == 0:
             raise ValueError("workspace.edit old_string not found")
@@ -649,9 +1112,22 @@ class WorkspaceTool:
             replacements = 1
             updated = text.replace(old_string, new_string, 1)
         new_raw = updated.encode("utf-8")
-        _atomic_write(path, new_raw)
+        self._atomic_write_guarded(
+            path,
+            new_raw,
+            logical=logical,
+            expected=path,
+            action="edit",
+        )
+        self._assert_symlink_stable(logical, path, "edit", "after")
         version_after = _bytes_version(new_raw)
-        self._observed[path] = version_after
+        self._observation_store.observe_bytes(
+            path,
+            new_raw,
+            mode=stat.S_IMODE(path.stat().st_mode) if path.exists() else observation.mode,
+            mtime_ns=path.stat().st_mtime_ns if path.exists() else None,
+            realpath=str(path),
+        )
         diff = "".join(
             difflib.unified_diff(
                 text.splitlines(keepends=True),
@@ -689,7 +1165,7 @@ class WorkspaceTool:
         touched: set[Path] = set()
         root: Path | None = None
         for op in operations:
-            current_root, path = self._resolve_with_root(
+            current_root, path, logical_path = self._resolve_details(
                 {"path": op.path},
                 context,
             )
@@ -719,6 +1195,7 @@ class WorkspaceTool:
                         new_text=text,
                         new_bytes=new_bytes,
                         diff=_text_diff("", text, "/dev/null", rel),
+                        logical_path=logical_path,
                     )
                 )
                 continue
@@ -741,6 +1218,7 @@ class WorkspaceTool:
                         new_text="",
                         new_bytes=None,
                         diff=_text_diff(old_text, "", rel, "/dev/null"),
+                        logical_path=logical_path,
                     )
                 )
                 continue
@@ -750,11 +1228,20 @@ class WorkspaceTool:
                 raise ValueError(f"workspace.apply_patch update has no hunks: {op.path!r}")
             if not path.exists() or not path.is_file():
                 raise ValueError(f"workspace.apply_patch update target missing: {op.path!r}")
+            if op.hunks:
+                current_raw = path.read_bytes()
+                try:
+                    current_raw.decode("utf-8")
+                except UnicodeDecodeError as error:
+                    raise ValueError(
+                        "workspace.apply_patch cannot update binary file (requires UTF-8 text)"
+                    ) from error
             raw_before = self._observed_content(path)
             target_path: Path | None = None
+            logical_target: Path | None = None
             rel_target: str | None = None
             if op.move_to is not None:
-                _, target_path = self._resolve_with_root(
+                _, target_path, logical_target = self._resolve_details(
                     {"path": op.move_to},
                     context,
                 )
@@ -771,7 +1258,7 @@ class WorkspaceTool:
                     old_text = raw_before.decode("utf-8")
                 except UnicodeDecodeError as error:
                     raise ValueError(
-                        "workspace.apply_patch update requires UTF-8 text file"
+                        "workspace.apply_patch cannot update binary file (requires UTF-8 text)"
                     ) from error
                 new_text = _apply_update_hunks(old_text, op.hunks)
                 new_bytes = new_text.encode("utf-8")
@@ -799,6 +1286,8 @@ class WorkspaceTool:
                     new_text=new_text,
                     new_bytes=new_bytes,
                     diff=diff,
+                    logical_path=logical_path,
+                    logical_target=logical_target,
                 )
             )
 
@@ -829,22 +1318,69 @@ class WorkspaceTool:
         applied = 0
         try:
             for plan in plans:
+                if plan.logical_path is not None:
+                    self._assert_symlink_stable(
+                        plan.logical_path,
+                        plan.path,
+                        "apply_patch",
+                        "before",
+                    )
+                if plan.logical_target is not None and plan.target is not None:
+                    self._assert_symlink_stable(
+                        plan.logical_target,
+                        plan.target,
+                        "apply_patch",
+                        "before",
+                    )
                 if plan.kind == "add":
                     plan.path.parent.mkdir(parents=True, exist_ok=True)
-                    _atomic_write(plan.path, plan.new_bytes or b"")
+                    self._atomic_write_guarded(
+                        plan.path,
+                        plan.new_bytes or b"",
+                        logical=plan.logical_path,
+                        expected=plan.path,
+                        action="apply_patch",
+                    )
+                    self._observe_bytes(plan.path, plan.new_bytes or b"")
                 elif plan.kind == "update":
-                    _atomic_write(plan.path, plan.new_bytes or b"")
-                    self._observed[plan.path] = _bytes_version(plan.new_bytes or b"")
+                    self._atomic_write_guarded(
+                        plan.path,
+                        plan.new_bytes or b"",
+                        logical=plan.logical_path,
+                        expected=plan.path,
+                        action="apply_patch",
+                    )
+                    self._observe_bytes(plan.path, plan.new_bytes or b"")
                 elif plan.kind == "delete":
                     plan.path.unlink()
-                    self._observed.pop(plan.path, None)
+                    self._observation_store.remove(plan.path)
                 elif plan.kind == "move":
                     assert plan.target is not None
                     plan.target.parent.mkdir(parents=True, exist_ok=True)
-                    _atomic_write(plan.target, plan.new_bytes or b"")
+                    self._atomic_write_guarded(
+                        plan.target,
+                        plan.new_bytes or b"",
+                        logical=plan.logical_target,
+                        expected=plan.target,
+                        action="apply_patch",
+                    )
                     plan.path.unlink()
-                    self._observed.pop(plan.path, None)
-                    self._observed[plan.target] = _bytes_version(plan.new_bytes or b"")
+                    self._observation_store.remove(plan.path)
+                    self._observe_bytes(plan.target, plan.new_bytes or b"")
+                if plan.logical_path is not None:
+                    self._assert_symlink_stable(
+                        plan.logical_path,
+                        plan.path,
+                        "apply_patch",
+                        "after",
+                    )
+                if plan.logical_target is not None and plan.target is not None:
+                    self._assert_symlink_stable(
+                        plan.logical_target,
+                        plan.target,
+                        "apply_patch",
+                        "after",
+                    )
                 applied += 1
         except Exception as error:  # noqa: BLE001
             if applied == 0:
@@ -880,15 +1416,32 @@ class WorkspaceTool:
         )
 
     def _observed_content(self, path: Path) -> bytes:
-        observed = self._observed.get(path)
-        if observed is None:
-            raise PermissionError(
-                "workspace.apply_patch requires prior workspace.read (read-before-write)"
-            )
-        raw = path.read_bytes()
-        if _bytes_version(raw) != observed:
-            raise ValueError("workspace.apply_patch file changed since last read (stale version)")
+        raw, _observation = self._require_observed(path, "apply_patch")
         return raw
+
+    def _resolve_details(
+        self,
+        arguments: Mapping[str, Any],
+        context: ToolContext,
+        *,
+        default: str | None = None,
+    ) -> tuple[Path, Path, Path]:
+        root_raw: Path | str | None = self._root
+        if root_raw is None:
+            root_raw = context.metadata.get("workspace_root") or context.cwd
+        if root_raw is None or not str(root_raw).strip():
+            raise ValueError("workspace tool requires root constructor or ToolContext cwd")
+        root = Path(root_raw).expanduser().resolve()
+        raw_path = arguments.get("path", default)
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            raise ValueError("workspace operation requires non-empty path")
+        candidate = Path(raw_path)
+        if not candidate.is_absolute():
+            candidate = root / candidate
+        resolved = candidate.resolve()
+        if resolved != root and root not in resolved.parents:
+            raise PermissionError(f"path {raw_path!r} escapes workspace root {root}")
+        return root, resolved, candidate
 
     def _resolve(self, arguments: Mapping[str, Any], context: ToolContext) -> Path:
         _, path = self._resolve_with_root(arguments, context)
@@ -954,6 +1507,8 @@ class _ApplyPlan:
     new_text: str
     new_bytes: bytes | None
     diff: str
+    logical_path: Path | None = None
+    logical_target: Path | None = None
 
 
 def _patch_header_path(line: str, prefix: str) -> str:
@@ -1165,7 +1720,12 @@ def _preview_text(text: str, max_bytes: int) -> str:
     return raw[:max_bytes].decode("utf-8", "ignore")
 
 
-def _atomic_write(path: Path, data: bytes) -> None:
+def _atomic_write(
+    path: Path,
+    data: bytes,
+    *,
+    pre_replace: Callable[[], None] | None = None,
+) -> None:
     mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else None
     fd, temp_name = tempfile.mkstemp(
         prefix=f".{path.name}.",
@@ -1180,7 +1740,17 @@ def _atomic_write(path: Path, data: bytes) -> None:
             os.fsync(handle.fileno())
         if mode is not None:
             os.chmod(temp_path, mode)
+        if pre_replace is not None:
+            pre_replace()
         os.replace(temp_path, path)
+        try:
+            dir_fd = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            pass
     except BaseException:
         temp_path.unlink(missing_ok=True)
         raise
@@ -1194,8 +1764,12 @@ __all__ = [
     "ImageReadTool",
     "ShellExecTool",
     "WebFetchTool",
+    "DEFAULT_WORKSPACE_OBSERVATION_STORE",
     "WebSearchTool",
+    "WorkspaceObservation",
+    "WorkspaceObservationStore",
     "WorkspaceTool",
+    "default_workspace_observation_store",
 ]
 
 

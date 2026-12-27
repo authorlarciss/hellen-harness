@@ -71,11 +71,21 @@ from hellen_harness.beta.public.browser import (
 from hellen_harness.beta.public.browser import browser_host_allowed as browser_host_allowed
 from hellen_harness.beta.public.browser import make_route_handler as make_route_handler
 from hellen_harness.beta.public.browser import validate_browser_url as validate_browser_url
+from hellen_harness.beta.public.builtin_tools import (
+    DEFAULT_WORKSPACE_OBSERVATION_STORE as DEFAULT_WORKSPACE_OBSERVATION_STORE,
+)
 from hellen_harness.beta.public.builtin_tools import ArchiveTool as ArchiveTool
 from hellen_harness.beta.public.builtin_tools import ImageEditTool as ImageEditTool
 from hellen_harness.beta.public.builtin_tools import ImageReadTool as ImageReadTool
 from hellen_harness.beta.public.builtin_tools import ShellExecTool as ShellExecTool
+from hellen_harness.beta.public.builtin_tools import WorkspaceObservation as WorkspaceObservation
+from hellen_harness.beta.public.builtin_tools import (
+    WorkspaceObservationStore as WorkspaceObservationStore,
+)
 from hellen_harness.beta.public.builtin_tools import WorkspaceTool as WorkspaceTool
+from hellen_harness.beta.public.builtin_tools import (
+    default_workspace_observation_store as default_workspace_observation_store,
+)
 from hellen_harness.beta.public.compactions import COMPACTION_AXES as COMPACTION_AXES
 from hellen_harness.beta.public.compactions import (
     COMPACTION_CHECKPOINT_AXES as COMPACTION_CHECKPOINT_AXES,
@@ -327,6 +337,10 @@ from hellen_harness.psi.contracts.alpha import WaitOutcome as WaitOutcome
 from hellen_harness.psi.contracts.alpha import WaitResult as WaitResult
 
 __all__ = [
+    "DEFAULT_WORKSPACE_OBSERVATION_STORE",
+    "WorkspaceObservation",
+    "WorkspaceObservationStore",
+    "default_workspace_observation_store",
     "WebFetchPolicy",
     "MCPContentTool",
     "McpContentTool",
