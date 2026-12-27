@@ -284,6 +284,7 @@ from hellen_harness.beta.public.tools import ToolRegistry as ToolRegistry
 from hellen_harness.beta.public.tools import ToolRegistryState as ToolRegistryState
 from hellen_harness.beta.public.tools import discover_tools as discover_tools
 from hellen_harness.beta.public.web_tools import WebFetchError as WebFetchError
+from hellen_harness.beta.public.web_tools import WebFetchPolicy as WebFetchPolicy
 from hellen_harness.beta.public.web_tools import WebFetchTool as WebFetchTool
 from hellen_harness.beta.public.web_tools import WebSearchError as WebSearchError
 from hellen_harness.beta.public.web_tools import WebSearchTool as WebSearchTool
@@ -326,6 +327,7 @@ from hellen_harness.psi.contracts.alpha import WaitOutcome as WaitOutcome
 from hellen_harness.psi.contracts.alpha import WaitResult as WaitResult
 
 __all__ = [
+    "WebFetchPolicy",
     "MCPContentTool",
     "McpContentTool",
     "McpResourceTemplate",

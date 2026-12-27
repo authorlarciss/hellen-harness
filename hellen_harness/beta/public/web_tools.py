@@ -6,6 +6,7 @@ import asyncio
 import codecs
 import html
 import http.client
+import inspect
 import ipaddress
 import re
 import socket
@@ -18,10 +19,13 @@ from typing import Any
 from urllib.parse import SplitResult, urljoin, urlsplit
 
 from hellen_harness.psi.contracts.alpha import (
+    ToolCall,
     ToolContext,
     ToolManifest,
+    ToolPolicyDecision,
     ToolResult,
     ToolRisk,
+    ToolSpec,
     WebSearchItem,
     WebSearchProvider,
 )
@@ -247,6 +251,22 @@ class WebFetchTool:
     @property
     def max_redirects(self) -> int:
         return self._max_redirects
+
+    @property
+    def allowed_hosts(self) -> tuple[str, ...] | None:
+        return self._allowed_hosts
+
+    @property
+    def blocked_hosts(self) -> tuple[str, ...] | None:
+        return self._blocked_hosts
+
+    @property
+    def allowed_schemes(self) -> tuple[str, ...]:
+        return self._allowed_schemes
+
+    @property
+    def deny_private_networks(self) -> bool:
+        return self._deny_private_networks
 
     async def call(self, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
         del context
@@ -493,6 +513,236 @@ def _host_matches(allowed: Sequence[str], host: str) -> bool:
     return False
 
 
+def _normalize_policy_hosts(
+    raw: Sequence[str] | None,
+    *,
+    what: str,
+) -> tuple[str, ...] | None:
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        raw = (raw,)
+    normalized: list[str] = []
+    for item in raw:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"web.fetch policy {what} must contain non-empty strings")
+        value = item.strip().lower().rstrip(".")
+        if value not in normalized:
+            normalized.append(value)
+    return tuple(normalized)
+
+
+class WebFetchPolicy:
+    """Allowlist-first approval policy для web.fetch URL host.
+
+    - host в allowed_hosts -> allowed, requires_approval=False;
+    - host вне/без allowlist -> allowed, requires_approval=True (не deny);
+    - blocked host / invalid scheme / malformed URL -> deny;
+    - SSRF checks, redirects, content-type и лимиты остаются в WebFetchTool.
+    """
+
+    def __init__(
+        self,
+        allowed_hosts: Sequence[str] | None = None,
+        *,
+        blocked_hosts: Sequence[str] | None = None,
+        allowed_schemes: Sequence[str] | None = None,
+        tool: WebFetchTool | None = None,
+        base_policy: Any | None = None,
+        fallback_policy: Any | None = None,
+    ) -> None:
+        if base_policy is not None and fallback_policy is not None:
+            raise ValueError("pass base_policy or fallback_policy, not both")
+        self._base_policy = base_policy if base_policy is not None else fallback_policy
+        if allowed_hosts is None and tool is not None:
+            allowed_hosts = tool.allowed_hosts
+        if blocked_hosts is None and tool is not None:
+            blocked_hosts = tool.blocked_hosts
+        if allowed_schemes is None:
+            allowed_schemes = tool.allowed_schemes if tool is not None else ("http", "https")
+        schemes = tuple(str(item).lower() for item in allowed_schemes)
+        if not schemes or any(item not in {"http", "https"} for item in schemes):
+            raise ValueError("web.fetch policy allowed_schemes must be subset of http/https")
+        self._allowed_hosts = _normalize_policy_hosts(
+            allowed_hosts,
+            what="allowed_hosts",
+        )
+        self._blocked_hosts = _normalize_policy_hosts(
+            blocked_hosts,
+            what="blocked_hosts",
+        )
+        self._allowed_schemes = schemes
+
+    @property
+    def allowed_hosts(self) -> tuple[str, ...] | None:
+        return self._allowed_hosts
+
+    @property
+    def blocked_hosts(self) -> tuple[str, ...] | None:
+        return self._blocked_hosts
+
+    @property
+    def allowed_schemes(self) -> tuple[str, ...]:
+        return self._allowed_schemes
+
+    def _fetch_decision(self, call: ToolCall) -> ToolPolicyDecision:
+        raw_url = call.arguments.get("url") if isinstance(call.arguments, Mapping) else None
+        if not isinstance(raw_url, str) or not raw_url.strip():
+            return ToolPolicyDecision(
+                allowed=False,
+                reason="web.fetch URL requires non-empty string url",
+            )
+        url = raw_url.strip()
+        try:
+            parsed = urlsplit(url)
+        except ValueError as error:
+            return ToolPolicyDecision(
+                allowed=False,
+                reason=f"web.fetch URL is invalid: {error}",
+            )
+        scheme = parsed.scheme.lower()
+        if scheme not in self._allowed_schemes:
+            return ToolPolicyDecision(
+                allowed=False,
+                reason=f"web.fetch scheme {parsed.scheme!r} is not allowed",
+            )
+        if parsed.username is not None or parsed.password is not None:
+            return ToolPolicyDecision(
+                allowed=False,
+                reason="web.fetch URL must not contain credentials",
+            )
+        host = parsed.hostname
+        if host is None or not host.strip():
+            return ToolPolicyDecision(
+                allowed=False,
+                reason="web.fetch URL requires host",
+            )
+        host = host.lower().rstrip(".")
+        try:
+            _port = parsed.port
+        except ValueError as error:
+            return ToolPolicyDecision(
+                allowed=False,
+                reason=f"web.fetch URL has invalid port: {error}",
+            )
+        if self._blocked_hosts and _host_matches(self._blocked_hosts, host):
+            return ToolPolicyDecision(
+                allowed=False,
+                reason=f"web.fetch host {host!r} is blocked",
+            )
+        if self._allowed_hosts and _host_matches(self._allowed_hosts, host):
+            return ToolPolicyDecision(
+                allowed=True,
+                requires_approval=False,
+                reason=f"web.fetch host {host!r} is allowlisted",
+            )
+        return ToolPolicyDecision(
+            allowed=True,
+            requires_approval=True,
+            reason="web.fetch host requires approval (not in allowed_hosts)",
+        )
+
+    @staticmethod
+    def _call_base(
+        policy: Any,
+        spec: ToolSpec,
+        call: ToolCall,
+        context: ToolContext,
+    ) -> Any:
+        method = getattr(policy, "decide", None)
+        fn = method if callable(method) else policy
+        if not callable(fn):
+            raise TypeError("base policy must be callable or implement decide()")
+        try:
+            signature = inspect.signature(fn)
+        except (TypeError, ValueError):
+            return fn(spec, call, context)
+        positional = [
+            item
+            for item in signature.parameters.values()
+            if item.kind in (item.POSITIONAL_ONLY, item.POSITIONAL_OR_KEYWORD)
+        ]
+        has_varargs = any(
+            item.kind is item.VAR_POSITIONAL for item in signature.parameters.values()
+        )
+        if has_varargs or len(positional) >= 3:
+            return fn(spec, call, context)
+        if len(positional) == 2:
+            return fn(call, context)
+        if len(positional) == 1:
+            return fn(call)
+        return fn()
+
+    @staticmethod
+    def _normalize_base_decision(raw: Any) -> ToolPolicyDecision:
+        if isinstance(raw, ToolPolicyDecision):
+            return raw
+        if isinstance(raw, bool):
+            return ToolPolicyDecision(
+                allowed=raw,
+                reason="allowed" if raw else "denied by base policy",
+            )
+        raise TypeError("base policy must return ToolPolicyDecision or bool")
+
+    def _combine(
+        self,
+        base: ToolPolicyDecision,
+        fetch: ToolPolicyDecision,
+    ) -> ToolPolicyDecision:
+        if not base.allowed:
+            return base
+        if not fetch.allowed:
+            return fetch
+        requires: bool | None
+        if fetch.requires_approval is True:
+            requires = True
+        elif fetch.requires_approval is False:
+            requires = base.requires_approval is True
+        else:
+            requires = base.requires_approval
+        reason = base.reason
+        if fetch.reason and fetch.reason not in reason:
+            reason = f"{base.reason}; {fetch.reason}" if reason else fetch.reason
+        return ToolPolicyDecision(
+            allowed=True,
+            reason=reason,
+            requires_approval=requires,
+        )
+
+    def decide(
+        self,
+        spec: ToolSpec,
+        call: ToolCall,
+        context: ToolContext,
+    ) -> ToolPolicyDecision | Any:
+        fetch: ToolPolicyDecision | None = None
+        if spec.name == "web.fetch":
+            fetch = self._fetch_decision(call)
+        base = self._base_policy
+        if base is None:
+            if fetch is not None:
+                return fetch
+            return ToolPolicyDecision(
+                allowed=True,
+                requires_approval=None,
+                reason="web.fetch policy does not apply",
+            )
+        raw = self._call_base(base, spec, call, context)
+        if inspect.isawaitable(raw):
+
+            async def combine_async() -> ToolPolicyDecision:
+                base_decision = self._normalize_base_decision(await raw)
+                if fetch is None:
+                    return base_decision
+                return self._combine(base_decision, fetch)
+
+            return combine_async()
+        base_decision = self._normalize_base_decision(raw)
+        if fetch is None:
+            return base_decision
+        return self._combine(base_decision, fetch)
+
+
 class WebSearchTool:
     """web.search поверх injectable WebSearchProvider."""
 
@@ -644,6 +894,7 @@ def _normalize_search_item(item: Any) -> WebSearchItem:
 __all__ = [
     "DEFAULT_ALLOWED_CONTENT_TYPES",
     "WebFetchError",
+    "WebFetchPolicy",
     "WebFetchTool",
     "WebSearchError",
     "WebSearchTool",

@@ -43,6 +43,7 @@ from hellen_harness.beta.public.sandbox import (
     SandboxUnavailableError,
     minimal_sandbox_env,
 )
+from hellen_harness.beta.public.web_tools import WebFetchPolicy as WebFetchPolicy
 from hellen_harness.beta.public.web_tools import WebFetchTool as WebFetchTool
 from hellen_harness.beta.public.web_tools import WebSearchTool as WebSearchTool
 from hellen_harness.psi.contracts.alpha import (
@@ -1186,6 +1187,7 @@ def _atomic_write(path: Path, data: bytes) -> None:
 
 
 __all__ = [
+    "WebFetchPolicy",
     "ArchiveTool",
     "BrowserTool",
     "ImageEditTool",

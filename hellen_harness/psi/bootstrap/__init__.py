@@ -51,6 +51,7 @@ from hellen_harness.beta.public.tool_description import ToolDescriptionGenerator
 from hellen_harness.beta.public.tool_loop import DEFAULT_MAX_RESULT_TOKENS, ToolLoop
 from hellen_harness.beta.public.tools import ToolAuditSink, ToolDispatcher, ToolRegistry
 from hellen_harness.beta.public.usage import UsageRepository
+from hellen_harness.beta.public.web_tools import WebFetchPolicy, WebFetchTool
 from hellen_harness.delta.public import AgentResolver, IResponder, ISessionLeaseBackend
 from hellen_harness.psi.contracts.alpha import (
     DynSummaryGenerator,
@@ -100,6 +101,9 @@ async def build_runtime(
     description_generator: ToolDescriptionGenerator | None = None,
     max_result_tokens: int | None = DEFAULT_MAX_RESULT_TOKENS,
     web_search_provider: WebSearchProvider | None = None,
+    web_fetch_tool: WebFetchTool | None = None,
+    web_fetch_allowed_hosts: Sequence[str] | None = None,
+    web_fetch_blocked_hosts: Sequence[str] | None = None,
     audit_sink: ToolAuditSink | None = None,
     participant_invoker: ParticipantInvoker | Callable[[ParticipantInvocation], Any] | None = None,
     participant_invoke_requires_approval: bool = True,
@@ -132,6 +136,27 @@ async def build_runtime(
             resolved_lsp_tool = raw_lsp
         elif raw_lsp is not None:
             resolved_lsp_tool = LspQueryTool(raw_lsp)
+    resolved_web_fetch_tool = web_fetch_tool
+    if resolved_web_fetch_tool is None and web_fetch_allowed_hosts is not None:
+        resolved_web_fetch_tool = WebFetchTool(
+            blocked_hosts=(
+                tuple(web_fetch_blocked_hosts) if web_fetch_blocked_hosts is not None else None
+            ),
+        )
+    web_fetch_policy: WebFetchPolicy | None = None
+    if resolved_web_fetch_tool is not None:
+        effective_allowed_hosts = web_fetch_allowed_hosts
+        if effective_allowed_hosts is None:
+            effective_allowed_hosts = resolved_web_fetch_tool.allowed_hosts
+        effective_blocked_hosts = web_fetch_blocked_hosts
+        if effective_blocked_hosts is None:
+            effective_blocked_hosts = resolved_web_fetch_tool.blocked_hosts
+        web_fetch_policy = WebFetchPolicy(
+            effective_allowed_hosts,
+            blocked_hosts=effective_blocked_hosts,
+            allowed_schemes=resolved_web_fetch_tool.allowed_schemes,
+            tool=resolved_web_fetch_tool,
+        )
     image_tool_enabled = blob_store is not None
     resolver_storage = StorageResolver()
     storage = resolver_storage.make_json_storage(model_root)
@@ -175,6 +200,7 @@ async def build_runtime(
         or audit_sink is not None
         or participant_invoker is not None
         or resolved_lsp_tool is not None
+        or resolved_web_fetch_tool is not None
     )
 
     def _builtin_tools() -> list[object]:
@@ -195,6 +221,8 @@ async def build_runtime(
             builtins.append(ShellJobsTool(sandbox=resolved_shell_sandbox, root=shell_root))
         if web_search_provider is not None:
             builtins.append(WebSearchTool(web_search_provider))
+        if resolved_web_fetch_tool is not None:
+            builtins.append(resolved_web_fetch_tool)
         if resolved_mcp_adapters:
             builtins.extend(resolved_mcp_adapters)
         if browser_tool is not None:
@@ -262,6 +290,7 @@ async def build_runtime(
                 )
             dispatcher = ToolDispatcher(
                 tool_registry,
+                policy=web_fetch_policy,
                 approval_gate=HarnessApprovalGate(approvals, policy),
                 audit_sink=audit_sink,
             )
