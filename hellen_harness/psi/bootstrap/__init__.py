@@ -48,7 +48,11 @@ from hellen_harness.beta.public.sessions import SessionService
 from hellen_harness.beta.public.shell_jobs import JobManager, ShellJobsTool
 from hellen_harness.beta.public.summaries import SummaryRepository
 from hellen_harness.beta.public.tool_description import ToolDescriptionGenerator
-from hellen_harness.beta.public.tool_loop import DEFAULT_MAX_RESULT_TOKENS, ToolLoop
+from hellen_harness.beta.public.tool_loop import (
+    DEFAULT_MAX_RESULT_TOKENS,
+    ToolLoop,
+    ToolSpillSink,
+)
 from hellen_harness.beta.public.tools import ToolAuditSink, ToolDispatcher, ToolRegistry
 from hellen_harness.beta.public.usage import UsageRepository
 from hellen_harness.beta.public.web_tools import WebFetchPolicy, WebFetchTool
@@ -105,6 +109,8 @@ async def build_runtime(
     web_fetch_allowed_hosts: Sequence[str] | None = None,
     web_fetch_blocked_hosts: Sequence[str] | None = None,
     audit_sink: ToolAuditSink | None = None,
+    spill_sink: ToolSpillSink | Any | None = None,
+    spill_provider: ToolSpillSink | Any | None = None,
     participant_invoker: ParticipantInvoker | Callable[[ParticipantInvocation], Any] | None = None,
     participant_invoke_requires_approval: bool = True,
     lsp_server: LspServerConfig | Mapping[str, Any] | LspQueryTool | None = None,
@@ -116,6 +122,9 @@ async def build_runtime(
     """Собрать рантайм; схема ролей дополняется при первом запуске."""
     if image_backend is not None and backend is not None and image_backend is not backend:
         raise ValueError("pass image_backend or backend, not both")
+    if spill_sink is not None and spill_provider is not None:
+        raise ValueError("pass spill_sink or spill_provider, not both")
+    resolved_spill_sink = spill_sink if spill_sink is not None else spill_provider
     if shell_sandbox is not None and sandbox is not None:
         raise ValueError("pass shell_sandbox or sandbox, not both")
     resolved_shell_sandbox = shell_sandbox if shell_sandbox is not None else sandbox
@@ -198,6 +207,7 @@ async def build_runtime(
         or description_generator is not None
         or web_search_provider is not None
         or audit_sink is not None
+        or resolved_spill_sink is not None
         or participant_invoker is not None
         or resolved_lsp_tool is not None
         or resolved_web_fetch_tool is not None
@@ -321,6 +331,7 @@ async def build_runtime(
             dispatcher,
             description_generator=description_generator,
             max_result_tokens=max_result_tokens,
+            spill_sink=resolved_spill_sink,
         )
     sessions = SessionService(
         session_log,
