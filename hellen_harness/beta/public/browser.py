@@ -1,4 +1,11 @@
-"""Direct Playwright browser adapter (optional lazy dependency, no MCP)."""
+"""Direct Playwright browser adapter (optional lazy dependency, no MCP).
+
+Security note: URL validation resolves DNS at check time but does not pin the
+resolved IP to the browser's later socket connection; DNS rebinding/TOCTOU
+between validation and connect is a documented residual risk. Async paths use
+loop.getaddrinfo / asyncio.to_thread so DNS validation never blocks the event
+loop, and every route/redirect is re-validated with fail-closed DNS errors.
+"""
 
 from __future__ import annotations
 
@@ -12,7 +19,7 @@ import ipaddress
 import re
 import socket
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -49,6 +56,9 @@ class BrowserPolicyError(BrowserError):
 
 class BrowserSessionError(BrowserError):
     error_code = "handler_error"
+
+
+BrowserResolver = Callable[[str, int], Sequence[str] | Awaitable[Sequence[str]]]
 
 
 def _validate_timeout(value: float | None, *, what: str = "timeout") -> float:
@@ -134,7 +144,7 @@ def _forbidden_ip_reason(address: str) -> str | None:
 def _resolve_browser_host(
     host: str,
     port: int,
-    resolver: Callable[[str, int], Sequence[str]] | None,
+    resolver: BrowserResolver | None,
 ) -> tuple[str, ...]:
     try:
         literal = ipaddress.ip_address(host)
@@ -144,7 +154,15 @@ def _resolve_browser_host(
         return (str(literal),)
     if resolver is not None:
         try:
-            resolved = tuple(str(item) for item in resolver(host, port))
+            raw_resolved = resolver(host, port)
+            if inspect.isawaitable(raw_resolved):
+                close = getattr(raw_resolved, "close", None)
+                if callable(close):
+                    close()
+                raise BrowserPolicyError("browser async DNS resolver requires async validation")
+            resolved = tuple(str(item) for item in raw_resolved)
+        except BrowserPolicyError:
+            raise
         except Exception as error:  # noqa: BLE001
             raise BrowserPolicyError(
                 f"browser DNS resolution failed for {host!r}: {error}"
@@ -166,14 +184,10 @@ def _resolve_browser_host(
     return tuple(addresses)
 
 
-def validate_browser_url(
+def _parse_browser_url_target(
     url: str,
     allowed_domains: Sequence[str] | None,
-    *,
-    allow_private: bool = False,
-    resolver: Callable[[str, int], Sequence[str]] | None = None,
-) -> tuple[str, int, tuple[str, ...]]:
-    """Validate scheme, credentials, allowlist, DNS and SSRF/private networks."""
+) -> tuple[str, str, int]:
     try:
         parsed = urlsplit(url)
     except ValueError as error:
@@ -193,6 +207,71 @@ def validate_browser_url(
         port = parsed.port or (443 if scheme == "https" else 80)
     except ValueError as error:
         raise BrowserPolicyError(f"browser URL has invalid port: {error}") from error
+    return scheme, host, port
+
+
+async def _resolve_browser_host_async(
+    host: str,
+    port: int,
+    resolver: BrowserResolver | None,
+) -> tuple[str, ...]:
+    try:
+        literal = ipaddress.ip_address(host)
+    except ValueError:
+        literal = None
+    if literal is not None:
+        return (str(literal),)
+    if resolver is not None:
+        try:
+            if inspect.iscoroutinefunction(resolver):
+                raw_resolved = await resolver(host, port)
+            else:
+                raw_resolved = await asyncio.to_thread(resolver, host, port)
+                if inspect.isawaitable(raw_resolved):
+                    raw_resolved = await raw_resolved
+            resolved = tuple(str(item) for item in raw_resolved)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:  # noqa: BLE001 - DNS/plugin resolver fail closed
+            raise BrowserPolicyError(
+                f"browser DNS resolution failed for {host!r}: {error}"
+            ) from error
+        if not resolved:
+            raise BrowserPolicyError(f"browser host {host!r} resolved to no addresses")
+        return resolved
+    loop = asyncio.get_running_loop()
+    try:
+        infos = await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:  # noqa: BLE001 - DNS failure fail closed
+        raise BrowserPolicyError(f"browser DNS resolution failed for {host!r}: {error}") from error
+    addresses: list[str] = []
+    for info in infos:
+        address = str(info[4][0])
+        if address not in addresses:
+            addresses.append(address)
+    if not addresses:
+        raise BrowserPolicyError(f"browser host {host!r} resolved to no addresses")
+    return tuple(addresses)
+
+
+def validate_browser_url(
+    url: str,
+    allowed_domains: Sequence[str] | None,
+    *,
+    allow_private: bool = False,
+    resolver: BrowserResolver | None = None,
+) -> tuple[str, int, tuple[str, ...]]:
+    """Validate scheme, credentials, allowlist, DNS and SSRF/private networks.
+
+    Sync public API. DNS resolution here is blocking (resolver/socket.getaddrinfo);
+    async callers should use validate_browser_url_async. Validation resolves the
+    host but does not pin the resolved IP to the later browser connection: DNS
+    rebinding/TOCTOU between validation and connection remains a residual risk
+    mitigated by route guards re-validating every request/redirect.
+    """
+    _scheme, host, port = _parse_browser_url_target(url, allowed_domains)
     addresses = _resolve_browser_host(host, port, resolver)
     if not allow_private:
         for address in addresses:
@@ -202,21 +281,66 @@ def validate_browser_url(
     return host, port, addresses
 
 
+async def validate_browser_url_async(
+    url: str,
+    allowed_domains: Sequence[str] | None,
+    *,
+    allow_private: bool = False,
+    resolver: BrowserResolver | None = None,
+) -> tuple[str, int, tuple[str, ...]]:
+    """Async URL validation with non-blocking DNS resolution.
+
+    Default DNS uses loop.getaddrinfo; injected sync/async resolvers are called
+    without blocking the event loop (async resolver awaited directly, sync
+    resolver executed via asyncio.to_thread). Any resolver/DNS error fails closed.
+
+    Residual risk documented explicitly: we validate resolved addresses but do
+    not perform DNS pinning for the browser's later connection. A malicious DNS
+    zone can rebind between validation and connect (TOCTOU); route guards
+    re-check every navigation/subresource/redirect but cannot guarantee the
+    browser resolves to the same IP without transport-level IP pinning.
+    """
+    _scheme, host, port = _parse_browser_url_target(url, allowed_domains)
+    addresses = await _resolve_browser_host_async(host, port, resolver)
+    if not allow_private:
+        for address in addresses:
+            reason = _forbidden_ip_reason(address)
+            if reason is not None:
+                raise BrowserPolicyError(f"browser SSRF denied {host!r} -> {address!r}: {reason}")
+    return host, port, addresses
+
+
+async_validate_browser_url = validate_browser_url_async
+
+
 class BrowserRouteGuard:
-    """Per-session guard for every browser network request (allowlist + SSRF)."""
+    """Per-session guard for every browser network request (allowlist + SSRF).
+
+    Sync methods are retained for public/sync compatibility. Playwright route
+    handlers and async browser paths use check_async/allow_async/authorize_async,
+    which resolve DNS via loop.getaddrinfo or asyncio.to_thread without blocking
+    the event loop. DNS results are not pinned to the subsequent browser
+    connection (DNS rebinding/TOCTOU residual); every route/redirect is still
+    re-validated and DNS failures fail closed.
+    """
 
     def __init__(
         self,
         allowed_domains: Sequence[str] | None,
         *,
         allow_private: bool = False,
-        resolver: Callable[[str, int], Sequence[str]] | None = None,
+        resolver: BrowserResolver | None = None,
     ) -> None:
         self.allowed_domains = _normalize_domains(allowed_domains)
         self.allow_private = allow_private
         self.resolver = resolver
         self.error: str | None = None
         self.rejected_urls: list[str] = []
+
+    def _record_rejection(self, url: str, message: str) -> str:
+        self.error = message
+        self.rejected_urls.append(url)
+        return message
 
     def check(self, url: str) -> str | None:
         try:
@@ -227,22 +351,46 @@ class BrowserRouteGuard:
                 resolver=self.resolver,
             )
         except BrowserPolicyError as error:
-            message = str(error)
-            self.error = message
-            self.rejected_urls.append(url)
-            return message
+            return self._record_rejection(url, str(error))
+        return None
+
+    async def check_async(self, url: str) -> str | None:
+        try:
+            await validate_browser_url_async(
+                url,
+                self.allowed_domains,
+                allow_private=self.allow_private,
+                resolver=self.resolver,
+            )
+        except BrowserPolicyError as error:
+            return self._record_rejection(url, str(error))
         return None
 
     def allow(self, url: str) -> bool:
         return self.check(url) is None
+
+    async def allow_async(self, url: str) -> bool:
+        return await self.check_async(url) is None
 
     def authorize(self, url: str) -> None:
         error = self.check(url)
         if error is not None:
             raise BrowserPolicyError(error)
 
+    async def authorize_async(self, url: str) -> None:
+        error = await self.check_async(url)
+        if error is not None:
+            raise BrowserPolicyError(error)
+
     def __call__(self, url: str) -> bool:
         return self.allow(url)
+
+    # Async-friendly aliases for callers that prefer short names.
+    async_check = check_async
+    validate_async = check_async
+    acheck = check_async
+    aallow = allow_async
+    aauthorize = authorize_async
 
 
 def _request_url_from_route(route: Any, request: Any = None) -> str | None:
@@ -264,8 +412,50 @@ async def _maybe_call(value: Any) -> Any:
     return await value if inspect.isawaitable(value) else value
 
 
+async def _guard_check_async(guard: Any, url: str) -> str | None:
+    check_async = getattr(guard, "check_async", None)
+    if callable(check_async):
+        raw = await _maybe_call(check_async(url))
+    else:
+        check = getattr(guard, "check", None)
+        if callable(check):
+            raw = await _maybe_call(check(url))
+        else:
+            allow_async = getattr(guard, "allow_async", None)
+            if callable(allow_async):
+                allowed = bool(await _maybe_call(allow_async(url)))
+                raw = (
+                    None
+                    if allowed
+                    else str(getattr(guard, "error", None) or "browser request rejected")
+                )
+            else:
+                allow = getattr(guard, "allow", None)
+                if callable(allow):
+                    allowed = bool(await _maybe_call(allow(url)))
+                    raw = (
+                        None
+                        if allowed
+                        else str(getattr(guard, "error", None) or "browser request rejected")
+                    )
+                else:
+                    raw = await _maybe_call(guard(url))
+    if isinstance(raw, bool):
+        if raw:
+            return None
+        return str(getattr(guard, "error", None) or "browser request rejected")
+    if raw is None:
+        return None
+    return str(raw)
+
+
 def make_route_handler(guard: BrowserRouteGuard) -> Any:
-    """Build Playwright-compatible route handler with continue/abort semantics."""
+    """Build Playwright-compatible route handler with continue/abort semantics.
+
+    The returned coroutine handler works with Playwright async routes and with
+    sync/async route.abort/route.continue_ fakes; guard checks use the async
+    DNS path and never block the event loop on getaddrinfo.
+    """
 
     async def handler(route_or_url: Any, request: Any = None) -> bool:
         route: Any | None = None
@@ -292,7 +482,7 @@ def make_route_handler(guard: BrowserRouteGuard) -> Any:
                         except TypeError:
                             await _maybe_call(abort())
             return False
-        error = guard.check(url)
+        error = await _guard_check_async(guard, url)
         if error is not None:
             if route is not None:
                 abort = getattr(route, "abort", None)
@@ -321,7 +511,7 @@ class BrowserBackend:
     allowed_domains: tuple[str, ...] = ()
     timeout_s: float = DEFAULT_BROWSER_TIMEOUT_S
     allow_private: bool = False
-    resolver: Callable[[str, int], Sequence[str]] | None = None
+    resolver: BrowserResolver | None = None
 
     async def ensure_available(self) -> None:
         return None
@@ -834,7 +1024,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
         headless: bool = True,
         launch_args: Sequence[str] | None = None,
         allow_private: bool = False,
-        resolver: Callable[[str, int], Sequence[str]] | None = None,
+        resolver: BrowserResolver | None = None,
     ) -> None:
         if not isinstance(allow_private, bool):
             raise ValueError("browser allow_private must be bool")
@@ -1017,13 +1207,20 @@ class PlaywrightBrowserBackend(BrowserBackend):
         await self.close_session(session_id)
         raise BrowserPolicyError(f"browser request rejected: {error}")
 
-    async def navigate(self, session_id: str, url: str) -> dict[str, Any]:
-        validate_browser_url(
-            url,
-            self.allowed_domains,
-            allow_private=self.allow_private,
-            resolver=self.resolver,
-        )
+    async def navigate(
+        self,
+        session_id: str,
+        url: str,
+        *,
+        validate: bool = True,
+    ) -> dict[str, Any]:
+        if validate:
+            await validate_browser_url_async(
+                url,
+                self.allowed_domains,
+                allow_private=self.allow_private,
+                resolver=self.resolver,
+            )
         await self._ensure_driver_session(session_id)
         try:
             raw = await self._call_driver("navigate", session_id, url)
@@ -1034,17 +1231,18 @@ class PlaywrightBrowserBackend(BrowserBackend):
         await self._check_route_guard(session_id)
         result = dict(raw) if isinstance(raw, Mapping) else {}
         final_url = str(result.get("url") or url)
-        try:
-            validate_browser_url(
-                final_url,
-                self.allowed_domains,
-                allow_private=self.allow_private,
-                resolver=self.resolver,
-            )
-        except BrowserPolicyError as error:
-            with contextlib.suppress(Exception):
-                await self.close_session(session_id)
-            raise BrowserPolicyError(f"browser.navigate redirect rejected: {error}") from error
+        if validate:
+            try:
+                await validate_browser_url_async(
+                    final_url,
+                    self.allowed_domains,
+                    allow_private=self.allow_private,
+                    resolver=self.resolver,
+                )
+            except BrowserPolicyError as error:
+                with contextlib.suppress(Exception):
+                    await self.close_session(session_id)
+                raise BrowserPolicyError(f"browser.navigate redirect rejected: {error}") from error
         result.setdefault("session_id", session_id)
         result["url"] = final_url
         result.setdefault("title", "")
@@ -1111,7 +1309,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
         final_url = str(result.get("url") or "")
         if final_url:
             try:
-                validate_browser_url(
+                await validate_browser_url_async(
                     final_url,
                     self.allowed_domains,
                     allow_private=self.allow_private,
@@ -1153,7 +1351,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
         final_url = str(result.get("url") or "")
         if final_url:
             try:
-                validate_browser_url(
+                await validate_browser_url_async(
                     final_url,
                     self.allowed_domains,
                     allow_private=self.allow_private,
@@ -1405,7 +1603,7 @@ class BrowserTool:
         session_ttl_s: float | None = None,
         max_sessions: int = 8,
         allow_private: bool | None = None,
-        resolver: Callable[[str, int], Sequence[str]] | None = None,
+        resolver: BrowserResolver | None = None,
     ) -> None:
         if backend is not None and driver is not None:
             raise ValueError("pass backend or driver, not both")
@@ -1519,7 +1717,7 @@ class BrowserTool:
                     timeout=timeout_s,
                 )
                 output = self._normalize_action_output(session_id, raw)
-                url_error = self._output_url_error(output, state)
+                url_error = await self._output_url_error_async(output, state)
                 if url_error is not None:
                     return self._error(
                         call,
@@ -1543,7 +1741,7 @@ class BrowserTool:
                 output = self._normalize_action_output(session_id, raw)
                 if "url" in output:
                     state.url = str(output["url"])
-                url_error = self._output_url_error(output, state)
+                url_error = await self._output_url_error_async(output, state)
                 if url_error is not None:
                     return self._error(
                         call,
@@ -1575,7 +1773,7 @@ class BrowserTool:
                 output = self._normalize_action_output(session_id, raw)
                 if "url" in output:
                     state.url = str(output["url"])
-                url_error = self._output_url_error(output, state)
+                url_error = await self._output_url_error_async(output, state)
                 if url_error is not None:
                     return self._error(
                         call,
@@ -1705,7 +1903,7 @@ class BrowserTool:
             raise ValueError("browser.navigate requires non-empty url")
         url = url.strip()
         try:
-            validate_browser_url(
+            await validate_browser_url_async(
                 url,
                 self._allowed_domains,
                 allow_private=self._allow_private,
@@ -1743,8 +1941,28 @@ class BrowserTool:
             )
         try:
             await self._ensure_available(timeout_s)
+            navigate_coro: Any
+            if isinstance(self._backend, PlaywrightBrowserBackend):
+                try:
+                    navigate_params = inspect.signature(self._backend.navigate).parameters
+                    accepts_validate = "validate" in navigate_params or any(
+                        item.kind is inspect.Parameter.VAR_KEYWORD
+                        for item in navigate_params.values()
+                    )
+                except (TypeError, ValueError):
+                    accepts_validate = False
+                if accepts_validate:
+                    navigate_coro = self._backend.navigate(
+                        session_id,
+                        url,
+                        validate=False,
+                    )
+                else:
+                    navigate_coro = self._backend.navigate(session_id, url)
+            else:
+                navigate_coro = self._backend.navigate(session_id, url)
             raw = await asyncio.wait_for(
-                self._backend.navigate(session_id, url),
+                navigate_coro,
                 timeout=timeout_s,
             )
         except BrowserUnavailableError as error:
@@ -1782,7 +2000,7 @@ class BrowserTool:
         output["url"] = final_url
         output.setdefault("title", "")
         try:
-            validate_browser_url(
+            await validate_browser_url_async(
                 final_url,
                 self._allowed_domains,
                 allow_private=self._allow_private,
@@ -1940,6 +2158,26 @@ class BrowserTool:
     def _url_allowed(self, url: str) -> bool:
         return browser_host_allowed(url, self._allowed_domains)
 
+    async def _output_url_error_async(
+        self,
+        output: Mapping[str, Any],
+        state: _BrowserSessionState,
+    ) -> str | None:
+        raw_url = output.get("url")
+        candidate = raw_url if isinstance(raw_url, str) and raw_url else state.url
+        if not candidate:
+            return None
+        try:
+            await validate_browser_url_async(
+                candidate,
+                self._allowed_domains,
+                allow_private=self._allow_private,
+                resolver=self._resolver,
+            )
+        except BrowserPolicyError as error:
+            return str(error)
+        return None
+
     def _output_url_error(
         self,
         output: Mapping[str, Any],
@@ -2027,7 +2265,9 @@ PlaywrightBackend = PlaywrightBrowserBackend
 __all__ = [
     "BrowserBackend",
     "BrowserError",
+    "BrowserResolver",
     "BrowserRouteGuard",
+    "async_validate_browser_url",
     "BrowserPolicyError",
     "BrowserSessionError",
     "BrowserTool",
@@ -2038,4 +2278,5 @@ __all__ = [
     "browser_host_allowed",
     "make_route_handler",
     "validate_browser_url",
+    "validate_browser_url_async",
 ]

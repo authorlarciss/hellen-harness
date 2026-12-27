@@ -19,6 +19,7 @@ from hellen_harness.beta.public.browser import (
 from hellen_harness.beta.public.browser import BrowserBackend as BrowserBackend
 from hellen_harness.beta.public.browser import BrowserError as BrowserError
 from hellen_harness.beta.public.browser import BrowserPolicyError as BrowserPolicyError
+from hellen_harness.beta.public.browser import BrowserResolver as BrowserResolver
 from hellen_harness.beta.public.browser import BrowserRouteGuard as BrowserRouteGuard
 from hellen_harness.beta.public.browser import BrowserSessionError as BrowserSessionError
 from hellen_harness.beta.public.browser import BrowserTool as BrowserTool
@@ -31,9 +32,15 @@ from hellen_harness.beta.public.browser import (
 from hellen_harness.beta.public.browser import (
     PlaywrightBrowserBackend as PlaywrightBrowserBackend,
 )
+from hellen_harness.beta.public.browser import (
+    async_validate_browser_url as async_validate_browser_url,
+)
 from hellen_harness.beta.public.browser import browser_host_allowed as browser_host_allowed
 from hellen_harness.beta.public.browser import make_route_handler as make_route_handler
 from hellen_harness.beta.public.browser import validate_browser_url as validate_browser_url
+from hellen_harness.beta.public.browser import (
+    validate_browser_url_async as validate_browser_url_async,
+)
 from hellen_harness.beta.public.builtin_tools import (
     DEFAULT_WORKSPACE_OBSERVATION_STORE as DEFAULT_WORKSPACE_OBSERVATION_STORE,
 )
@@ -446,7 +453,9 @@ __all__ = [
     "TurnStatus",
     "browser_host_allowed",
     "make_route_handler",
+    "async_validate_browser_url",
     "validate_browser_url",
+    "validate_browser_url_async",
     "PlaywrightBackend",
     "PlaywrightBrowserBackend",
     "DEFAULT_BROWSER_TIMEOUT_S",
@@ -454,6 +463,7 @@ __all__ = [
     "BrowserTool",
     "BrowserSessionError",
     "BrowserPolicyError",
+    "BrowserResolver",
     "BrowserRouteGuard",
     "BrowserError",
     "BrowserBackend",
