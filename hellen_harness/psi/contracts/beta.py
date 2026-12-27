@@ -103,6 +103,18 @@ from hellen_harness.beta.public.compactions import (
 from hellen_harness.beta.public.compactions import (
     CompactionCheckpointRepository as CompactionCheckpointRepository,
 )
+from hellen_harness.beta.public.desktop import (
+    DEFAULT_DESKTOP_TIMEOUT_S as DEFAULT_DESKTOP_TIMEOUT_S,
+)
+from hellen_harness.beta.public.desktop import DesktopBackend as DesktopBackend
+from hellen_harness.beta.public.desktop import DesktopError as DesktopError
+from hellen_harness.beta.public.desktop import DesktopPolicyError as DesktopPolicyError
+from hellen_harness.beta.public.desktop import DesktopSessionError as DesktopSessionError
+from hellen_harness.beta.public.desktop import DesktopTool as DesktopTool
+from hellen_harness.beta.public.desktop import DesktopUnavailableError as DesktopUnavailableError
+from hellen_harness.beta.public.desktop import (
+    UnavailableDesktopBackend as UnavailableDesktopBackend,
+)
 from hellen_harness.beta.public.dyn_generator import (
     DEFAULT_DYN_GENERATOR_TIMEOUT_S as DEFAULT_DYN_GENERATOR_TIMEOUT_S,
 )
@@ -371,6 +383,14 @@ from hellen_harness.psi.contracts.alpha import WaitOutcome as WaitOutcome
 from hellen_harness.psi.contracts.alpha import WaitResult as WaitResult
 
 __all__ = [
+    "DEFAULT_DESKTOP_TIMEOUT_S",
+    "DesktopBackend",
+    "DesktopError",
+    "DesktopPolicyError",
+    "DesktopSessionError",
+    "DesktopTool",
+    "DesktopUnavailableError",
+    "UnavailableDesktopBackend",
     "DEFAULT_IDEMPOTENCY_MAX_ENTRIES",
     "DEFAULT_IDEMPOTENCY_TTL_S",
     "TOOL_IDEMPOTENT_REPLAY_KEY",

@@ -31,6 +31,7 @@ from hellen_harness.beta.public.builtin_tools import (
 )
 from hellen_harness.beta.public.compactions import CompactionCheckpointRepository
 from hellen_harness.beta.public.context_config import ContextConfigRepository
+from hellen_harness.beta.public.desktop import DesktopBackend, DesktopTool
 from hellen_harness.beta.public.line_state import LineStateRepository
 from hellen_harness.beta.public.lsp import LspQueryTool, LspServerConfig
 from hellen_harness.beta.public.mcp import McpToolAdapter
@@ -101,6 +102,7 @@ async def build_runtime(
     dyn_summary_generator_timeout_s: float | None = None,
     mcp_adapters: Sequence[McpToolAdapter] = (),
     browser_tool: BrowserTool | None = None,
+    desktop_backend: DesktopBackend | None = None,
     max_agent_depth: int | None = DEFAULT_MAX_AGENT_DEPTH,
     description_generator: ToolDescriptionGenerator | None = None,
     max_result_tokens: int | None = DEFAULT_MAX_RESULT_TOKENS,
@@ -204,6 +206,7 @@ async def build_runtime(
         or job_manager is not None
         or bool(resolved_mcp_adapters)
         or browser_tool is not None
+        or desktop_backend is not None
         or description_generator is not None
         or web_search_provider is not None
         or audit_sink is not None
@@ -237,6 +240,8 @@ async def build_runtime(
             builtins.extend(resolved_mcp_adapters)
         if browser_tool is not None:
             builtins.append(browser_tool)
+        if desktop_backend is not None:
+            builtins.append(DesktopTool(desktop_backend, blob_store=blob_store))
         if participant_invoker is not None:
             builtins.append(
                 ParticipantInvokeTool(
