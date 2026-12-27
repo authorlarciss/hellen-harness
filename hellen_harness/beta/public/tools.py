@@ -489,6 +489,16 @@ class ToolApprovalGate(Protocol):
 
 
 ToolAuditSink = Callable[[ToolAuditEvent], None | Awaitable[None]]
+TOOL_AUDIT_UNAVAILABLE_ERROR_CODE = "audit_unavailable"
+TOOL_AUDIT_UNAVAILABLE = TOOL_AUDIT_UNAVAILABLE_ERROR_CODE
+AUDIT_UNAVAILABLE_ERROR_CODE = TOOL_AUDIT_UNAVAILABLE_ERROR_CODE
+TOOL_AUDIT_DEGRADED_KEY = "audit_degraded"
+
+
+class _AuditUnavailableError(Exception):
+    """Internal signal: fail-closed audit sink rejected a dangerous action."""
+
+
 ToolPolicyLike = (
     ToolPolicy | Callable[..., ToolPolicyDecision | Awaitable[ToolPolicyDecision]] | None
 )
@@ -592,6 +602,8 @@ class ToolDispatcher:
         self._escalation_tracker = escalation_tracker or EscalationTracker(resolved_policy)
         self._clock = clock
         self._audit: list[ToolAuditEvent] = []
+        self._audit_degraded_count = 0
+        self._last_audit_error: str | None = None
 
     @property
     def registry(self) -> ToolRegistry:
@@ -604,6 +616,42 @@ class ToolDispatcher:
     @property
     def audit_events(self) -> tuple[ToolAuditEvent, ...]:
         return self.audit
+
+    @property
+    def audit_sink(self) -> ToolAuditSink | None:
+        return self._audit_sink
+
+    @property
+    def audit_degraded(self) -> bool:
+        return self._audit_degraded_count > 0 or any(event.audit_degraded for event in self._audit)
+
+    @property
+    def audit_degraded_count(self) -> int:
+        return self._audit_degraded_count
+
+    @property
+    def audit_degraded_events(self) -> tuple[ToolAuditEvent, ...]:
+        return tuple(event for event in self._audit if event.audit_degraded)
+
+    @property
+    def last_audit_error(self) -> str | None:
+        return self._last_audit_error
+
+    @property
+    def audit_error(self) -> str | None:
+        return self._last_audit_error
+
+    @property
+    def audit_metadata(self) -> dict[str, Any]:
+        return {
+            TOOL_AUDIT_DEGRADED_KEY: self.audit_degraded,
+            "audit_degraded_count": self._audit_degraded_count,
+            "last_audit_error": self._last_audit_error,
+        }
+
+    @property
+    def audit_available(self) -> bool:
+        return not self.audit_degraded
 
     @property
     def quota_policy(self) -> ToolQuotaPolicy | None:
@@ -681,7 +729,38 @@ class ToolDispatcher:
             return tool_visible_for_profile(spec, context.profile)
         return True
 
+    @staticmethod
+    def _requires_fail_closed_audit(spec: ToolSpec) -> bool:
+        return spec.destructive or spec.risk in {
+            ToolRisk.WRITE,
+            ToolRisk.EXECUTE,
+            ToolRisk.NETWORK,
+        }
+
     async def execute(
+        self,
+        call: ToolCall,
+        context: ToolContext | None = None,
+        *,
+        approval_gate: ToolApprovalLike = None,
+    ) -> ToolResult:
+        try:
+            return await self._execute(
+                call,
+                context,
+                approval_gate=approval_gate,
+            )
+        except _AuditUnavailableError as error:
+            return ToolResult(
+                call_id=call.id,
+                name=call.name,
+                ok=False,
+                error=f"audit sink unavailable: {error}",
+                status=ToolResultStatus.OK,
+                error_code=TOOL_AUDIT_UNAVAILABLE_ERROR_CODE,
+            )
+
+    async def _execute(
         self,
         call: ToolCall,
         context: ToolContext | None = None,
@@ -787,6 +866,21 @@ class ToolDispatcher:
                 )
             )
             return result
+        if self._requires_fail_closed_audit(spec):
+            await self._emit(
+                ToolAuditEvent(
+                    call_id=call.id,
+                    tool=call.name,
+                    actor=ctx.actor,
+                    decision=ToolAuditDecision.ALLOWED,
+                    reason="audit preflight",
+                    input_hash=input_hash,
+                    input_redacted=input_redacted,
+                    metadata={"phase": "preflight", "fail_closed": True},
+                    at=self._clock(),
+                ),
+                fail_closed=True,
+            )
         quota_decision = await self._acquire_quota(spec, call, ctx)
         if quota_decision is not None and not quota_decision.allowed:
             error_code = quota_decision.error_code or "rate_limited"
@@ -1220,18 +1314,74 @@ class ToolDispatcher:
             )
         return ToolResult(call_id=call.id, name=call.name, ok=True, output=raw)
 
-    async def _emit(self, event: ToolAuditEvent) -> None:
+    def _event_fail_closed(self, event: ToolAuditEvent) -> bool:
+        try:
+            spec = self._registry.get(event.tool).spec
+        except ToolNotFoundError:
+            return False
+        return self._requires_fail_closed_audit(spec)
+
+    async def _emit(
+        self,
+        event: ToolAuditEvent,
+        *,
+        fail_closed: bool | None = None,
+    ) -> None:
+        if fail_closed is None:
+            fail_closed = self._event_fail_closed(event)
+        index = len(self._audit)
         self._audit.append(event)
-        if self._audit_sink is None:
-            return
         sink = self._audit_sink
-        method = getattr(sink, "record", None)
-        raw = method(event) if callable(method) else sink(event)
-        await _maybe_await(raw)
+        if sink is None:
+            return
+        try:
+            method = getattr(sink, "record", None)
+            raw = method(event) if callable(method) else sink(event)
+            await _maybe_await(raw)
+        except Exception as error:
+            error_text = str(error) or error.__class__.__name__
+            self._audit_degraded_count += 1
+            self._last_audit_error = error_text
+            degraded = replace(
+                event,
+                audit_degraded=True,
+                metadata={
+                    **event.metadata,
+                    TOOL_AUDIT_DEGRADED_KEY: True,
+                    "audit_error": error_text,
+                },
+            )
+            if index < len(self._audit):
+                self._audit[index] = degraded
+            if fail_closed:
+                failure_event = ToolAuditEvent(
+                    call_id=event.call_id,
+                    tool=event.tool,
+                    actor=event.actor,
+                    decision=ToolAuditDecision.ERROR,
+                    reason="audit sink unavailable",
+                    input_hash=event.input_hash,
+                    input_redacted=event.input_redacted,
+                    error=f"audit sink unavailable: {error_text}",
+                    status=ToolResultStatus.OK,
+                    error_code=TOOL_AUDIT_UNAVAILABLE_ERROR_CODE,
+                    audit_degraded=True,
+                    metadata={
+                        TOOL_AUDIT_DEGRADED_KEY: True,
+                        "audit_error": error_text,
+                    },
+                    at=self._clock(),
+                )
+                self._audit.append(failure_event)
+                raise _AuditUnavailableError(error_text) from error
 
 
 __all__ = [
+    "AUDIT_UNAVAILABLE_ERROR_CODE",
     "EntryPointLike",
+    "TOOL_AUDIT_DEGRADED_KEY",
+    "TOOL_AUDIT_UNAVAILABLE",
+    "TOOL_AUDIT_UNAVAILABLE_ERROR_CODE",
     "RejectedToolPlugin",
     "ToolApprovalGate",
     "ToolApprovalLike",

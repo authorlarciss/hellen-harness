@@ -417,6 +417,8 @@ class ToolAuditEvent:
     grant_id: str | None = None
     grant_used: bool = False
     auto_approved_by: str | None = None
+    audit_degraded: bool = False
+    metadata: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not isinstance(self.decision, ToolAuditDecision):
@@ -442,6 +444,11 @@ class ToolAuditEvent:
             raise ValueError("tool audit grant_used must be bool")
         if self.auto_approved_by is not None and not isinstance(self.auto_approved_by, str):
             raise ValueError("tool audit auto_approved_by must be string or None")
+        if not isinstance(self.audit_degraded, bool):
+            raise ValueError("tool audit audit_degraded must be bool")
+        if not isinstance(self.metadata, Mapping):
+            raise ValueError("tool audit metadata must be an object")
+        object.__setattr__(self, "metadata", dict(self.metadata))
 
     @property
     def used_grant(self) -> bool:
@@ -450,6 +457,10 @@ class ToolAuditEvent:
     @property
     def input_preview(self) -> str | None:
         return self.input_redacted
+
+    @property
+    def degraded(self) -> bool:
+        return self.audit_degraded
 
 
 @runtime_checkable

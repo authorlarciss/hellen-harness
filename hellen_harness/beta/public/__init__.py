@@ -252,6 +252,14 @@ from hellen_harness.beta.public.tool_schema import ToolValidationError as ToolVa
 from hellen_harness.beta.public.tool_schema import (
     validate_tool_arguments as validate_tool_arguments,
 )
+from hellen_harness.beta.public.tools import (
+    AUDIT_UNAVAILABLE_ERROR_CODE as AUDIT_UNAVAILABLE_ERROR_CODE,
+)
+from hellen_harness.beta.public.tools import TOOL_AUDIT_DEGRADED_KEY as TOOL_AUDIT_DEGRADED_KEY
+from hellen_harness.beta.public.tools import TOOL_AUDIT_UNAVAILABLE as TOOL_AUDIT_UNAVAILABLE
+from hellen_harness.beta.public.tools import (
+    TOOL_AUDIT_UNAVAILABLE_ERROR_CODE as TOOL_AUDIT_UNAVAILABLE_ERROR_CODE,
+)
 from hellen_harness.beta.public.tools import EntryPointLike as EntryPointLike
 from hellen_harness.beta.public.tools import RejectedToolPlugin as RejectedToolPlugin
 from hellen_harness.beta.public.tools import ToolApprovalGate as ToolApprovalGate
@@ -313,6 +321,10 @@ from hellen_harness.psi.contracts.alpha import WaitOutcome as WaitOutcome
 from hellen_harness.psi.contracts.alpha import WaitResult as WaitResult
 
 __all__ = [
+    "AUDIT_UNAVAILABLE_ERROR_CODE",
+    "TOOL_AUDIT_DEGRADED_KEY",
+    "TOOL_AUDIT_UNAVAILABLE",
+    "TOOL_AUDIT_UNAVAILABLE_ERROR_CODE",
     "DEFAULT_WORKSPACE_OBSERVATION_STORE",
     "WorkspaceObservation",
     "WorkspaceObservationStore",
