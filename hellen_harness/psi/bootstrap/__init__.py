@@ -45,6 +45,7 @@ from hellen_harness.beta.public.range_summaries import RangeSummaryService
 from hellen_harness.beta.public.roles import RoleRepository
 from hellen_harness.beta.public.sandbox import SandboxBackend
 from hellen_harness.beta.public.sessions import SessionService
+from hellen_harness.beta.public.shell_jobs import JobManager, ShellJobsTool
 from hellen_harness.beta.public.summaries import SummaryRepository
 from hellen_harness.beta.public.tool_description import ToolDescriptionGenerator
 from hellen_harness.beta.public.tool_loop import DEFAULT_MAX_RESULT_TOKENS, ToolLoop
@@ -84,6 +85,7 @@ async def build_runtime(
     backend: ImageBackend | None = None,
     shell_sandbox: SandboxBackend | None = None,
     shell_root: Path | str | None = None,
+    job_manager: JobManager | None = None,
     sandbox: SandboxBackend | None = None,
     mcp_adapters: Sequence[McpToolAdapter] = (),
     browser_tool: BrowserTool | None = None,
@@ -158,6 +160,7 @@ async def build_runtime(
         or tool_loop is not None
         or image_tool_enabled
         or resolved_shell_sandbox is not None
+        or job_manager is not None
         or bool(resolved_mcp_adapters)
         or browser_tool is not None
         or description_generator is not None
@@ -179,6 +182,10 @@ async def build_runtime(
             builtins.append(ImageEditTool(blob_store, resolved_image_backend))
         if resolved_shell_sandbox is not None:
             builtins.append(ShellExecTool(shell_root, sandbox=resolved_shell_sandbox))
+        if job_manager is not None:
+            builtins.append(ShellJobsTool(job_manager))
+        elif resolved_shell_sandbox is not None:
+            builtins.append(ShellJobsTool(sandbox=resolved_shell_sandbox, root=shell_root))
         if web_search_provider is not None:
             builtins.append(WebSearchTool(web_search_provider))
         if resolved_mcp_adapters:

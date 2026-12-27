@@ -212,6 +212,20 @@ from hellen_harness.beta.public.sandbox import (
     minimal_sandbox_env as minimal_sandbox_env,
 )
 from hellen_harness.beta.public.sandbox import scrubbed_env as scrubbed_env
+from hellen_harness.beta.public.shell_jobs import DEFAULT_JOB_TTL_S as DEFAULT_JOB_TTL_S
+from hellen_harness.beta.public.shell_jobs import DEFAULT_MAX_JOBS as DEFAULT_MAX_JOBS
+from hellen_harness.beta.public.shell_jobs import JobId as JobId
+from hellen_harness.beta.public.shell_jobs import JobManager as JobManager
+from hellen_harness.beta.public.shell_jobs import JobManagerClass as JobManagerClass
+from hellen_harness.beta.public.shell_jobs import JobTools as JobTools
+from hellen_harness.beta.public.shell_jobs import ShellJob as ShellJob
+from hellen_harness.beta.public.shell_jobs import ShellJobId as ShellJobId
+from hellen_harness.beta.public.shell_jobs import ShellJobStatus as ShellJobStatus
+from hellen_harness.beta.public.shell_jobs import ShellJobsTool as ShellJobsTool
+from hellen_harness.beta.public.shell_jobs import ShellJobTool as ShellJobTool
+from hellen_harness.beta.public.shell_jobs import ShellJobTools as ShellJobTools
+from hellen_harness.beta.public.shell_jobs import context_owner as context_owner
+from hellen_harness.beta.public.shell_jobs import context_session_id as context_session_id
 from hellen_harness.beta.public.tool_description import (
     ToolDescriptionAuditEvent as ToolDescriptionAuditEvent,
 )
@@ -277,6 +291,20 @@ from hellen_harness.psi.contracts.alpha import UserInputStatus as UserInputStatu
 from hellen_harness.psi.contracts.alpha import UserInputStep as UserInputStep
 
 __all__ = [
+    "context_session_id",
+    "context_owner",
+    "ShellJobsTool",
+    "ShellJobTools",
+    "ShellJobTool",
+    "ShellJobStatus",
+    "ShellJobId",
+    "ShellJob",
+    "JobTools",
+    "JobManagerClass",
+    "JobManager",
+    "JobId",
+    "DEFAULT_MAX_JOBS",
+    "DEFAULT_JOB_TTL_S",
     "LSPQueryTool",
     "LSP_PROTOCOL_VERSION",
     "DEFAULT_LSP_TIMEOUT_S",

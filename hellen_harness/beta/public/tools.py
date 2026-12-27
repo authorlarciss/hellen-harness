@@ -28,6 +28,7 @@ from hellen_harness.beta.public.grants import (
 from hellen_harness.beta.public.profile_tools import tool_visible_for_profile
 from hellen_harness.beta.public.redaction import redact_audit_input
 from hellen_harness.beta.public.sandbox import SandboxBackend
+from hellen_harness.beta.public.shell_jobs import ShellJobsTool
 from hellen_harness.beta.public.tool_quota import ToolQuotaDecision, ToolQuotaPolicy
 from hellen_harness.beta.public.tool_schema import ToolValidationError, validate_tool_arguments
 from hellen_harness.psi.contracts.alpha import (
@@ -327,6 +328,7 @@ class ToolRegistry:
         sandbox: SandboxBackend | None = None,
         mcp_adapters: Iterable[Any] = (),
         browser_tool: Any | None = None,
+        job_manager: Any | None = None,
     ) -> None:
         if shell_sandbox is not None and sandbox is not None:
             raise ValueError("pass shell_sandbox or sandbox, not both")
@@ -341,6 +343,10 @@ class ToolRegistry:
             all_builtins.append(ImageEditTool(blob_store, resolved_backend))
         if resolved_shell_sandbox is not None:
             all_builtins.append(ShellExecTool(shell_root, sandbox=resolved_shell_sandbox))
+        if job_manager is not None:
+            all_builtins.append(ShellJobsTool(job_manager))
+        elif resolved_shell_sandbox is not None:
+            all_builtins.append(ShellJobsTool(sandbox=resolved_shell_sandbox, root=shell_root))
         self._mcp_adapters = tuple(mcp_adapters)
         all_builtins.extend(self._mcp_adapters)
         if browser_tool is not None:

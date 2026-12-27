@@ -420,6 +420,91 @@ class BwrapSandbox(SandboxBackend):
         )
         return argv
 
+    @property
+    def supports_job_streaming(self) -> bool:
+        return self._runner is None
+
+    async def run_stream(
+        self,
+        request: SandboxCommand,
+        *,
+        on_output: Callable[[str, str], None],
+    ) -> SandboxResult:
+        """Spawn process group and stream output chunks to on_output(stream, text)."""
+        if self._runner is not None:
+            raise SandboxUnavailableError("custom sandbox runner does not support streaming")
+        if not self.available():
+            raise SandboxUnavailableError(f"sandbox executable {self._executable!r} not found")
+        if not self.probe():
+            raise SandboxUnavailableError(self.last_probe_error or "sandbox readiness probe failed")
+        argv = self.build_command(request)
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *argv,
+                cwd=str(request.root),
+                env=dict(request.env),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,
+            )
+        except OSError as error:
+            raise SandboxUnavailableError(f"sandbox process failed to start: {error}") from error
+
+        async def pump(
+            stream: asyncio.StreamReader | None,
+            stream_name: str,
+        ) -> None:
+            if stream is None:
+                return
+            try:
+                while True:
+                    chunk = await stream.read(65536)
+                    if not chunk:
+                        break
+                    text = chunk.decode("utf-8", "replace")
+                    with contextlib.suppress(Exception):
+                        on_output(stream_name, text)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - output pump must not break job
+                return
+
+        stdout_task = asyncio.create_task(pump(proc.stdout, "stdout"))
+        stderr_task = asyncio.create_task(pump(proc.stderr, "stderr"))
+        timed_out = False
+        try:
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=request.timeout_s)
+            except TimeoutError:
+                timed_out = True
+                await _kill_process_group(proc)
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=2.0)
+                except TimeoutError:
+                    if proc.returncode is None:
+                        proc.kill()
+                    await proc.wait()
+            for task in (stdout_task, stderr_task):
+                try:
+                    await asyncio.wait_for(asyncio.shield(task), timeout=2.0)
+                except (TimeoutError, asyncio.CancelledError):
+                    task.cancel()
+        except asyncio.CancelledError:
+            await _kill_process_group(proc)
+            if proc.returncode is None:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(proc.wait(), timeout=2.0)
+            stdout_task.cancel()
+            stderr_task.cancel()
+            raise
+        return SandboxResult(
+            exit_code=None if timed_out else proc.returncode,
+            stdout="",
+            stderr="",
+            truncated=False,
+            timed_out=timed_out,
+        )
+
     async def run(self, request: SandboxCommand) -> SandboxResult:
         if not self.available():
             raise SandboxUnavailableError(f"sandbox executable {self._executable!r} not found")

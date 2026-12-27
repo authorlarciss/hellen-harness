@@ -568,6 +568,14 @@ class SessionService:
                         frozenset(effective_profile.tools) if effective_profile.tools else None
                     ),
                     profile=effective_profile,
+                    metadata=(
+                        {
+                            "owner": f"participant:{participant_id}",
+                            "participant_id": participant_id,
+                        }
+                        if participant_id is not None
+                        else {}
+                    ),
                 ),
             )
             if tool_loop_result.reply is None:
@@ -951,6 +959,14 @@ class SessionService:
                             frozenset(effective_profile.tools) if effective_profile.tools else None
                         ),
                         profile=effective_profile,
+                        metadata=(
+                            {
+                                "owner": str(participant_owner),
+                                "participant_id": participant.participant_id,
+                            }
+                            if participant is not None and participant_owner is not None
+                            else {}
+                        ),
                     ),
                 )
                 if tool_loop_result.reply is None:
@@ -1155,6 +1171,14 @@ class SessionService:
                         frozenset(effective_profile.tools) if effective_profile.tools else None
                     ),
                     profile=effective_profile,
+                    metadata=(
+                        {
+                            "owner": str(participant_owner),
+                            "participant_id": participant.participant_id,
+                        }
+                        if participant is not None and participant_owner is not None
+                        else {}
+                    ),
                 )
                 stream = effective_loop.stream(request, context)
                 tool_result: ToolLoopResult | None = None
