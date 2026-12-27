@@ -194,12 +194,20 @@ from hellen_harness.alpha.public.model import is_builtin as is_builtin
 from hellen_harness.alpha.public.model import session_address as session_address
 from hellen_harness.alpha.public.model import summary_address as summary_address
 from hellen_harness.alpha.public.model import turn_address as turn_address
+from hellen_harness.alpha.public.orchestration import AgentWaitOutcome as AgentWaitOutcome
+from hellen_harness.alpha.public.orchestration import AgentWaitResult as AgentWaitResult
+from hellen_harness.alpha.public.orchestration import WaitOutcome as WaitOutcome
+from hellen_harness.alpha.public.orchestration import WaitResult as WaitResult
 from hellen_harness.alpha.public.participant_invoke import (
     ParticipantInvocation as ParticipantInvocation,
 )
 from hellen_harness.alpha.public.participant_invoke import ParticipantInvoker as ParticipantInvoker
 
 __all__ = [
+    "WaitResult",
+    "WaitOutcome",
+    "AgentWaitResult",
+    "AgentWaitOutcome",
     "GeneratedDynSummary",
     "DynSummaryResult",
     "DynSummaryGenerator",

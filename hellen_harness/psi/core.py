@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, overload
 
 from hellen_alphabet.psi.contracts.alpha import Actor
 from hellen_axis.psi.contracts.alpha import Entity
@@ -27,6 +27,7 @@ from hellen_harness.psi.contracts.alpha import (
     AgentHandle,
     AgentResult,
     AgentStatus,
+    AgentWaitResult,
     Approval,
     Budget,
     ChatResult,
@@ -569,8 +570,67 @@ class AgentRuntime:
     def agent_status(self, handle_id: str) -> AgentStatus:
         return self.orchestrator.status(handle_id)
 
-    async def wait_agent(self, handle_id: str, timeout_s: float = 30.0) -> AgentResult | None:
+    @overload
+    async def wait_agent(
+        self,
+        handle_id: str,
+        timeout_s: float = 30.0,
+        wake_event: None = None,
+        input_event: None = None,
+    ) -> AgentResult | None: ...
+
+    @overload
+    async def wait_agent(
+        self,
+        handle_id: str,
+        timeout_s: float = 30.0,
+        wake_event: object = None,
+        input_event: object = None,
+    ) -> AgentWaitResult: ...
+
+    async def wait_agent(
+        self,
+        handle_id: str,
+        timeout_s: float = 30.0,
+        wake_event: Any | None = None,
+        input_event: Any | None = None,
+    ) -> AgentResult | AgentWaitResult | None:
+        if wake_event is not None or input_event is not None:
+            return await self.orchestrator.wait_interruptible(
+                handle_id,
+                timeout_s,
+                wake_event,
+                input_event,
+            )
         return await self.orchestrator.wait(handle_id, timeout_s=timeout_s)
+
+    async def wait_interruptible(
+        self,
+        handle_id: str,
+        timeout_s: float = 30.0,
+        wake_event: Any | None = None,
+        input_event: Any | None = None,
+    ) -> AgentWaitResult:
+        return await self.orchestrator.wait_interruptible(
+            handle_id,
+            timeout_s,
+            wake_event,
+            input_event,
+        )
+
+    async def wait_agent_interruptible(
+        self,
+        handle_id: str,
+        timeout_s: float = 30.0,
+        wake_event: Any | None = None,
+        input_event: Any | None = None,
+    ) -> AgentWaitResult:
+        return await self.wait_interruptible(
+            handle_id,
+            timeout_s,
+            wake_event,
+            input_event,
+        )
 
     async def stop_agent(self, handle_id: str) -> AgentStatus:
         return await self.orchestrator.stop(handle_id)

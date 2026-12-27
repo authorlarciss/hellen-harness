@@ -281,6 +281,8 @@ from hellen_harness.delta.public import HttpModelProvider as HttpModelProvider
 from hellen_harness.psi.contracts.alpha import (
     AUTO_DYN_SUMMARY_STATUSES as AUTO_DYN_SUMMARY_STATUSES,
 )
+from hellen_harness.psi.contracts.alpha import AgentWaitOutcome as AgentWaitOutcome
+from hellen_harness.psi.contracts.alpha import AgentWaitResult as AgentWaitResult
 from hellen_harness.psi.contracts.alpha import CompactionCheckpoint as CompactionCheckpoint
 from hellen_harness.psi.contracts.alpha import (
     CompactionCheckpointStatus as CompactionCheckpointStatus,
@@ -309,8 +311,14 @@ from hellen_harness.psi.contracts.alpha import ToolStep as ToolStep
 from hellen_harness.psi.contracts.alpha import TurnKind as TurnKind
 from hellen_harness.psi.contracts.alpha import UserInputStatus as UserInputStatus
 from hellen_harness.psi.contracts.alpha import UserInputStep as UserInputStep
+from hellen_harness.psi.contracts.alpha import WaitOutcome as WaitOutcome
+from hellen_harness.psi.contracts.alpha import WaitResult as WaitResult
 
 __all__ = [
+    "WaitResult",
+    "WaitOutcome",
+    "AgentWaitResult",
+    "AgentWaitOutcome",
     "GeneratedDynSummary",
     "DynSummaryResult",
     "DynSummaryGenerator",

@@ -96,9 +96,13 @@ from hellen_harness.alpha.public.orchestration import AgentHandle as AgentHandle
 from hellen_harness.alpha.public.orchestration import AgentKind as AgentKind
 from hellen_harness.alpha.public.orchestration import AgentResult as AgentResult
 from hellen_harness.alpha.public.orchestration import AgentStatus as AgentStatus
+from hellen_harness.alpha.public.orchestration import AgentWaitOutcome as AgentWaitOutcome
+from hellen_harness.alpha.public.orchestration import AgentWaitResult as AgentWaitResult
 from hellen_harness.alpha.public.orchestration import ReviewFinding as ReviewFinding
 from hellen_harness.alpha.public.orchestration import ReviewReport as ReviewReport
 from hellen_harness.alpha.public.orchestration import ReviewRequest as ReviewRequest
+from hellen_harness.alpha.public.orchestration import WaitOutcome as WaitOutcome
+from hellen_harness.alpha.public.orchestration import WaitResult as WaitResult
 from hellen_harness.alpha.public.participant_invoke import (
     ParticipantInvocation as ParticipantInvocation,
 )
@@ -154,6 +158,10 @@ from hellen_harness.alpha.public.web import WebSearchItem as WebSearchItem
 from hellen_harness.alpha.public.web import WebSearchProvider as WebSearchProvider
 
 __all__ = [
+    "WaitResult",
+    "WaitOutcome",
+    "AgentWaitResult",
+    "AgentWaitOutcome",
     "GeneratedDynSummary",
     "DynSummaryResult",
     "DynSummaryGenerator",

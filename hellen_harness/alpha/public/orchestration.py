@@ -67,6 +67,56 @@ class AgentResult:
             object.__setattr__(self, "status", AgentStatus(self.status))
 
 
+class AgentWaitOutcome(StrEnum):
+    """Итог interruptible wait без остановки агента."""
+
+    COMPLETED = "completed"
+    TIMEOUT = "timeout"
+    INTERRUPTED = "interrupted"
+
+
+WaitOutcome = AgentWaitOutcome
+
+
+@dataclass(frozen=True, slots=True)
+class AgentWaitResult:
+    """Outcome interruptible wait + текущий статус/результат агента."""
+
+    outcome: AgentWaitOutcome
+    status: AgentStatus
+    result: AgentResult | None = None
+    agent_id: str = ""
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.outcome, AgentWaitOutcome):
+            object.__setattr__(self, "outcome", AgentWaitOutcome(self.outcome))
+        if not isinstance(self.status, AgentStatus):
+            object.__setattr__(self, "status", AgentStatus(self.status))
+        if self.result is not None and not isinstance(self.result, AgentResult):
+            raise ValueError("wait result must be AgentResult or None")
+        if self.agent_id and not self.agent_id.strip():
+            raise ValueError("wait result agent_id must be non-empty")
+
+    @property
+    def kind(self) -> AgentWaitOutcome:
+        return self.outcome
+
+    @property
+    def completed(self) -> bool:
+        return self.outcome is AgentWaitOutcome.COMPLETED
+
+    @property
+    def timed_out(self) -> bool:
+        return self.outcome is AgentWaitOutcome.TIMEOUT
+
+    @property
+    def interrupted(self) -> bool:
+        return self.outcome is AgentWaitOutcome.INTERRUPTED
+
+
+WaitResult = AgentWaitResult
+
+
 @dataclass(frozen=True, slots=True)
 class ReviewRequest:
     """Запрос ревизии у reviewer-агента."""
@@ -119,6 +169,10 @@ class ReviewReport:
 
 
 __all__ = [
+    "WaitResult",
+    "WaitOutcome",
+    "AgentWaitResult",
+    "AgentWaitOutcome",
     "AgentHandle",
     "AgentKind",
     "AgentResult",

@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 from dataclasses import dataclass, field, replace
+from typing import Any, overload
 
 from hellen_alphabet.psi.contracts.alpha import Actor, Address
 from hellen_axis.psi.contracts.alpha import Entity
@@ -21,6 +23,8 @@ from hellen_harness.psi.contracts.alpha import (
     AgentKind,
     AgentResult,
     AgentStatus,
+    AgentWaitOutcome,
+    AgentWaitResult,
     ContextMode,
     PolicyDeniedError,
     ReviewReport,
@@ -104,6 +108,7 @@ class AgentOrchestrator:
             profile,
             AgentKind.LONG_LIVED,
         )
+        run.status = AgentStatus.RUNNING
         run.task = asyncio.create_task(self._run_background(run, task))
         return run.handle
 
@@ -122,14 +127,165 @@ class AgentOrchestrator:
     def status(self, handle_id: str) -> AgentStatus:
         return self._run(handle_id).status
 
-    async def wait(self, handle_id: str, timeout_s: float = 30.0) -> AgentResult | None:
-        """Дождаться завершения с bounded timeout; None при timeout."""
-        if timeout_s <= 0:
+    @staticmethod
+    def _validate_wait_timeout(timeout_s: float) -> float:
+        if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)):
+            raise ValueError("timeout_s must be a positive number")
+        value = float(timeout_s)
+        if value <= 0:
             raise ValueError("timeout_s must be positive")
+        return value
+
+    @staticmethod
+    def _event_is_set(event: Any) -> bool:
+        checker = getattr(event, "is_set", None)
+        if callable(checker):
+            with contextlib.suppress(Exception):
+                return bool(checker())
+        return False
+
+    @staticmethod
+    async def _wait_wake_event(event: Any) -> bool:
+        checker = getattr(event, "is_set", None)
+        if callable(checker):
+            with contextlib.suppress(Exception):
+                if checker():
+                    return True
+        wait_method = getattr(event, "wait", None)
+        if callable(wait_method):
+            raw = wait_method()
+            if inspect.isawaitable(raw):
+                await raw
+            return True
+        for attr in ("wait_for_input", "next_input", "get"):
+            input_method = getattr(event, attr, None)
+            if callable(input_method):
+                raw = input_method()
+                if inspect.isawaitable(raw):
+                    await raw
+                return True
+        if inspect.isawaitable(event):
+            await event
+            return True
+        if callable(event):
+            raw = event()
+            if inspect.isawaitable(raw):
+                raw = await raw
+            return bool(raw) if raw is not None else True
+        return False
+
+    @staticmethod
+    async def _cancel_waiter_tasks(tasks: list[asyncio.Task[Any]]) -> None:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        if tasks:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def wait_interruptible(
+        self,
+        handle_id: str,
+        timeout_s: float = 30.0,
+        wake_event: Any | None = None,
+        input_event: Any | None = None,
+    ) -> AgentWaitResult:
+        """Wait for completion/timeout/wake without stopping the subagent.
+
+        Wake/input event only interrupts *this wait*: the agent keeps running,
+        run.status stays unchanged, and a later wait still returns its result.
+        """
+        timeout = self._validate_wait_timeout(timeout_s)
+        run = self._run(handle_id)
+        if run.done.is_set():
+            return AgentWaitResult(
+                outcome=AgentWaitOutcome.COMPLETED,
+                status=run.status,
+                result=run.result,
+                agent_id=run.handle.agent_id,
+            )
+        events = [event for event in (wake_event, input_event) if event is not None]
+        if events and any(self._event_is_set(event) for event in events):
+            return AgentWaitResult(
+                outcome=AgentWaitOutcome.INTERRUPTED,
+                status=run.status,
+                result=None,
+                agent_id=run.handle.agent_id,
+            )
+        done_task: asyncio.Task[Any] = asyncio.create_task(run.done.wait())
+        wake_tasks = [asyncio.create_task(self._wait_wake_event(event)) for event in events]
+        all_tasks: list[asyncio.Task[Any]] = [done_task, *wake_tasks]
+        try:
+            done_set, _pending = await asyncio.wait(
+                all_tasks,
+                timeout=timeout,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        except asyncio.CancelledError:
+            await self._cancel_waiter_tasks(all_tasks)
+            raise
+        try:
+            if run.done.is_set():
+                return AgentWaitResult(
+                    outcome=AgentWaitOutcome.COMPLETED,
+                    status=run.status,
+                    result=run.result,
+                    agent_id=run.handle.agent_id,
+                )
+            if any(task in done_set and not task.cancelled() for task in wake_tasks):
+                return AgentWaitResult(
+                    outcome=AgentWaitOutcome.INTERRUPTED,
+                    status=run.status,
+                    result=None,
+                    agent_id=run.handle.agent_id,
+                )
+            return AgentWaitResult(
+                outcome=AgentWaitOutcome.TIMEOUT,
+                status=run.status,
+                result=None,
+                agent_id=run.handle.agent_id,
+            )
+        finally:
+            await self._cancel_waiter_tasks(all_tasks)
+
+    @overload
+    async def wait(
+        self,
+        handle_id: str,
+        timeout_s: float = 30.0,
+        wake_event: None = None,
+        input_event: None = None,
+    ) -> AgentResult | None: ...
+
+    @overload
+    async def wait(
+        self,
+        handle_id: str,
+        timeout_s: float = 30.0,
+        wake_event: object = None,
+        input_event: object = None,
+    ) -> AgentWaitResult: ...
+
+    async def wait(
+        self,
+        handle_id: str,
+        timeout_s: float = 30.0,
+        wake_event: Any | None = None,
+        input_event: Any | None = None,
+    ) -> AgentResult | AgentWaitResult | None:
+        """Legacy wait; with wake_event/input_event returns AgentWaitResult."""
+        if wake_event is not None or input_event is not None:
+            return await self.wait_interruptible(
+                handle_id,
+                timeout_s,
+                wake_event,
+                input_event,
+            )
+        timeout = self._validate_wait_timeout(timeout_s)
         run = self._run(handle_id)
         if not run.done.is_set():
             try:
-                await asyncio.wait_for(run.done.wait(), timeout_s)
+                await asyncio.wait_for(run.done.wait(), timeout)
             except TimeoutError:
                 return None
         return run.result
