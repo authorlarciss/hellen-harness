@@ -8,16 +8,19 @@ import contextlib
 import copy
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
 import signal
 import ssl
+import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import urlencode, urljoin, urlsplit, urlunsplit
 
 from hellen_harness.psi.contracts.alpha import (
     ToolCall,
@@ -55,6 +58,16 @@ class McpHttpError(McpError):
     def __init__(self, message: str, *, status_code: int | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
+
+
+class McpOAuthError(McpHttpError):
+    """MCP OAuth token acquisition/refresh failure (fail-closed)."""
+
+    error_code = "oauth_error"
+
+
+class McpOAuthTimeoutError(McpOAuthError, McpTimeoutError):
+    """MCP OAuth token endpoint timeout (fail-closed)."""
 
 
 class McpProtocolError(McpError):
@@ -110,6 +123,9 @@ _SENSITIVE_KEYS = frozenset(
         "access_token",
         "refresh_token",
         "secret_token",
+        "client_secret",
+        "token_headers",
+        "oauth",
     }
 )
 _HTTP_TRANSPORTS = frozenset({"http", "https"})
@@ -182,6 +198,188 @@ def _redact_mapping(
     return value
 
 
+def _validate_oauth_secret(value: Any, what: str, *, required: bool = False) -> str | None:
+    if value is None:
+        if required:
+            raise ValueError(f"MCP OAuth {what} is required")
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"MCP OAuth {what} must be non-empty string or None")
+    if any(ch in value for ch in "\r\n\x00"):
+        raise ValueError(f"MCP OAuth {what} contains invalid characters")
+    return value
+
+
+def _parse_oauth_expiry(value: Any) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError("MCP OAuth expiry must be datetime/number/ISO string or None")
+    if isinstance(value, datetime):
+        parsed_dt = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+        return parsed_dt.timestamp()
+    if isinstance(value, (int, float)):
+        numeric = float(value)
+        if not math.isfinite(numeric):
+            raise ValueError("MCP OAuth expiry must be finite")
+        return numeric
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            raise ValueError("MCP OAuth expiry string must be non-empty")
+        try:
+            return float(text)
+        except ValueError:
+            pass
+        try:
+            parsed_dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError as error:
+            raise ValueError("MCP OAuth expiry string must be numeric or ISO datetime") from error
+        if parsed_dt.tzinfo is None:
+            parsed_dt = parsed_dt.replace(tzinfo=UTC)
+        return parsed_dt.timestamp()
+    raise ValueError("MCP OAuth expiry must be datetime/number/ISO string or None")
+
+
+class McpOAuthConfig:
+    """OAuth client configuration for MCP HTTP servers (secure repr)."""
+
+    def __init__(
+        self,
+        client_id: str,
+        client_secret: str | None = None,
+        token_url: str = "",
+        *,
+        scopes: Sequence[str] | str = (),
+        refresh_token: str | None = None,
+        access_token: str | None = None,
+        expiry: Any = None,
+        leeway: float = 0.0,
+        token_headers: Mapping[str, str] | None = None,
+        grant_type: str | None = None,
+    ) -> None:
+        if not isinstance(client_id, str) or not client_id.strip():
+            raise ValueError("MCP OAuth client_id must be non-empty string")
+        if any(ch in client_id for ch in "\r\n\x00"):
+            raise ValueError("MCP OAuth client_id contains invalid characters")
+        clean_client_id = client_id.strip()
+        clean_secret = _validate_oauth_secret(client_secret, "client_secret")
+        clean_refresh = _validate_oauth_secret(refresh_token, "refresh_token")
+        clean_access = _validate_oauth_secret(access_token, "access_token")
+        if not isinstance(token_url, str) or not token_url.strip():
+            raise ValueError("MCP OAuth token_url is required")
+        if any(ch in token_url for ch in "\r\n\x00") or any(ch.isspace() for ch in token_url):
+            raise ValueError("MCP OAuth token_url must not contain whitespace/control characters")
+        try:
+            parsed_token_url = urlsplit(token_url)
+        except ValueError as error:
+            raise ValueError(f"invalid MCP OAuth token_url: {token_url!r}") from error
+        if parsed_token_url.scheme.lower() not in _HTTP_TRANSPORTS or not parsed_token_url.netloc:
+            raise ValueError("MCP OAuth token_url must be absolute http(s) URL")
+        scope_items: list[str] = []
+        if isinstance(scopes, str):
+            scope_items = [part for part in scopes.split() if part]
+        elif isinstance(scopes, Sequence) and not isinstance(scopes, (bytes, bytearray)):
+            for item in scopes:
+                if not isinstance(item, str) or not item.strip():
+                    raise ValueError("MCP OAuth scopes must contain non-empty strings")
+                if any(ch in item for ch in "\r\n\x00"):
+                    raise ValueError("MCP OAuth scope contains invalid characters")
+                scope_items.append(item.strip())
+        else:
+            raise ValueError("MCP OAuth scopes must be strings sequence or string")
+        parsed_scopes = tuple(scope_items)
+        if isinstance(leeway, bool) or not isinstance(leeway, (int, float)):
+            raise ValueError("MCP OAuth leeway must be non-negative finite number")
+        numeric_leeway = float(leeway)
+        if not math.isfinite(numeric_leeway) or numeric_leeway < 0:
+            raise ValueError("MCP OAuth leeway must be non-negative finite number")
+        cleaned_headers: dict[str, str] = {}
+        if token_headers is not None:
+            if not isinstance(token_headers, Mapping):
+                raise ValueError("MCP OAuth token_headers must be an object")
+            for key, value in token_headers.items():
+                clean_name, clean_value = _validate_header_pair(str(key), str(value))
+                cleaned_headers[clean_name] = clean_value
+        normalized_grant = None
+        if grant_type is not None:
+            if not isinstance(grant_type, str):
+                raise ValueError("MCP OAuth grant_type must be string or None")
+            normalized_grant = grant_type.strip().lower()
+            if normalized_grant not in {"client_credentials", "refresh_token"}:
+                raise ValueError("MCP OAuth grant_type must be client_credentials or refresh_token")
+        if expiry is not None:
+            _parse_oauth_expiry(expiry)
+        self.client_id = clean_client_id
+        self.client_secret = clean_secret
+        self.token_url = token_url
+        self.scopes = parsed_scopes
+        self.refresh_token = clean_refresh
+        self.access_token = clean_access
+        self.expiry = expiry
+        self.leeway = numeric_leeway
+        self.token_headers = cleaned_headers
+        self.grant_type = normalized_grant
+
+    @property
+    def safe_token_url(self) -> str:
+        return _sanitize_url(self.token_url) or "<invalid-url>"
+
+    @property
+    def expires_at(self) -> Any:
+        return self.expiry
+
+    @property
+    def expiry_timestamp(self) -> float | None:
+        return _parse_oauth_expiry(self.expiry)
+
+    def secrets(self) -> tuple[str, ...]:
+        values = [
+            self.client_secret or "",
+            self.refresh_token or "",
+            self.access_token or "",
+            *self.token_headers.values(),
+        ]
+        return tuple(item for item in values if item)
+
+    @classmethod
+    def from_mapping(cls, data: Mapping[str, Any]) -> McpOAuthConfig:
+        if not isinstance(data, Mapping):
+            raise ValueError("MCP OAuth config must be an object")
+        raw_scopes = data.get("scopes", data.get("scope", ()))
+        return cls(
+            client_id=str(data.get("client_id", data.get("clientId", ""))),
+            client_secret=data.get("client_secret", data.get("clientSecret")),
+            token_url=str(
+                data.get(
+                    "token_url",
+                    data.get(
+                        "tokenUrl",
+                        data.get("token_endpoint", data.get("tokenEndpoint", "")),
+                    ),
+                )
+            ),
+            scopes=raw_scopes,
+            refresh_token=data.get("refresh_token", data.get("refreshToken")),
+            access_token=data.get("access_token", data.get("accessToken")),
+            expiry=data.get("expiry", data.get("expires_at", data.get("expiresAt"))),
+            leeway=data.get("leeway", 0.0),
+            token_headers=data.get("token_headers", data.get("tokenHeaders")),
+            grant_type=data.get("grant_type", data.get("grantType")),
+        )
+
+    def __repr__(self) -> str:
+        return (
+            f"McpOAuthConfig(client_id={self.client_id!r}, "
+            "client_secret=<redacted>, "
+            f"token_url={self.safe_token_url!r}, scopes={self.scopes!r}, "
+            "refresh_token=<redacted>, access_token=<redacted>, "
+            f"expiry={self.expiry!r}, leeway={self.leeway!r}, "
+            "token_headers=<redacted>, "
+            f"grant_type={self.grant_type!r})"
+        )
+
+
 class McpServerConfig:
     """Явно зарегистрированный MCP server: stdio process или HTTP endpoint."""
 
@@ -203,6 +401,7 @@ class McpServerConfig:
         url: str | None = None,
         headers: Mapping[str, str] | None = None,
         bearer_token: str | None = None,
+        oauth: McpOAuthConfig | Mapping[str, Any] | None = None,
         max_redirects: int = 5,
     ) -> None:
         raw_id = server_id if server_id is not None else (name if name is not None else id)
@@ -275,6 +474,18 @@ class McpServerConfig:
                 raise ValueError("MCP bearer_token must be non-empty or None")
             if any(ch in bearer_token for ch in "\r\n\x00"):
                 raise ValueError("MCP bearer_token contains invalid characters")
+        configured_oauth: McpOAuthConfig | None = None
+        if oauth is not None:
+            if bearer_token is not None:
+                raise ValueError("MCP oauth is mutually exclusive with bearer_token")
+            if normalized_transport not in _HTTP_TRANSPORTS:
+                raise ValueError("MCP oauth requires http(s) transport")
+            if isinstance(oauth, Mapping):
+                configured_oauth = McpOAuthConfig.from_mapping(oauth)
+            elif isinstance(oauth, McpOAuthConfig):
+                configured_oauth = oauth
+            else:
+                raise ValueError("MCP oauth must be McpOAuthConfig or mapping")
         if isinstance(max_redirects, bool) or not isinstance(max_redirects, int):
             raise ValueError("MCP max_redirects must be an integer")
         if max_redirects < 0 or max_redirects > 20:
@@ -292,6 +503,7 @@ class McpServerConfig:
         self.protocol_version = protocol_version or MCP_PROTOCOL_VERSION
         self.headers = cleaned_headers
         self.bearer_token = bearer_token
+        self.oauth = configured_oauth
         self.max_redirects = max_redirects
 
     @property
@@ -333,6 +545,7 @@ class McpServerConfig:
                 "bearer_token",
                 data.get("bearer", data.get("auth_token", data.get("token"))),
             ),
+            oauth=data.get("oauth", data.get("oauth_config")),
             max_redirects=int(data.get("max_redirects", 5)),
         )
 
@@ -341,7 +554,7 @@ class McpServerConfig:
             return (
                 f"McpServerConfig(server_id={self.server_id!r}, transport={self.transport!r}, "
                 f"url={self.safe_url!r}, allowed={self.allowed!r}, trusted={self.trusted!r}, "
-                "headers=<redacted>, bearer_token=<redacted>)"
+                "headers=<redacted>, bearer_token=<redacted>, oauth=<redacted>)"
             )
         return (
             f"McpServerConfig(server_id={self.server_id!r}, command={self.command!r}, "
@@ -1621,6 +1834,352 @@ class _HttpBodyReader:
         return b"".join(chunks)
 
 
+class OAuthTokenProvider:
+    """Async OAuth token provider for MCP HTTP (client_credentials/refresh_token).
+
+    Tokens and expiry are cached behind an async lock; concurrent callers share
+    one token request. Refreshes happen on expiry/leeway or forced 401 retry.
+    All token endpoint failures are fail-closed and secret-redacted.
+    """
+
+    def __init__(
+        self,
+        config: McpOAuthConfig | Mapping[str, Any] | None = None,
+        *,
+        oauth_config: McpOAuthConfig | Mapping[str, Any] | None = None,
+        clock: Callable[[], Any] | None = None,
+        timeout_s: float = DEFAULT_MCP_TIMEOUT_S,
+    ) -> None:
+        if config is not None and oauth_config is not None:
+            raise ValueError("pass config or oauth_config, not both")
+        raw_config = config if config is not None else oauth_config
+        if raw_config is None:
+            raise ValueError("OAuthTokenProvider requires McpOAuthConfig")
+        if isinstance(raw_config, Mapping):
+            resolved_config = McpOAuthConfig.from_mapping(raw_config)
+        elif isinstance(raw_config, McpOAuthConfig):
+            resolved_config = raw_config
+        else:
+            raise ValueError("OAuthTokenProvider config must be McpOAuthConfig or mapping")
+        if (
+            isinstance(timeout_s, bool)
+            or not isinstance(timeout_s, (int, float))
+            or not math.isfinite(float(timeout_s))
+            or timeout_s <= 0
+        ):
+            raise ValueError("MCP OAuth timeout_s must be positive finite number")
+        self._config = resolved_config
+        self._timeout_s = float(timeout_s)
+        self._clock: Callable[[], Any] = clock or time.time
+        self._lock = asyncio.Lock()
+        self._access_token: str | None = resolved_config.access_token
+        self._refresh_token: str | None = resolved_config.refresh_token
+        self._expiry: float | None = resolved_config.expiry_timestamp
+        self._last_token_type = "Bearer"
+        self._redaction_secrets: set[str] = set(resolved_config.secrets())
+        if self._access_token:
+            self._redaction_secrets.add(self._access_token)
+
+    @property
+    def config(self) -> McpOAuthConfig:
+        return self._config
+
+    @property
+    def timeout_s(self) -> float:
+        return self._timeout_s
+
+    @property
+    def cached_token(self) -> str | None:
+        return self._access_token
+
+    @property
+    def access_token(self) -> str | None:
+        return self._access_token
+
+    @property
+    def token(self) -> str | None:
+        return self._access_token
+
+    @property
+    def expiry(self) -> float | None:
+        return self._expiry
+
+    @property
+    def expires_at(self) -> float | None:
+        return self._expiry
+
+    @property
+    def refresh_token(self) -> str | None:
+        return self._refresh_token
+
+    def secret_values(self) -> tuple[str, ...]:
+        values = set(self._redaction_secrets)
+        values.update(self._config.secrets())
+        if self._access_token:
+            values.add(self._access_token)
+        if self._refresh_token:
+            values.add(self._refresh_token)
+        return tuple(item for item in values if item)
+
+    def _now(self) -> float:
+        raw = self._clock()
+        if isinstance(raw, datetime):
+            parsed = raw if raw.tzinfo is not None else raw.replace(tzinfo=UTC)
+            return parsed.timestamp()
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            return float(raw)
+        raise TypeError("MCP OAuth clock must return number or datetime")
+
+    def _token_valid(self, token: str | None, expiry: float | None) -> bool:
+        if token is None:
+            return False
+        if expiry is None:
+            return True
+        return self._now() + self._config.leeway < expiry
+
+    async def get_token(self, *, force: bool = False) -> str:
+        async with self._lock:
+            if not force and self._token_valid(self._access_token, self._expiry):
+                assert self._access_token is not None
+                return self._access_token
+            return await self._fetch_token_locked()
+
+    async def get_access_token(self) -> str:
+        return await self.get_token()
+
+    async def authorization_header(self) -> str:
+        token = await self.get_token()
+        return f"Bearer {token}"
+
+    auth_header = authorization_header
+    get_header = authorization_header
+
+    async def refresh(
+        self,
+        *,
+        force: bool = True,
+        failed_token: str | None = None,
+    ) -> str:
+        async with self._lock:
+            if (
+                failed_token is not None
+                and self._access_token is not None
+                and self._access_token != failed_token
+                and self._token_valid(self._access_token, self._expiry)
+            ):
+                return self._access_token
+            if not force and self._token_valid(self._access_token, self._expiry):
+                assert self._access_token is not None
+                return self._access_token
+            return await self._fetch_token_locked()
+
+    async def invalidate(self, token: str | None = None) -> None:
+        async with self._lock:
+            if token is None or self._access_token == token:
+                self._access_token = None
+                self._expiry = None
+
+    async def clear(self) -> None:
+        await self.invalidate()
+
+    async def _token_http_post(
+        self,
+        fields: Mapping[str, str],
+        headers: Mapping[str, str],
+    ) -> tuple[int, dict[str, str], bytes]:
+        parsed = urlsplit(self._config.token_url)
+        scheme = parsed.scheme.lower()
+        host = parsed.hostname
+        if host is None or scheme not in _HTTP_TRANSPORTS:
+            raise McpOAuthError("MCP OAuth token_url is invalid")
+        port = parsed.port or (443 if scheme == "https" else 80)
+        ssl_context = ssl.create_default_context() if scheme == "https" else None
+        host_header = f"[{host}]" if ":" in host and not host.startswith("[") else host
+        if parsed.port is not None and parsed.port != (443 if scheme == "https" else 80):
+            host_header = f"{host_header}:{port}"
+        path = parsed.path or "/"
+        if parsed.query:
+            path = f"{path}?{parsed.query}"
+        body = urlencode(dict(fields)).encode("utf-8")
+        request_headers = dict(headers)
+        request_headers["Host"] = host_header
+        request_headers["Content-Length"] = str(len(body))
+        request_headers["Connection"] = "close"
+        request_bytes = (
+            "\r\n".join(
+                [
+                    f"POST {path} HTTP/1.1",
+                    *(f"{name}: {value}" for name, value in request_headers.items()),
+                    "",
+                    "",
+                ]
+            ).encode("latin-1")
+            + body
+        )
+        writer: asyncio.StreamWriter | None = None
+        try:
+            reader, writer = await asyncio.open_connection(
+                host,
+                port,
+                ssl=ssl_context,
+                server_hostname=host if ssl_context is not None else None,
+            )
+            writer.write(request_bytes)
+            await writer.drain()
+            status_line = await reader.readline()
+            if not status_line:
+                raise McpOAuthError("MCP OAuth token endpoint closed connection")
+            try:
+                _version, status_text, *_reason_parts = (
+                    status_line.decode("latin-1").strip().split()
+                )
+                status_code = int(status_text)
+            except (ValueError, IndexError) as error:
+                raise McpOAuthError("MCP OAuth token endpoint returned invalid status") from error
+            response_headers: dict[str, str] = {}
+            while True:
+                line = await reader.readline()
+                if not line:
+                    raise McpOAuthError("MCP OAuth token response headers truncated")
+                if line in {b"\r\n", b"\n"}:
+                    break
+                header_text = line.decode("latin-1").strip()
+                if ":" not in header_text:
+                    continue
+                name, value = header_text.split(":", 1)
+                response_headers[name.strip().lower()] = value.strip()
+            raw_body = await _HttpBodyReader(reader, response_headers).read_all()
+            return status_code, response_headers, raw_body
+        finally:
+            if writer is not None:
+                with contextlib.suppress(Exception):
+                    writer.close()
+                    await writer.wait_closed()
+
+    async def _fetch_token_locked(self) -> str:
+        grant = self._config.grant_type
+        if grant is None:
+            grant = "refresh_token" if self._refresh_token else "client_credentials"
+        fields: dict[str, str] = {"grant_type": grant}
+        if grant == "refresh_token":
+            if not self._refresh_token:
+                raise McpOAuthError("MCP OAuth refresh_token is required")
+            fields["refresh_token"] = self._refresh_token
+        fields["client_id"] = self._config.client_id
+        if self._config.client_secret is not None:
+            fields["client_secret"] = self._config.client_secret
+        if self._config.scopes:
+            fields["scope"] = " ".join(self._config.scopes)
+        headers: dict[str, str] = {
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "application/json",
+            "User-Agent": "hellen-harness-mcp/1.0",
+        }
+        protected = {
+            "content-type",
+            "content-length",
+            "host",
+            "connection",
+            "transfer-encoding",
+        }
+        custom_authorization = False
+        for name, value in self._config.token_headers.items():
+            lower = name.lower()
+            if lower in protected:
+                continue
+            if lower == "authorization":
+                custom_authorization = True
+            headers[name] = value
+        if self._config.client_secret is not None and not custom_authorization:
+            credentials = f"{self._config.client_id}:{self._config.client_secret}".encode()
+            headers["Authorization"] = "Basic " + base64.b64encode(credentials).decode("ascii")
+        try:
+            status_code, _response_headers, raw_body = await asyncio.wait_for(
+                self._token_http_post(fields, headers),
+                timeout=self._timeout_s,
+            )
+        except TimeoutError as error:
+            raise McpOAuthTimeoutError(
+                f"MCP OAuth token request timed out after {self._timeout_s}s"
+            ) from error
+        except McpError:
+            raise
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:  # noqa: BLE001 - fail-closed token transport
+            raise McpOAuthError(
+                _redact_text(
+                    f"MCP OAuth token request failed: {error}",
+                    self.secret_values(),
+                )
+            ) from error
+        if not 200 <= status_code < 300:
+            body_text = _redact_text(
+                raw_body.decode("utf-8", "replace")[:500],
+                self.secret_values(),
+            )
+            message = f"MCP OAuth token endpoint returned HTTP {status_code}"
+            if body_text:
+                message = f"{message}: {body_text}"
+            raise McpOAuthError(message, status_code=status_code)
+        try:
+            decoded = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise McpOAuthError("MCP OAuth token endpoint returned invalid JSON") from error
+        if not isinstance(decoded, Mapping):
+            raise McpOAuthError("MCP OAuth token response must be an object")
+        access_token = decoded.get("access_token")
+        if (
+            not isinstance(access_token, str)
+            or not access_token.strip()
+            or any(ch in access_token for ch in "\r\n\x00")
+        ):
+            raise McpOAuthError("MCP OAuth token response missing valid access_token")
+        token_type = decoded.get("token_type")
+        if token_type is not None and (
+            not isinstance(token_type, str) or token_type.strip().lower() != "bearer"
+        ):
+            raise McpOAuthError("MCP OAuth token response token_type must be Bearer")
+        refresh_token = decoded.get("refresh_token")
+        if refresh_token is not None:
+            if (
+                not isinstance(refresh_token, str)
+                or not refresh_token.strip()
+                or any(ch in refresh_token for ch in "\r\n\x00")
+            ):
+                raise McpOAuthError("MCP OAuth token response has invalid refresh_token")
+            self._refresh_token = refresh_token
+            self._redaction_secrets.add(refresh_token)
+        expiry: float | None = None
+        expires_in = decoded.get("expires_in", decoded.get("expiresIn"))
+        if expires_in is not None:
+            if isinstance(expires_in, str):
+                try:
+                    expires_in_value = float(expires_in)
+                except ValueError as error:
+                    raise McpOAuthError("MCP OAuth expires_in must be numeric") from error
+            elif isinstance(expires_in, (int, float)) and not isinstance(expires_in, bool):
+                expires_in_value = float(expires_in)
+            else:
+                raise McpOAuthError("MCP OAuth expires_in must be numeric")
+            if not math.isfinite(expires_in_value):
+                raise McpOAuthError("MCP OAuth expires_in must be finite")
+            expiry = self._now() + max(0.0, expires_in_value)
+        elif decoded.get("expiry") is not None or decoded.get("expires_at") is not None:
+            expiry = _parse_oauth_expiry(decoded.get("expiry", decoded.get("expires_at")))
+        self._access_token = access_token
+        self._expiry = expiry
+        self._redaction_secrets.add(access_token)
+        return access_token
+
+    def __repr__(self) -> str:
+        return (
+            "OAuthTokenProvider("
+            f"config={self._config!r}, timeout_s={self._timeout_s!r}, "
+            f"has_cached_token={self._access_token is not None!r})"
+        )
+
+
 class McpHttpClient:
     """MCP Streamable HTTP client: JSON-RPC POST + optional SSE responses."""
 
@@ -1635,6 +2194,7 @@ class McpHttpClient:
         protocol_version: str | None = None,
         server_id: str = "mcp",
         max_redirects: int | None = None,
+        oauth_provider: OAuthTokenProvider | None = None,
     ) -> None:
         if isinstance(config_or_url, McpServerConfig):
             self.config = config_or_url
@@ -1675,6 +2235,17 @@ class McpHttpClient:
         self._next_id = 0
         self._session_id: str | None = None
         self._active_writers: set[asyncio.StreamWriter] = set()
+        if oauth_provider is not None and not isinstance(oauth_provider, OAuthTokenProvider):
+            raise ValueError("MCP oauth_provider must be OAuthTokenProvider or None")
+        if oauth_provider is not None:
+            self._oauth_provider: OAuthTokenProvider | None = oauth_provider
+        elif self.config.oauth is not None:
+            self._oauth_provider = OAuthTokenProvider(
+                self.config.oauth,
+                timeout_s=self.timeout_s,
+            )
+        else:
+            self._oauth_provider = None
 
     @property
     def process(self) -> asyncio.subprocess.Process | None:
@@ -1704,9 +2275,25 @@ class McpHttpClient:
     def session_id(self) -> str | None:
         return self._session_id
 
+    @property
+    def oauth_provider(self) -> OAuthTokenProvider | None:
+        return self._oauth_provider
+
+    @property
+    def oauth(self) -> OAuthTokenProvider | None:
+        return self._oauth_provider
+
+    @property
+    def oauth_token_provider(self) -> OAuthTokenProvider | None:
+        return self._oauth_provider
+
     def _secrets(self) -> tuple[str, ...]:
         values = [self.config.bearer_token or ""]
         values.extend(self.config.headers.values())
+        if self.config.oauth is not None:
+            values.extend(self.config.oauth.secrets())
+        if self._oauth_provider is not None:
+            values.extend(self._oauth_provider.secret_values())
         return tuple(item for item in values if item)
 
     async def start(self) -> None:
@@ -1756,6 +2343,7 @@ class McpHttpClient:
         method: str,
         *,
         include_secrets: bool = True,
+        authorization_override: str | None = None,
     ) -> dict[str, str]:
         headers: dict[str, str] = {
             "Content-Type": "application/json",
@@ -1775,6 +2363,10 @@ class McpHttpClient:
             lower = name.lower()
             if not include_secrets or lower in protected:
                 continue
+            if lower == "authorization" and (
+                self._oauth_provider is not None or self.config.oauth is not None
+            ):
+                continue
             existing_key = next(
                 (key for key in headers if key.lower() == lower),
                 None,
@@ -1782,7 +2374,22 @@ class McpHttpClient:
             if existing_key is not None:
                 del headers[existing_key]
             headers[name] = value
-        if self.config.bearer_token is not None and include_secrets:
+        effective_auth = authorization_override
+        if (
+            effective_auth is None
+            and self._oauth_provider is not None
+            and self._oauth_provider.cached_token is not None
+        ):
+            effective_auth = f"Bearer {self._oauth_provider.cached_token}"
+        if effective_auth is not None and include_secrets:
+            existing = next(
+                (key for key in headers if key.lower() == "authorization"),
+                None,
+            )
+            if existing is not None:
+                del headers[existing]
+            headers["Authorization"] = effective_auth
+        elif self.config.bearer_token is not None and include_secrets:
             existing = next(
                 (key for key in headers if key.lower() == "authorization"),
                 None,
@@ -1923,6 +2530,7 @@ class McpHttpClient:
         method: str,
         *,
         include_secrets: bool = True,
+        authorization_override: str | None = None,
     ) -> bytes:
         parsed = urlsplit(url)
         host = parsed.hostname or ""
@@ -1934,7 +2542,11 @@ class McpHttpClient:
         path = parsed.path or "/"
         if parsed.query:
             path = f"{path}?{parsed.query}"
-        headers = self._headers_for_request(method, include_secrets=include_secrets)
+        headers = self._headers_for_request(
+            method,
+            include_secrets=include_secrets,
+            authorization_override=authorization_override,
+        )
         headers["Host"] = host_header
         headers["Content-Length"] = str(len(body))
         headers["Connection"] = "close"
@@ -1968,9 +2580,15 @@ class McpHttpClient:
         current_origin = urlsplit(current_url)
         redirect_count = 0
         include_secrets = True
+        auth_retried = False
         while True:
             writer: asyncio.StreamWriter | None = None
             try:
+                authorization_override: str | None = None
+                token_used: str | None = None
+                if self._oauth_provider is not None and include_secrets:
+                    token_used = await self._oauth_provider.get_token()
+                    authorization_override = f"Bearer {token_used}"
                 reader, writer = await self._open_writer(current_url)
                 self._active_writers.add(writer)
                 request_bytes = self._build_http_request(
@@ -1978,6 +2596,7 @@ class McpHttpClient:
                     body,
                     method,
                     include_secrets=include_secrets,
+                    authorization_override=authorization_override,
                 )
                 writer.write(request_bytes)
                 await writer.drain()
@@ -2011,6 +2630,24 @@ class McpHttpClient:
                 session_header = response_headers.get("mcp-session-id")
                 if session_header and session_header.strip():
                     self._session_id = session_header.strip()
+                if (
+                    status_code == 401
+                    and self._oauth_provider is not None
+                    and include_secrets
+                    and not auth_retried
+                    and token_used is not None
+                ):
+                    auth_retried = True
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(
+                            _HttpBodyReader(reader, response_headers).read_all(),
+                            timeout=0.25,
+                        )
+                    await self._oauth_provider.refresh(
+                        force=True,
+                        failed_token=token_used,
+                    )
+                    continue
                 if status_code in {301, 302, 303, 307, 308}:
                     location = response_headers.get("location")
                     if not location:
@@ -2366,7 +3003,14 @@ class McpHttpClient:
         path = parsed.path or "/"
         if parsed.query:
             path = f"{path}?{parsed.query}"
-        headers = self._headers_for_request("DELETE")
+        authorization_override: str | None = None
+        if self._oauth_provider is not None:
+            token = await self._oauth_provider.get_token()
+            authorization_override = f"Bearer {token}"
+        headers = self._headers_for_request(
+            "DELETE",
+            authorization_override=authorization_override,
+        )
         headers["Host"] = host_header
         headers["Content-Length"] = "0"
         headers["Connection"] = "close"
@@ -2446,6 +3090,8 @@ McpTransportClient = McpStdioClient | McpHttpClient
 def _config_secrets(config: McpServerConfig) -> tuple[str, ...]:
     values = [config.bearer_token or ""]
     values.extend(config.headers.values())
+    if config.oauth is not None:
+        values.extend(config.oauth.secrets())
     return tuple(item for item in values if item)
 
 
@@ -3240,6 +3886,9 @@ __all__ = [
     "McpTransportClient",
     "McpHttpError",
     "McpHttpClient",
+    "McpOAuthConfig",
+    "McpOAuthError",
+    "McpOAuthTimeoutError",
     "MCPHttpClient",
     "DEFAULT_MCP_TIMEOUT_S",
     "MCP_NAME_MAX_LENGTH",
@@ -3262,6 +3911,7 @@ __all__ = [
     "McpToolAdapter",
     "McpToolInfo",
     "McpUnavailableError",
+    "OAuthTokenProvider",
     "normalize_mcp_name",
     "normalize_mcp_segment",
     "normalize_mcp_tool_name",

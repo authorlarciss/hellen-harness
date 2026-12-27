@@ -180,6 +180,9 @@ from hellen_harness.beta.public.mcp import McpHttpClient as McpHttpClient
 from hellen_harness.beta.public.mcp import McpHttpError as McpHttpError
 from hellen_harness.beta.public.mcp import McpNameCollisionError as McpNameCollisionError
 from hellen_harness.beta.public.mcp import McpNameError as McpNameError
+from hellen_harness.beta.public.mcp import McpOAuthConfig as McpOAuthConfig
+from hellen_harness.beta.public.mcp import McpOAuthError as McpOAuthError
+from hellen_harness.beta.public.mcp import McpOAuthTimeoutError as McpOAuthTimeoutError
 from hellen_harness.beta.public.mcp import McpPrompt as McpPrompt
 from hellen_harness.beta.public.mcp import McpPromptArgument as McpPromptArgument
 from hellen_harness.beta.public.mcp import McpPromptGetResult as McpPromptGetResult
@@ -203,6 +206,7 @@ from hellen_harness.beta.public.mcp import McpToolAdapter as McpToolAdapter
 from hellen_harness.beta.public.mcp import McpToolInfo as McpToolInfo
 from hellen_harness.beta.public.mcp import McpTransportClient as McpTransportClient
 from hellen_harness.beta.public.mcp import McpUnavailableError as McpUnavailableError
+from hellen_harness.beta.public.mcp import OAuthTokenProvider as OAuthTokenProvider
 from hellen_harness.beta.public.mcp import normalize_mcp_name as normalize_mcp_name
 from hellen_harness.beta.public.mcp import normalize_mcp_segment as normalize_mcp_segment
 from hellen_harness.beta.public.mcp import normalize_mcp_tool_name as normalize_mcp_tool_name
@@ -442,6 +446,9 @@ __all__ = [
     "McpHttpError",
     "MCPHttpClient",
     "McpHttpClient",
+    "McpOAuthConfig",
+    "McpOAuthError",
+    "McpOAuthTimeoutError",
     "KIND_COMPACTION_CHECKPOINT",
     "COMPACTION_CHECKPOINT_AXES",
     "COMPACTION_AXES",
@@ -497,6 +504,7 @@ __all__ = [
     "McpUnavailableError",
     "McpToolInfo",
     "McpToolAdapter",
+    "OAuthTokenProvider",
     "McpTimeoutError",
     "McpStdioClient",
     "McpServerNotAllowedError",

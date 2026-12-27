@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, cast
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 
 @dataclass
@@ -29,6 +29,17 @@ class FakeMcpHttpState:
     requests: list[dict[str, Any]] = field(default_factory=list)
     cancelled: list[dict[str, Any]] = field(default_factory=list)
     deleted_sessions: list[str] = field(default_factory=list)
+    require_oauth: bool = False
+    oauth_clients: dict[str, str] = field(default_factory=dict)
+    oauth_token_ttl_s: float = 3600.0
+    oauth_tokens: dict[str, dict[str, Any]] = field(default_factory=dict)
+    oauth_refresh_tokens: dict[str, dict[str, Any]] = field(default_factory=dict)
+    oauth_requests: list[dict[str, Any]] = field(default_factory=list)
+    oauth_access_counter: int = 0
+    oauth_refresh_counter: int = 0
+    oauth_fail_status: int | None = None
+    oauth_fail_body: str = ""
+    oauth_slow_delay_s: float = 0.0
     lock: threading.Lock = field(default_factory=threading.Lock)
 
 
@@ -134,6 +145,115 @@ class _FakeHandler(BaseHTTPRequestHandler):
                 self.state.deleted_sessions.append(session_id)
         self._send_empty(204)
 
+    def _handle_oauth_token(self, raw_body: bytes) -> None:
+        form = parse_qs(raw_body.decode("utf-8", "replace"), keep_blank_values=True)
+        fields = {key: values[-1] if values else "" for key, values in form.items()}
+        headers = {key.lower(): value for key, value in self.headers.items()}
+        with self.state.lock:
+            self.state.oauth_requests.append(
+                {
+                    "headers": headers,
+                    "form": dict(fields),
+                }
+            )
+        if self.state.oauth_slow_delay_s > 0:
+            time.sleep(self.state.oauth_slow_delay_s)
+        if self.state.oauth_fail_status is not None:
+            payload = {
+                "error": "invalid_client",
+                "error_description": self.state.oauth_fail_body
+                or f"failed {fields.get('client_secret', '')} {fields.get('refresh_token', '')}",
+            }
+            body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+            self.send_response(self.state.oauth_fail_status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            self.wfile.flush()
+            return
+        client_id = fields.get("client_id", "")
+        client_secret = fields.get("client_secret", "")
+        auth = headers.get("authorization", "")
+        if auth.lower().startswith("basic "):
+            import base64
+
+            try:
+                decoded = base64.b64decode(auth[6:].strip()).decode("utf-8")
+                basic_id, _, basic_secret = decoded.partition(":")
+                if not client_id:
+                    client_id = basic_id
+                if not client_secret:
+                    client_secret = basic_secret
+            except Exception:
+                pass
+        expected_clients = self.state.oauth_clients
+        if expected_clients and (
+            client_id not in expected_clients or expected_clients[client_id] != client_secret
+        ):
+            self._send_json(
+                {
+                    "error": "invalid_client",
+                    "error_description": f"bad client {client_id} {client_secret}",
+                },
+                status=401,
+            )
+            return
+        grant_type = fields.get("grant_type", "")
+        now = time.time()
+        with self.state.lock:
+            if grant_type == "refresh_token":
+                refresh_token = fields.get("refresh_token", "")
+                refresh_info = self.state.oauth_refresh_tokens.get(refresh_token)
+                if refresh_info is None or refresh_info.get("client_id") != client_id:
+                    self._send_json(
+                        {
+                            "error": "invalid_grant",
+                            "error_description": f"bad refresh {refresh_token}",
+                        },
+                        status=400,
+                    )
+                    return
+                self.state.oauth_refresh_counter += 1
+                self.state.oauth_access_counter += 1
+                counter = self.state.oauth_access_counter
+                access_token = f"access-{counter}"
+                new_refresh = f"refresh-{self.state.oauth_refresh_counter}"
+                self.state.oauth_tokens[access_token] = {
+                    "client_id": client_id,
+                    "expires_at": now + self.state.oauth_token_ttl_s,
+                }
+                self.state.oauth_refresh_tokens[new_refresh] = {
+                    "client_id": client_id,
+                }
+            elif grant_type == "client_credentials":
+                self.state.oauth_access_counter += 1
+                counter = self.state.oauth_access_counter
+                access_token = f"access-{counter}"
+                new_refresh = f"refresh-{counter}"
+                self.state.oauth_tokens[access_token] = {
+                    "client_id": client_id,
+                    "expires_at": now + self.state.oauth_token_ttl_s,
+                }
+                self.state.oauth_refresh_tokens[new_refresh] = {
+                    "client_id": client_id,
+                }
+            else:
+                self._send_json(
+                    {"error": "unsupported_grant_type"},
+                    status=400,
+                )
+                return
+        self._send_json(
+            {
+                "access_token": access_token,
+                "token_type": "Bearer",
+                "expires_in": self.state.oauth_token_ttl_s,
+                "refresh_token": new_refresh,
+                "scope": fields.get("scope", ""),
+            }
+        )
+
     def do_POST(self) -> None:
         parsed = urlsplit(self.path)
         path = parsed.path
@@ -144,6 +264,9 @@ class _FakeHandler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             body = None
         self._record("POST", body)
+        if path in {"/token", "/oauth/token"}:
+            self._handle_oauth_token(raw_body)
+            return
         if path == "/redirect":
             self.send_response(307)
             self.send_header("Location", "/mcp")
@@ -172,6 +295,26 @@ class _FakeHandler(BaseHTTPRequestHandler):
         if path != "/mcp":
             self._send_json({"error": "not found"}, status=404)
             return
+        if self.state.require_oauth:
+            auth_header = self.headers.get("Authorization", "")
+            token = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+            with self.state.lock:
+                token_info = self.state.oauth_tokens.get(token)
+                if token_info is not None:
+                    expires_at = token_info.get("expires_at")
+                    if isinstance(expires_at, (int, float)) and time.time() >= expires_at:
+                        token_info = None
+                valid = token_info is not None
+            if not valid:
+                self._send_json(
+                    {
+                        "error": "invalid_token",
+                        "error_description": f"rejected {auth_header}",
+                    },
+                    status=401,
+                    headers={"WWW-Authenticate": 'Bearer error="invalid_token"'},
+                )
+                return
         if not isinstance(body, dict):
             self._send_json(
                 {
@@ -545,6 +688,12 @@ def start_fake_http_server(
     sse: bool = False,
     require_session: bool = False,
     slow_delay_s: float = 0.5,
+    require_oauth: bool = False,
+    oauth_clients: dict[str, str] | None = None,
+    oauth_token_ttl_s: float = 3600.0,
+    oauth_fail_status: int | None = None,
+    oauth_fail_body: str = "",
+    oauth_slow_delay_s: float = 0.0,
 ) -> FakeMcpHttpServer:
     state = FakeMcpHttpState(
         tools=list(tools or []),
@@ -556,6 +705,12 @@ def start_fake_http_server(
         sse=sse,
         require_session=require_session,
         slow_delay_s=slow_delay_s,
+        require_oauth=require_oauth,
+        oauth_clients=dict(oauth_clients or {}),
+        oauth_token_ttl_s=oauth_token_ttl_s,
+        oauth_fail_status=oauth_fail_status,
+        oauth_fail_body=oauth_fail_body,
+        oauth_slow_delay_s=oauth_slow_delay_s,
     )
     return FakeMcpHttpServer(state=state).start()
 
