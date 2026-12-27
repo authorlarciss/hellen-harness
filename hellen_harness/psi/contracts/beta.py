@@ -249,6 +249,14 @@ from hellen_harness.beta.public.profile_tools import (
 )
 from hellen_harness.beta.public.redaction import redact_audit_input as redact_audit_input
 from hellen_harness.beta.public.redaction import redact_tool_arguments as redact_tool_arguments
+from hellen_harness.beta.public.sandbox import DEFAULT_RLIMIT_AS as DEFAULT_RLIMIT_AS
+from hellen_harness.beta.public.sandbox import DEFAULT_RLIMIT_AS_BYTES as DEFAULT_RLIMIT_AS_BYTES
+from hellen_harness.beta.public.sandbox import DEFAULT_RLIMIT_CPU as DEFAULT_RLIMIT_CPU
+from hellen_harness.beta.public.sandbox import DEFAULT_RLIMIT_CPU_S as DEFAULT_RLIMIT_CPU_S
+from hellen_harness.beta.public.sandbox import DEFAULT_RLIMIT_NOFILE as DEFAULT_RLIMIT_NOFILE
+from hellen_harness.beta.public.sandbox import DEFAULT_RLIMIT_NPROC as DEFAULT_RLIMIT_NPROC
+from hellen_harness.beta.public.sandbox import DEFAULT_RLIMITS as DEFAULT_RLIMITS
+from hellen_harness.beta.public.sandbox import DEFAULT_SANDBOX_MODE as DEFAULT_SANDBOX_MODE
 from hellen_harness.beta.public.sandbox import (
     BubblewrapBackend as BubblewrapBackend,
 )
@@ -259,16 +267,32 @@ from hellen_harness.beta.public.sandbox import BwrapBackend as BwrapBackend
 from hellen_harness.beta.public.sandbox import BwrapSandbox as BwrapSandbox
 from hellen_harness.beta.public.sandbox import SandboxBackend as SandboxBackend
 from hellen_harness.beta.public.sandbox import SandboxCommand as SandboxCommand
+from hellen_harness.beta.public.sandbox import (
+    SandboxDangerFullAccessDeniedError as SandboxDangerFullAccessDeniedError,
+)
+from hellen_harness.beta.public.sandbox import (
+    SandboxDangerFullAccessError as SandboxDangerFullAccessError,
+)
 from hellen_harness.beta.public.sandbox import SandboxExec as SandboxExec
+from hellen_harness.beta.public.sandbox import SandboxMode as SandboxMode
 from hellen_harness.beta.public.sandbox import SandboxRequest as SandboxRequest
 from hellen_harness.beta.public.sandbox import SandboxResult as SandboxResult
+from hellen_harness.beta.public.sandbox import SandboxRlimits as SandboxRlimits
 from hellen_harness.beta.public.sandbox import SandboxUnavailable as SandboxUnavailable
 from hellen_harness.beta.public.sandbox import (
     SandboxUnavailableError as SandboxUnavailableError,
 )
+from hellen_harness.beta.public.sandbox import coerce_sandbox_mode as coerce_sandbox_mode
+from hellen_harness.beta.public.sandbox import (
+    context_allows_danger_full_access as context_allows_danger_full_access,
+)
+from hellen_harness.beta.public.sandbox import (
+    metadata_allows_danger_full_access as metadata_allows_danger_full_access,
+)
 from hellen_harness.beta.public.sandbox import (
     minimal_sandbox_env as minimal_sandbox_env,
 )
+from hellen_harness.beta.public.sandbox import resolve_sandbox_mode as resolve_sandbox_mode
 from hellen_harness.beta.public.sandbox import scrubbed_env as scrubbed_env
 from hellen_harness.beta.public.shell_jobs import DEFAULT_JOB_TTL_S as DEFAULT_JOB_TTL_S
 from hellen_harness.beta.public.shell_jobs import DEFAULT_MAX_JOBS as DEFAULT_MAX_JOBS
@@ -384,6 +408,22 @@ from hellen_harness.psi.contracts.alpha import WaitOutcome as WaitOutcome
 from hellen_harness.psi.contracts.alpha import WaitResult as WaitResult
 
 __all__ = [
+    "DEFAULT_RLIMIT_AS",
+    "DEFAULT_RLIMIT_CPU",
+    "DEFAULT_RLIMITS",
+    "DEFAULT_RLIMIT_AS_BYTES",
+    "DEFAULT_RLIMIT_CPU_S",
+    "DEFAULT_RLIMIT_NOFILE",
+    "DEFAULT_RLIMIT_NPROC",
+    "DEFAULT_SANDBOX_MODE",
+    "SandboxDangerFullAccessDeniedError",
+    "SandboxDangerFullAccessError",
+    "SandboxMode",
+    "SandboxRlimits",
+    "coerce_sandbox_mode",
+    "context_allows_danger_full_access",
+    "metadata_allows_danger_full_access",
+    "resolve_sandbox_mode",
     "DEFAULT_DESKTOP_TIMEOUT_S",
     "DesktopBackend",
     "DesktopError",

@@ -44,7 +44,13 @@ from hellen_harness.beta.public.participant_invoke import ParticipantInvokeTool
 from hellen_harness.beta.public.policy import PolicyEngine
 from hellen_harness.beta.public.range_summaries import RangeSummaryService
 from hellen_harness.beta.public.roles import RoleRepository
-from hellen_harness.beta.public.sandbox import SandboxBackend
+from hellen_harness.beta.public.sandbox import (
+    DEFAULT_RLIMITS,
+    SandboxBackend,
+    SandboxMode,
+    SandboxRlimits,
+    coerce_sandbox_mode,
+)
 from hellen_harness.beta.public.sessions import SessionService
 from hellen_harness.beta.public.shell_jobs import JobManager, ShellJobsTool
 from hellen_harness.beta.public.summaries import SummaryRepository
@@ -94,6 +100,12 @@ async def build_runtime(
     shell_root: Path | str | None = None,
     job_manager: JobManager | None = None,
     sandbox: SandboxBackend | None = None,
+    shell_sandbox_mode: SandboxMode | str | None = None,
+    sandbox_mode: SandboxMode | str | None = None,
+    shell_allow_danger_full_access: bool = False,
+    allow_danger_full_access: bool = False,
+    shell_rlimits: SandboxRlimits | Mapping[str, Any] | None = None,
+    sandbox_rlimits: SandboxRlimits | Mapping[str, Any] | None = None,
     dyn_generator: DynSummaryGenerator | Callable[..., Any] | None = None,
     dyn_summary_generator: DynSummaryGenerator | Callable[..., Any] | None = None,
     dyn_generator_timeout_s: float | None = None,
@@ -129,6 +141,26 @@ async def build_runtime(
     resolved_spill_sink = spill_sink if spill_sink is not None else spill_provider
     if shell_sandbox is not None and sandbox is not None:
         raise ValueError("pass shell_sandbox or sandbox, not both")
+    if (
+        shell_sandbox_mode is not None
+        and sandbox_mode is not None
+        and coerce_sandbox_mode(shell_sandbox_mode) is not coerce_sandbox_mode(sandbox_mode)
+    ):
+        raise ValueError("pass shell_sandbox_mode or sandbox_mode, not both")
+    resolved_shell_mode = coerce_sandbox_mode(
+        shell_sandbox_mode
+        if shell_sandbox_mode is not None
+        else sandbox_mode
+        if sandbox_mode is not None
+        else SandboxMode.WORKSPACE_WRITE
+    )
+    resolved_allow_danger = bool(shell_allow_danger_full_access or allow_danger_full_access)
+    if shell_rlimits is not None and sandbox_rlimits is not None:
+        raise ValueError("pass shell_rlimits or sandbox_rlimits, not both")
+    resolved_shell_rlimits = SandboxRlimits.coerce(
+        shell_rlimits if shell_rlimits is not None else sandbox_rlimits,
+        default=DEFAULT_RLIMITS,
+    )
     resolved_shell_sandbox = shell_sandbox if shell_sandbox is not None else sandbox
     resolved_image_backend = image_backend if image_backend is not None else backend
     resolved_mcp_adapters = tuple(mcp_adapters)
@@ -227,11 +259,27 @@ async def build_runtime(
         if blob_store is not None and resolved_image_backend is not None:
             builtins.append(ImageEditTool(blob_store, resolved_image_backend))
         if resolved_shell_sandbox is not None:
-            builtins.append(ShellExecTool(shell_root, sandbox=resolved_shell_sandbox))
+            builtins.append(
+                ShellExecTool(
+                    shell_root,
+                    sandbox=resolved_shell_sandbox,
+                    mode=resolved_shell_mode,
+                    allow_danger_full_access=resolved_allow_danger,
+                    rlimits=resolved_shell_rlimits,
+                )
+            )
         if job_manager is not None:
             builtins.append(ShellJobsTool(job_manager))
         elif resolved_shell_sandbox is not None:
-            builtins.append(ShellJobsTool(sandbox=resolved_shell_sandbox, root=shell_root))
+            builtins.append(
+                ShellJobsTool(
+                    sandbox=resolved_shell_sandbox,
+                    root=shell_root,
+                    mode=resolved_shell_mode,
+                    allow_danger_full_access=resolved_allow_danger,
+                    rlimits=resolved_shell_rlimits,
+                )
+            )
         if web_search_provider is not None:
             builtins.append(WebSearchTool(web_search_provider))
         if resolved_web_fetch_tool is not None:

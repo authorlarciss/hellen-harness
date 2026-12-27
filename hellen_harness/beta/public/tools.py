@@ -30,7 +30,13 @@ from hellen_harness.beta.public.grants import (
 )
 from hellen_harness.beta.public.profile_tools import tool_visible_for_profile
 from hellen_harness.beta.public.redaction import redact_audit_input
-from hellen_harness.beta.public.sandbox import SandboxBackend
+from hellen_harness.beta.public.sandbox import (
+    DEFAULT_RLIMITS,
+    SandboxBackend,
+    SandboxMode,
+    SandboxRlimits,
+    coerce_sandbox_mode,
+)
 from hellen_harness.beta.public.shell_jobs import ShellJobsTool
 from hellen_harness.beta.public.tool_quota import ToolQuotaDecision, ToolQuotaPolicy
 from hellen_harness.beta.public.tool_schema import (
@@ -344,9 +350,36 @@ class ToolRegistry:
         mcp_adapters: Iterable[Any] = (),
         browser_tool: Any | None = None,
         job_manager: Any | None = None,
+        shell_sandbox_mode: SandboxMode | str | None = None,
+        sandbox_mode: SandboxMode | str | None = None,
+        shell_allow_danger_full_access: bool = False,
+        allow_danger_full_access: bool = False,
+        shell_rlimits: SandboxRlimits | Mapping[str, Any] | None = None,
+        sandbox_rlimits: SandboxRlimits | Mapping[str, Any] | None = None,
     ) -> None:
         if shell_sandbox is not None and sandbox is not None:
             raise ValueError("pass shell_sandbox or sandbox, not both")
+        if (
+            shell_sandbox_mode is not None
+            and sandbox_mode is not None
+            and coerce_sandbox_mode(shell_sandbox_mode) is not coerce_sandbox_mode(sandbox_mode)
+        ):
+            raise ValueError("pass shell_sandbox_mode or sandbox_mode, not both")
+        resolved_mode = (
+            shell_sandbox_mode
+            if shell_sandbox_mode is not None
+            else sandbox_mode
+            if sandbox_mode is not None
+            else SandboxMode.WORKSPACE_WRITE
+        )
+        resolved_mode_enum = coerce_sandbox_mode(resolved_mode)
+        resolved_allow_danger = bool(shell_allow_danger_full_access or allow_danger_full_access)
+        if shell_rlimits is not None and sandbox_rlimits is not None:
+            raise ValueError("pass shell_rlimits or sandbox_rlimits, not both")
+        resolved_rlimits = SandboxRlimits.coerce(
+            shell_rlimits if shell_rlimits is not None else sandbox_rlimits,
+            default=DEFAULT_RLIMITS,
+        )
         resolved_shell_sandbox = shell_sandbox if shell_sandbox is not None else sandbox
         if image_backend is not None and backend is not None and image_backend is not backend:
             raise ValueError("pass image_backend or backend, not both")
@@ -357,11 +390,27 @@ class ToolRegistry:
         if blob_store is not None and resolved_backend is not None:
             all_builtins.append(ImageEditTool(blob_store, resolved_backend))
         if resolved_shell_sandbox is not None:
-            all_builtins.append(ShellExecTool(shell_root, sandbox=resolved_shell_sandbox))
+            all_builtins.append(
+                ShellExecTool(
+                    shell_root,
+                    sandbox=resolved_shell_sandbox,
+                    mode=resolved_mode_enum,
+                    allow_danger_full_access=resolved_allow_danger,
+                    rlimits=resolved_rlimits,
+                )
+            )
         if job_manager is not None:
             all_builtins.append(ShellJobsTool(job_manager))
         elif resolved_shell_sandbox is not None:
-            all_builtins.append(ShellJobsTool(sandbox=resolved_shell_sandbox, root=shell_root))
+            all_builtins.append(
+                ShellJobsTool(
+                    sandbox=resolved_shell_sandbox,
+                    root=shell_root,
+                    mode=resolved_mode_enum,
+                    allow_danger_full_access=resolved_allow_danger,
+                    rlimits=resolved_rlimits,
+                )
+            )
         self._mcp_adapters = tuple(mcp_adapters)
         all_builtins.extend(self._mcp_adapters)
         if browser_tool is not None:
@@ -924,6 +973,9 @@ class ToolDispatcher:
 
         if context.escalation:
             return True
+        context_mode = getattr(context, "sandbox_mode", None)
+        if isinstance(context_mode, str) and context_mode.strip().lower() == "danger-full-access":
+            return True
         meta = context.metadata or {}
         if any(
             truthy(meta.get(key))
@@ -956,8 +1008,17 @@ class ToolDispatcher:
             )
         ):
             return True
-        raw_mode = args.get("sandbox_permissions")
-        return isinstance(raw_mode, str) and raw_mode.strip().lower() == "danger-full-access"
+        for key in (
+            "sandbox_permissions",
+            "sandbox_mode",
+            "mode",
+            "requested_mode",
+            "requested_sandbox_mode",
+        ):
+            raw_mode = args.get(key)
+            if isinstance(raw_mode, str) and raw_mode.strip().lower() == "danger-full-access":
+                return True
+        return False
 
     def _tracker_for_gate(self, gate: ToolApprovalLike) -> EscalationTracker:
         value = getattr(gate, "escalation_tracker", None)

@@ -408,6 +408,7 @@ class ToolContext:
     turn_id: str | None = None
     escalation: bool = False
     justification: str | None = None
+    sandbox_mode: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.actor, Actor):
@@ -432,6 +433,17 @@ class ToolContext:
             raise ValueError("tool context escalation must be bool")
         if self.justification is not None and not isinstance(self.justification, str):
             raise ValueError("tool context justification must be string or None")
+        if self.sandbox_mode is not None:
+            if not isinstance(self.sandbox_mode, str) or not self.sandbox_mode.strip():
+                raise ValueError("tool context sandbox_mode must be non-empty or None")
+            normalized_mode = self.sandbox_mode.strip().lower().replace("_", "-")
+            if normalized_mode not in {
+                "read-only",
+                "workspace-write",
+                "danger-full-access",
+            }:
+                raise ValueError("tool context sandbox_mode is invalid")
+            object.__setattr__(self, "sandbox_mode", normalized_mode)
         if not isinstance(self.metadata, Mapping):
             raise ValueError("tool context metadata must be an object")
         object.__setattr__(self, "metadata", dict(self.metadata))

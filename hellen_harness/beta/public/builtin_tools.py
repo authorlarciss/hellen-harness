@@ -35,13 +35,20 @@ from hellen_storage.psi.contracts.iota import entity_to_data
 from hellen_harness.beta.public.browser import BrowserTool as BrowserTool
 from hellen_harness.beta.public.sandbox import (
     DEFAULT_MAX_OUTPUT_BYTES,
+    DEFAULT_RLIMITS,
     DEFAULT_SANDBOX_TIMEOUT_S,
     BwrapSandbox,
     SandboxBackend,
     SandboxCommand,
+    SandboxDangerFullAccessError,
+    SandboxMode,
     SandboxResult,
+    SandboxRlimits,
     SandboxUnavailableError,
+    coerce_sandbox_mode,
+    context_allows_danger_full_access,
     minimal_sandbox_env,
+    resolve_sandbox_mode,
 )
 from hellen_harness.beta.public.web_tools import WebFetchPolicy as WebFetchPolicy
 from hellen_harness.beta.public.web_tools import WebFetchTool as WebFetchTool
@@ -1797,6 +1804,31 @@ class ShellExecTool:
                 "timeout": {"type": "number", "minimum": 0.01},
                 "timeout_s": {"type": "number", "minimum": 0.01},
                 "max_output_bytes": {"type": "integer", "minimum": 1},
+                "sandbox_permissions": {
+                    "type": "string",
+                    "enum": [
+                        "read-only",
+                        "workspace-write",
+                        "danger-full-access",
+                    ],
+                },
+                "sandbox_mode": {
+                    "type": "string",
+                    "enum": [
+                        "read-only",
+                        "workspace-write",
+                        "danger-full-access",
+                    ],
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": [
+                        "read-only",
+                        "workspace-write",
+                        "danger-full-access",
+                    ],
+                },
+                "justification": {"type": "string", "minLength": 1},
             },
             "required": ["command"],
             "additionalProperties": False,
@@ -1814,10 +1846,35 @@ class ShellExecTool:
         runner: Any | None = None,
         default_timeout_s: float = DEFAULT_SANDBOX_TIMEOUT_S,
         default_max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES,
+        mode: SandboxMode | str = SandboxMode.WORKSPACE_WRITE,
+        sandbox_mode: SandboxMode | str | None = None,
+        allow_danger_full_access: bool = False,
+        danger_full_access: bool | None = None,
+        rlimits: SandboxRlimits | Mapping[str, Any] | None = None,
+        ulimits: SandboxRlimits | Mapping[str, Any] | None = None,
     ) -> None:
+        if sandbox_mode is not None:
+            mode = sandbox_mode
+        self._mode = coerce_sandbox_mode(mode)
+        if danger_full_access is not None:
+            if not isinstance(danger_full_access, bool):
+                raise ValueError("danger_full_access must be bool")
+            allow_danger_full_access = allow_danger_full_access or danger_full_access
+        if not isinstance(allow_danger_full_access, bool):
+            raise ValueError("allow_danger_full_access must be bool")
+        self._allow_danger_full_access = allow_danger_full_access
+        if rlimits is not None and ulimits is not None:
+            raise ValueError("pass rlimits or ulimits, not both")
+        selected_rlimits = rlimits if rlimits is not None else ulimits
+        self._rlimits = SandboxRlimits.coerce(selected_rlimits, default=DEFAULT_RLIMITS)
         self._root = Path(root) if root is not None else None
         if sandbox is _DEFAULT_SANDBOX:
-            self._sandbox: SandboxBackend | None = BwrapSandbox(runner=runner)
+            self._sandbox: SandboxBackend | None = BwrapSandbox(
+                runner=runner,
+                mode=self._mode,
+                allow_danger_full_access=self._allow_danger_full_access,
+                rlimits=self._rlimits,
+            )
         else:
             if runner is not None:
                 raise ValueError("pass runner only with default bwrap sandbox")
@@ -1838,6 +1895,22 @@ class ShellExecTool:
     def sandbox(self) -> SandboxBackend | None:
         return self._sandbox
 
+    @property
+    def mode(self) -> SandboxMode:
+        return self._mode
+
+    @property
+    def sandbox_mode(self) -> SandboxMode:
+        return self._mode
+
+    @property
+    def allow_danger_full_access(self) -> bool:
+        return self._allow_danger_full_access
+
+    @property
+    def rlimits(self) -> SandboxRlimits:
+        return self._rlimits
+
     async def call(self, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
         command = arguments.get("command")
         if not isinstance(command, str) or not command.strip():
@@ -1845,6 +1918,15 @@ class ShellExecTool:
         root, cwd = self._resolve_cwd(arguments, context)
         timeout_s = self._parse_timeout(arguments)
         max_output_bytes = self._parse_max_bytes(arguments)
+        mode = resolve_sandbox_mode(
+            default=self._mode,
+            arguments=arguments,
+            context=context,
+        )
+        if mode is SandboxMode.DANGER_FULL_ACCESS and not (
+            self._allow_danger_full_access or context_allows_danger_full_access(context)
+        ):
+            return self._danger_denied()
         sandbox = self._sandbox
         if sandbox is None:
             return self._unavailable("sandbox backend is not configured")
@@ -1864,6 +1946,8 @@ class ShellExecTool:
             env=minimal_sandbox_env(),
             timeout_s=timeout_s,
             max_output_bytes=max_output_bytes,
+            mode=mode,
+            rlimits=self._rlimits,
         )
         method = getattr(sandbox, "run", None)
         if not callable(method):
@@ -1874,10 +1958,12 @@ class ShellExecTool:
             raw = method(request)
             if inspect.isawaitable(raw):
                 raw = await raw
+        except SandboxDangerFullAccessError:
+            return self._danger_denied()
         except SandboxUnavailableError as error:
             return self._unavailable(str(error))
         except TimeoutError:
-            return self._timeout_result(timeout_s, max_output_bytes)
+            return self._timeout_result(timeout_s, max_output_bytes, mode=mode)
         result = self._normalize_result(raw)
         stdout, stderr, truncated = self._bound_output(
             result.stdout,
@@ -1890,6 +1976,7 @@ class ShellExecTool:
             "stdout": stdout,
             "stderr": stderr,
             "truncated": truncated,
+            "sandbox_mode": mode.value,
         }
         if result.timed_out:
             return ToolResult(
@@ -1909,19 +1996,40 @@ class ShellExecTool:
             error_code="sandbox_unavailable",
         )
 
-    def _timeout_result(self, timeout_s: float, max_output_bytes: int) -> ToolResult:
+    @staticmethod
+    def _danger_denied() -> ToolResult:
+        return ToolResult(
+            ok=False,
+            error=(
+                "shell.exec danger-full-access requires explicit opt-in "
+                "(allow_danger_full_access=True); fail-closed"
+            ),
+            status=ToolResultStatus.OK,
+            error_code="danger_full_access_denied",
+        )
+
+    def _timeout_result(
+        self,
+        timeout_s: float,
+        max_output_bytes: int,
+        *,
+        mode: SandboxMode | None = None,
+    ) -> ToolResult:
         del max_output_bytes
+        output: dict[str, Any] = {
+            "exit_code": None,
+            "stdout": "",
+            "stderr": "",
+            "truncated": False,
+        }
+        if mode is not None:
+            output["sandbox_mode"] = mode.value
         return ToolResult(
             ok=False,
             error=f"shell.exec timeout after {timeout_s:g}s",
             status=ToolResultStatus.UNKNOWN,
             error_code="timeout",
-            output={
-                "exit_code": None,
-                "stdout": "",
-                "stderr": "",
-                "truncated": False,
-            },
+            output=output,
         )
 
     async def _sandbox_available(self, sandbox: SandboxBackend) -> bool:

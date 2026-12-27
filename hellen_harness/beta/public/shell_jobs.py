@@ -17,13 +17,20 @@ from uuid import uuid4
 
 from hellen_harness.beta.public.sandbox import (
     DEFAULT_MAX_OUTPUT_BYTES,
+    DEFAULT_RLIMITS,
     DEFAULT_SANDBOX_TIMEOUT_S,
     BwrapSandbox,
     SandboxBackend,
     SandboxCommand,
+    SandboxDangerFullAccessError,
+    SandboxMode,
     SandboxResult,
+    SandboxRlimits,
     SandboxUnavailableError,
+    coerce_sandbox_mode,
+    metadata_allows_danger_full_access,
     minimal_sandbox_env,
+    resolve_sandbox_mode,
 )
 from hellen_harness.psi.contracts.alpha import (
     DynOwner,
@@ -173,6 +180,7 @@ class ShellJob:
     error_code: str | None = None
     timeout_s: float = DEFAULT_SANDBOX_TIMEOUT_S
     max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES
+    sandbox_mode: SandboxMode = SandboxMode.WORKSPACE_WRITE
     created_at: datetime = datetime.min.replace(tzinfo=UTC)
     started_at: datetime | None = None
     finished_at: datetime | None = None
@@ -186,6 +194,8 @@ class ShellJob:
             object.__setattr__(self, "status", ShellJobStatus(self.status))
         if not isinstance(self.owner, DynOwner):
             object.__setattr__(self, "owner", DynOwner.coerce(self.owner))
+        if not isinstance(self.sandbox_mode, SandboxMode):
+            object.__setattr__(self, "sandbox_mode", coerce_sandbox_mode(self.sandbox_mode))
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -205,6 +215,7 @@ class ShellJob:
             "error_code": self.error_code,
             "timeout_s": self.timeout_s,
             "max_output_bytes": self.max_output_bytes,
+            "sandbox_mode": self.sandbox_mode.value,
             "created_at": self.created_at.isoformat(),
             "started_at": (self.started_at.isoformat() if self.started_at is not None else None),
             "finished_at": (self.finished_at.isoformat() if self.finished_at is not None else None),
@@ -221,6 +232,7 @@ class _JobEntry:
     root: Path
     timeout_s: float
     max_output_bytes: int
+    sandbox_mode: SandboxMode
     created_at: datetime
     started_at: datetime
     status: ShellJobStatus = ShellJobStatus.RUNNING
@@ -251,6 +263,7 @@ class _JobEntry:
             error_code=self.error_code,
             timeout_s=self.timeout_s,
             max_output_bytes=self.max_output_bytes,
+            sandbox_mode=self.sandbox_mode,
             created_at=self.created_at,
             started_at=self.started_at,
             finished_at=self.finished_at,
@@ -291,10 +304,35 @@ class JobManager:
         job_ttl_s: float = DEFAULT_JOB_TTL_S,
         max_jobs: int = DEFAULT_MAX_JOBS,
         clock: Callable[[], datetime] = _clock,
+        mode: SandboxMode | str = SandboxMode.WORKSPACE_WRITE,
+        sandbox_mode: SandboxMode | str | None = None,
+        allow_danger_full_access: bool = False,
+        danger_full_access: bool | None = None,
+        rlimits: SandboxRlimits | Mapping[str, Any] | None = None,
+        ulimits: SandboxRlimits | Mapping[str, Any] | None = None,
     ) -> None:
+        if sandbox_mode is not None:
+            mode = sandbox_mode
+        self._mode = coerce_sandbox_mode(mode)
+        if danger_full_access is not None:
+            if not isinstance(danger_full_access, bool):
+                raise ValueError("danger_full_access must be bool")
+            allow_danger_full_access = allow_danger_full_access or danger_full_access
+        if not isinstance(allow_danger_full_access, bool):
+            raise ValueError("allow_danger_full_access must be bool")
+        self._allow_danger_full_access = allow_danger_full_access
+        if rlimits is not None and ulimits is not None:
+            raise ValueError("pass rlimits or ulimits, not both")
+        selected_rlimits = rlimits if rlimits is not None else ulimits
+        self._rlimits = SandboxRlimits.coerce(selected_rlimits, default=DEFAULT_RLIMITS)
         self._root = Path(root) if root is not None else None
         if sandbox is _DEFAULT_SANDBOX:
-            self._sandbox: SandboxBackend | None = BwrapSandbox(runner=runner)
+            self._sandbox: SandboxBackend | None = BwrapSandbox(
+                runner=runner,
+                mode=self._mode,
+                allow_danger_full_access=self._allow_danger_full_access,
+                rlimits=self._rlimits,
+            )
         else:
             if runner is not None:
                 raise ValueError("pass runner only with default bwrap sandbox")
@@ -315,6 +353,22 @@ class JobManager:
     @property
     def sandbox(self) -> SandboxBackend | None:
         return self._sandbox
+
+    @property
+    def mode(self) -> SandboxMode:
+        return self._mode
+
+    @property
+    def sandbox_mode(self) -> SandboxMode:
+        return self._mode
+
+    @property
+    def allow_danger_full_access(self) -> bool:
+        return self._allow_danger_full_access
+
+    @property
+    def rlimits(self) -> SandboxRlimits:
+        return self._rlimits
 
     @property
     def jobs(self) -> tuple[ShellJob, ...]:
@@ -485,9 +539,30 @@ class JobManager:
         root: Path | str | None = None,
         timeout_s: float | None = None,
         max_output_bytes: int | None = None,
+        mode: SandboxMode | str | None = None,
+        sandbox_mode: SandboxMode | str | None = None,
     ) -> ShellJob:
         if not isinstance(command, str) or not command.strip():
             raise ValueError("shell.job_start requires non-empty command")
+        if (
+            mode is not None
+            and sandbox_mode is not None
+            and coerce_sandbox_mode(mode) is not coerce_sandbox_mode(sandbox_mode)
+        ):
+            raise ValueError("shell job mode and sandbox_mode conflict")
+        selected_mode = mode if mode is not None else sandbox_mode
+        resolved_mode = resolve_sandbox_mode(
+            default=self._mode,
+            metadata=metadata,
+            explicit=selected_mode,
+        )
+        if resolved_mode is SandboxMode.DANGER_FULL_ACCESS and not (
+            self._allow_danger_full_access or metadata_allows_danger_full_access(metadata)
+        ):
+            raise SandboxDangerFullAccessError(
+                "danger-full-access requires explicit opt-in "
+                "(allow_danger_full_access=True); refusal is fail-closed"
+            )
         resolved_session, resolved_owner = self._visible(session_id, owner)
         resolved_root = self._resolve_root(
             context_cwd,
@@ -536,6 +611,8 @@ class JobManager:
             env=minimal_sandbox_env(),
             timeout_s=effective_timeout,
             max_output_bytes=effective_max_bytes,
+            mode=resolved_mode,
+            rlimits=self._rlimits,
         )
         entry = _JobEntry(
             id=job_id,
@@ -546,6 +623,7 @@ class JobManager:
             root=resolved_root,
             timeout_s=effective_timeout,
             max_output_bytes=effective_max_bytes,
+            sandbox_mode=resolved_mode,
             created_at=now,
             started_at=now,
         )
@@ -785,6 +863,19 @@ def _build_jobs_manifest() -> ToolManifest:
             "timeout": {"type": "number", "minimum": 0.01},
             "timeout_s": {"type": "number", "minimum": 0.01},
             "max_output_bytes": {"type": "integer", "minimum": 1},
+            "sandbox_permissions": {
+                "type": "string",
+                "enum": ["read-only", "workspace-write", "danger-full-access"],
+            },
+            "sandbox_mode": {
+                "type": "string",
+                "enum": ["read-only", "workspace-write", "danger-full-access"],
+            },
+            "mode": {
+                "type": "string",
+                "enum": ["read-only", "workspace-write", "danger-full-access"],
+            },
+            "justification": {"type": "string", "minLength": 1},
         },
         "required": ["command"],
         "additionalProperties": False,
@@ -883,6 +974,12 @@ class ShellJobsTool:
         job_ttl_s: float = DEFAULT_JOB_TTL_S,
         max_jobs: int = DEFAULT_MAX_JOBS,
         clock: Callable[[], datetime] = _clock,
+        mode: SandboxMode | str = SandboxMode.WORKSPACE_WRITE,
+        sandbox_mode: SandboxMode | str | None = None,
+        allow_danger_full_access: bool = False,
+        danger_full_access: bool | None = None,
+        rlimits: SandboxRlimits | Mapping[str, Any] | None = None,
+        ulimits: SandboxRlimits | Mapping[str, Any] | None = None,
     ) -> None:
         if manager is not None and job_manager is not None:
             raise ValueError("pass manager or job_manager, not both")
@@ -899,11 +996,33 @@ class ShellJobsTool:
                 job_ttl_s=job_ttl_s,
                 max_jobs=max_jobs,
                 clock=clock,
+                mode=mode,
+                sandbox_mode=sandbox_mode,
+                allow_danger_full_access=allow_danger_full_access,
+                danger_full_access=danger_full_access,
+                rlimits=rlimits,
+                ulimits=ulimits,
             )
 
     @property
     def manager(self) -> JobManager:
         return self._manager
+
+    @property
+    def mode(self) -> SandboxMode:
+        return self._manager.mode
+
+    @property
+    def sandbox_mode(self) -> SandboxMode:
+        return self._manager.mode
+
+    @property
+    def allow_danger_full_access(self) -> bool:
+        return self._manager.allow_danger_full_access
+
+    @property
+    def rlimits(self) -> SandboxRlimits:
+        return self._manager.rlimits
 
     @staticmethod
     def _error(
@@ -951,6 +1070,11 @@ class ShellJobsTool:
                     arguments,
                     self._manager._default_max_output_bytes,  # noqa: SLF001
                 )
+                mode = resolve_sandbox_mode(
+                    default=self._manager.mode,
+                    arguments=arguments,
+                    context=context,
+                )
                 started_job = await self._manager.start(
                     session_id,
                     owner,
@@ -960,6 +1084,7 @@ class ShellJobsTool:
                     metadata=context.metadata,
                     timeout_s=timeout_s,
                     max_output_bytes=max_output_bytes,
+                    mode=mode,
                 )
                 return ToolResult(
                     call_id=call.id,
@@ -1067,6 +1192,12 @@ class ShellJobsTool:
                 call,
                 message=str(error),
                 error_code="permission_denied",
+            )
+        except SandboxDangerFullAccessError as error:
+            return self._error(
+                call,
+                message=str(error),
+                error_code="danger_full_access_denied",
             )
         except SandboxUnavailableError as error:
             return self._error(

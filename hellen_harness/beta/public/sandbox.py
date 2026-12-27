@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import math
 import os
 import re
 import shutil
@@ -13,6 +14,7 @@ import subprocess
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +39,366 @@ class SandboxUnavailableError(RuntimeError):
     error_code = "sandbox_unavailable"
 
 
+class SandboxMode(StrEnum):
+    """Режим sandbox для shell-контура (DSH-совместимые имена)."""
+
+    READ_ONLY = "read-only"
+    WORKSPACE_WRITE = "workspace-write"
+    DANGER_FULL_ACCESS = "danger-full-access"
+
+
+DEFAULT_SANDBOX_MODE = SandboxMode.WORKSPACE_WRITE
+DEFAULT_RLIMIT_CPU_S = 30
+DEFAULT_RLIMIT_AS_BYTES = 1024 * 1024 * 1024
+DEFAULT_RLIMIT_NPROC = 256
+DEFAULT_RLIMIT_NOFILE = 256
+DEFAULT_RLIMIT_CPU = DEFAULT_RLIMIT_CPU_S
+DEFAULT_RLIMIT_AS = DEFAULT_RLIMIT_AS_BYTES
+_SANDBOX_MODE_ALIASES = {
+    "read-only": SandboxMode.READ_ONLY,
+    "readonly": SandboxMode.READ_ONLY,
+    "workspace-write": SandboxMode.WORKSPACE_WRITE,
+    "workspace": SandboxMode.WORKSPACE_WRITE,
+    "danger-full-access": SandboxMode.DANGER_FULL_ACCESS,
+    "danger": SandboxMode.DANGER_FULL_ACCESS,
+}
+
+
+class SandboxDangerFullAccessError(SandboxUnavailableError):
+    """danger-full-access запрошен без явного opt-in."""
+
+    error_code = "danger_full_access_denied"
+
+
+SandboxDangerFullAccessDeniedError = SandboxDangerFullAccessError
+
+
+def coerce_sandbox_mode(
+    value: SandboxMode | str | None,
+    *,
+    default: SandboxMode | str | None = None,
+) -> SandboxMode:
+    if isinstance(value, SandboxMode):
+        return value
+    if value is None:
+        if default is None:
+            raise ValueError("sandbox mode is required")
+        return coerce_sandbox_mode(default)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"invalid sandbox mode {value!r}")
+    normalized = value.strip().lower().replace("_", "-")
+    try:
+        return _SANDBOX_MODE_ALIASES[normalized]
+    except KeyError:
+        raise ValueError(f"invalid sandbox mode {value!r}") from None
+
+
+def _extract_mode_from_mapping(source: Mapping[str, Any] | None) -> SandboxMode | None:
+    if not source:
+        return None
+    for key in (
+        "sandbox_mode",
+        "sandbox_permissions",
+        "mode",
+        "requested_sandbox_mode",
+        "requested_mode",
+        "sandbox",
+    ):
+        raw = source.get(key)
+        if raw is None:
+            continue
+        if isinstance(raw, str) and not raw.strip():
+            continue
+        return coerce_sandbox_mode(raw)
+    return None
+
+
+def resolve_sandbox_mode(
+    *,
+    default: SandboxMode | str = DEFAULT_SANDBOX_MODE,
+    arguments: Mapping[str, Any] | None = None,
+    metadata: Mapping[str, Any] | None = None,
+    context: Any | None = None,
+    explicit: SandboxMode | str | None = None,
+) -> SandboxMode:
+    """Resolve sandbox mode: explicit arg > arguments > context > metadata > default."""
+    if explicit is not None:
+        return coerce_sandbox_mode(explicit)
+    arg_mode = _extract_mode_from_mapping(arguments)
+    if arg_mode is not None:
+        return arg_mode
+    if context is not None:
+        raw_context = getattr(context, "sandbox_mode", None)
+        if isinstance(raw_context, str) and raw_context.strip():
+            return coerce_sandbox_mode(raw_context)
+        meta_mode = _extract_mode_from_mapping(getattr(context, "metadata", None))
+        if meta_mode is not None:
+            return meta_mode
+    meta_mode = _extract_mode_from_mapping(metadata)
+    if meta_mode is not None:
+        return meta_mode
+    return coerce_sandbox_mode(default)
+
+
+def _truthy_flag(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return False
+
+
+def metadata_allows_danger_full_access(metadata: Mapping[str, Any] | None) -> bool:
+    """Explicit server-side opt-in from metadata (never model args)."""
+    if not isinstance(metadata, Mapping):
+        return False
+    return any(
+        _truthy_flag(metadata.get(key))
+        for key in (
+            "allow_danger_full_access",
+            "danger_full_access",
+            "allow_danger",
+        )
+    )
+
+
+def context_allows_danger_full_access(context: Any | None) -> bool:
+    """Explicit server-side opt-in from context metadata (never model args)."""
+    if context is None:
+        return False
+    metadata = getattr(context, "metadata", None)
+    if not isinstance(metadata, Mapping):
+        return False
+    return metadata_allows_danger_full_access(metadata)
+
+
+def _normalize_limit(value: Any, *, what: str) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"rlimit {what} must be a positive integer or None")
+    numeric = float(value)
+    if not math.isfinite(numeric) or numeric <= 0:
+        raise ValueError(f"rlimit {what} must be a positive integer or None")
+    if not numeric.is_integer():
+        raise ValueError(f"rlimit {what} must be a positive integer")
+    return int(numeric)
+
+
+@dataclass(frozen=True, slots=True, init=False)
+class SandboxRlimits:
+    """Safe rlimits for shell processes (CPU/AS/NPROC/NOFILE)."""
+
+    cpu_seconds: int | None = None
+    address_space_bytes: int | None = None
+    max_processes: int | None = None
+    open_files: int | None = None
+
+    def __init__(
+        self,
+        cpu_seconds: int | float | None = None,
+        address_space_bytes: int | float | None = None,
+        max_processes: int | float | None = None,
+        open_files: int | float | None = None,
+        *,
+        cpu: int | float | None = None,
+        cpu_s: int | float | None = None,
+        cpu_limit_s: int | float | None = None,
+        as_: int | float | None = None,
+        as_bytes: int | float | None = None,
+        address_space: int | float | None = None,
+        address_space_mb: int | float | None = None,
+        as_mb: int | float | None = None,
+        memory_mb: int | float | None = None,
+        memory_limit_mb: int | float | None = None,
+        memory_limit_bytes: int | float | None = None,
+        as_limit: int | float | None = None,
+        nproc: int | float | None = None,
+        max_nproc: int | float | None = None,
+        nproc_limit: int | float | None = None,
+        nofile: int | float | None = None,
+        max_open_files: int | float | None = None,
+        nofile_limit: int | float | None = None,
+    ) -> None:
+        cpu_values = [
+            value for value in (cpu_seconds, cpu, cpu_s, cpu_limit_s) if value is not None
+        ]
+        if len(cpu_values) > 1:
+            raise ValueError("conflicting CPU rlimit values")
+        as_values = [
+            value
+            for value in (
+                address_space_bytes,
+                as_,
+                as_bytes,
+                address_space,
+                memory_limit_bytes,
+                as_limit,
+            )
+            if value is not None
+        ]
+        if len(as_values) > 1:
+            raise ValueError("conflicting address-space rlimit values")
+        as_mb_values = [
+            value for value in (address_space_mb, as_mb, memory_mb) if value is not None
+        ]
+        if len(as_mb_values) > 1:
+            raise ValueError("conflicting address-space MB rlimit values")
+        if as_values and as_mb_values:
+            raise ValueError("pass address-space bytes or MB, not both")
+        nproc_values = [value for value in (max_processes, nproc, max_nproc) if value is not None]
+        if len(nproc_values) > 1:
+            raise ValueError("conflicting NPROC rlimit values")
+        nofile_values = [
+            value for value in (open_files, nofile, max_open_files) if value is not None
+        ]
+        if len(nofile_values) > 1:
+            raise ValueError("conflicting NOFILE rlimit values")
+        cpu_value = _normalize_limit(cpu_values[0] if cpu_values else None, what="CPU")
+        if as_values:
+            as_value = _normalize_limit(as_values[0], what="AS")
+        elif as_mb_values:
+            mb = _normalize_limit(as_mb_values[0], what="AS")
+            as_value = None if mb is None else mb * 1024 * 1024
+        else:
+            as_value = None
+        object.__setattr__(self, "cpu_seconds", cpu_value)
+        object.__setattr__(self, "address_space_bytes", as_value)
+        object.__setattr__(
+            self,
+            "max_processes",
+            _normalize_limit(nproc_values[0] if nproc_values else None, what="NPROC"),
+        )
+        object.__setattr__(
+            self,
+            "open_files",
+            _normalize_limit(nofile_values[0] if nofile_values else None, what="NOFILE"),
+        )
+
+    @property
+    def cpu(self) -> int | None:
+        return self.cpu_seconds
+
+    @property
+    def cpu_s(self) -> int | None:
+        return self.cpu_seconds
+
+    @property
+    def as_bytes(self) -> int | None:
+        return self.address_space_bytes
+
+    @property
+    def address_space(self) -> int | None:
+        return self.address_space_bytes
+
+    @property
+    def nproc(self) -> int | None:
+        return self.max_processes
+
+    @property
+    def nofile(self) -> int | None:
+        return self.open_files
+
+    def is_empty(self) -> bool:
+        return all(
+            value is None
+            for value in (
+                self.cpu_seconds,
+                self.address_space_bytes,
+                self.max_processes,
+                self.open_files,
+            )
+        )
+
+    def prlimit_args(self) -> list[str]:
+        args: list[str] = []
+        if self.cpu_seconds is not None:
+            args.append(f"--cpu={self.cpu_seconds}")
+        if self.address_space_bytes is not None:
+            args.append(f"--as={self.address_space_bytes}")
+        if self.max_processes is not None:
+            args.append(f"--nproc={self.max_processes}")
+        if self.open_files is not None:
+            args.append(f"--nofile={self.open_files}")
+        return args
+
+    def ulimit_commands(self) -> list[str]:
+        commands: list[str] = []
+        if self.cpu_seconds is not None:
+            commands.append(f"ulimit -t {self.cpu_seconds}")
+        if self.address_space_bytes is not None:
+            commands.append(f"ulimit -v {self.address_space_bytes // 1024}")
+        if self.max_processes is not None:
+            commands.append(f"ulimit -u {self.max_processes}")
+        if self.open_files is not None:
+            commands.append(f"ulimit -n {self.open_files}")
+        return commands
+
+    @classmethod
+    def coerce(
+        cls,
+        value: SandboxRlimits | Mapping[str, Any] | None,
+        *,
+        default: SandboxRlimits | None = None,
+    ) -> SandboxRlimits:
+        if value is None:
+            return default if default is not None else cls()
+        if isinstance(value, cls):
+            return value
+        if not isinstance(value, Mapping):
+            raise ValueError("rlimits must be SandboxRlimits or mapping")
+        normalized: dict[str, Any] = {}
+        aliases = {
+            "cpu": "cpu_seconds",
+            "cpu_s": "cpu_seconds",
+            "cpu_seconds": "cpu_seconds",
+            "cpu_limit_s": "cpu_seconds",
+            "as": "as_bytes",
+            "as_": "as_bytes",
+            "as_bytes": "as_bytes",
+            "address_space": "as_bytes",
+            "address_space_bytes": "as_bytes",
+            "address_space_mb": "address_space_mb",
+            "as_mb": "address_space_mb",
+            "memory_mb": "address_space_mb",
+            "memory_limit_mb": "address_space_mb",
+            "memory_limit_bytes": "as_bytes",
+            "as_limit": "as_bytes",
+            "nproc": "max_processes",
+            "max_processes": "max_processes",
+            "max_nproc": "max_processes",
+            "nproc_limit": "max_processes",
+            "nofile": "open_files",
+            "open_files": "open_files",
+            "max_open_files": "open_files",
+            "nofile_limit": "open_files",
+        }
+        for key, raw in value.items():
+            canonical = aliases.get(str(key).strip().lower())
+            if canonical is None:
+                raise ValueError(f"unknown rlimit setting {key!r}")
+            if canonical in normalized and normalized[canonical] != raw:
+                raise ValueError(f"conflicting rlimit setting {key!r}")
+            normalized[canonical] = raw
+        return cls(**normalized)
+
+    def to_dict(self) -> dict[str, int | None]:
+        return {
+            "cpu_seconds": self.cpu_seconds,
+            "address_space_bytes": self.address_space_bytes,
+            "max_processes": self.max_processes,
+            "open_files": self.open_files,
+        }
+
+
+DEFAULT_RLIMITS = SandboxRlimits(
+    cpu_seconds=DEFAULT_RLIMIT_CPU_S,
+    address_space_bytes=DEFAULT_RLIMIT_AS_BYTES,
+    max_processes=DEFAULT_RLIMIT_NPROC,
+    open_files=DEFAULT_RLIMIT_NOFILE,
+)
+
+
 @dataclass(frozen=True, slots=True)
 class SandboxCommand:
     """Параметры одного sandbox-запуска."""
@@ -47,6 +409,18 @@ class SandboxCommand:
     env: Mapping[str, str]
     timeout_s: float
     max_output_bytes: int
+    mode: SandboxMode | str | None = None
+    rlimits: SandboxRlimits | Mapping[str, Any] | None = None
+
+    def __post_init__(self) -> None:
+        if self.mode is not None:
+            object.__setattr__(self, "mode", coerce_sandbox_mode(self.mode))
+        if self.rlimits is not None and not isinstance(self.rlimits, SandboxRlimits):
+            object.__setattr__(
+                self,
+                "rlimits",
+                SandboxRlimits.coerce(self.rlimits),
+            )
 
 
 SandboxRequest = SandboxCommand
@@ -290,7 +664,27 @@ class BwrapSandbox(SandboxBackend):
         allow_network: bool = False,
         tmpfs_tmp: bool = True,
         hide_home: bool = True,
+        mode: SandboxMode | str = SandboxMode.WORKSPACE_WRITE,
+        sandbox_mode: SandboxMode | str | None = None,
+        allow_danger_full_access: bool = False,
+        danger_full_access: bool | None = None,
+        rlimits: SandboxRlimits | Mapping[str, Any] | None = None,
+        ulimits: SandboxRlimits | Mapping[str, Any] | None = None,
     ) -> None:
+        if sandbox_mode is not None:
+            mode = sandbox_mode
+        self._mode = coerce_sandbox_mode(mode)
+        if danger_full_access is not None:
+            if not isinstance(danger_full_access, bool):
+                raise ValueError("danger_full_access must be bool")
+            allow_danger_full_access = allow_danger_full_access or danger_full_access
+        if not isinstance(allow_danger_full_access, bool):
+            raise ValueError("allow_danger_full_access must be bool")
+        self._allow_danger_full_access = allow_danger_full_access
+        if rlimits is not None and ulimits is not None:
+            raise ValueError("pass rlimits or ulimits, not both")
+        selected_rlimits = rlimits if rlimits is not None else ulimits
+        self._rlimits = SandboxRlimits.coerce(selected_rlimits, default=DEFAULT_RLIMITS)
         self._executable = executable
         self._bash = bash
         self._which = which
@@ -310,11 +704,52 @@ class BwrapSandbox(SandboxBackend):
     def name(self) -> str:
         return "bwrap"
 
+    @property
+    def mode(self) -> SandboxMode:
+        return self._mode
+
+    @property
+    def sandbox_mode(self) -> SandboxMode:
+        return self._mode
+
+    @property
+    def allow_danger_full_access(self) -> bool:
+        return self._allow_danger_full_access
+
+    @property
+    def rlimits(self) -> SandboxRlimits:
+        return self._rlimits
+
+    def _effective_mode(self, request: SandboxCommand) -> SandboxMode:
+        if request.mode is None:
+            return self._mode
+        return coerce_sandbox_mode(request.mode)
+
+    def _effective_rlimits(self, request: SandboxCommand) -> SandboxRlimits:
+        if request.rlimits is None:
+            return self._rlimits
+        return SandboxRlimits.coerce(request.rlimits)
+
+    def _require_danger_allowed(self, mode: SandboxMode) -> None:
+        if mode is SandboxMode.DANGER_FULL_ACCESS and not self._allow_danger_full_access:
+            raise SandboxDangerFullAccessError(
+                "danger-full-access requires explicit opt-in "
+                "(allow_danger_full_access=True); refusal is fail-closed"
+            )
+
+    def _rlimit_prefix(self, rlimits: SandboxRlimits) -> list[str]:
+        if rlimits.is_empty():
+            return []
+        prlimit = self._which_path("prlimit") or "prlimit"
+        return [prlimit, *rlimits.prlimit_args()]
+
     def _which_path(self, name: str) -> str | None:
         which = self._which or shutil.which
         return which(name)
 
     def available(self) -> bool:
+        if self._mode is SandboxMode.DANGER_FULL_ACCESS and self._allow_danger_full_access:
+            return True
         return self._which_path(self._executable) is not None
 
     @property
@@ -339,7 +774,9 @@ class BwrapSandbox(SandboxBackend):
         self,
         bwrap: str,
         hardening: _BwrapHardening,
+        mode: SandboxMode | None = None,
     ) -> list[str]:
+        effective_mode = self._mode if mode is None else mode
         argv = [
             bwrap,
             "--die-with-parent",
@@ -360,7 +797,7 @@ class BwrapSandbox(SandboxBackend):
                 "/dev",
             ]
         )
-        if not self._allow_network:
+        if effective_mode is SandboxMode.READ_ONLY or not self._allow_network:
             argv.append("--unshare-net")
         if self._hide_home:
             argv.extend(["--tmpfs", "/home", "--tmpfs", "/root"])
@@ -502,6 +939,18 @@ class BwrapSandbox(SandboxBackend):
         """Fail-closed readiness probe with hardening flag fallback."""
         self.last_probe_error = None
         self._hardening_warnings = ()
+        if self._mode is SandboxMode.DANGER_FULL_ACCESS:
+            if not self._allow_danger_full_access:
+                self.last_probe_error = (
+                    "danger-full-access requires explicit opt-in (allow_danger_full_access=True)"
+                )
+                return False
+            # Explicit danger-full-access runs outside bwrap; no sandbox probe is needed.
+            self._selected_hardening = _DEFAULT_HARDENING
+            if self._ready_override is not None and not self._ready_override:
+                self.last_probe_error = "sandbox probe override is false"
+                return False
+            return True
         if self._ready_override is not None:
             self._selected_hardening = _DEFAULT_HARDENING
             if not self._ready_override:
@@ -540,13 +989,27 @@ class BwrapSandbox(SandboxBackend):
         return self._which_path("bash") or "/bin/bash"
 
     def build_command(self, request: SandboxCommand) -> list[str]:
-        bwrap = self._which_path(self._executable)
-        if bwrap is None:
-            raise SandboxUnavailableError(f"sandbox executable {self._executable!r} not found")
+        mode = self._effective_mode(request)
+        self._require_danger_allowed(mode)
         root = Path(request.root).expanduser().resolve()
         cwd = Path(request.cwd).expanduser().resolve()
         if cwd != root and root not in cwd.parents:
             raise ValueError(f"sandbox cwd {cwd} escapes root {root}")
+        bash = self._bash_path()
+        rlimit_prefix = self._rlimit_prefix(self._effective_rlimits(request))
+        if mode is SandboxMode.DANGER_FULL_ACCESS:
+            # Explicitly approved danger-full-access bypasses bwrap restrictions.
+            return [
+                *rlimit_prefix,
+                bash,
+                "--noprofile",
+                "--norc",
+                "-c",
+                request.command,
+            ]
+        bwrap = self._which_path(self._executable)
+        if bwrap is None:
+            raise SandboxUnavailableError(f"sandbox executable {self._executable!r} not found")
         argv: list[str] = [
             bwrap,
             "--die-with-parent",
@@ -567,7 +1030,7 @@ class BwrapSandbox(SandboxBackend):
                 "/dev",
             ]
         )
-        if not self._allow_network:
+        if mode is SandboxMode.READ_ONLY or not self._allow_network:
             argv.append("--unshare-net")
         if self._hide_home:
             # Hide home/root contents first; workspace root is re-bound below
@@ -576,15 +1039,17 @@ class BwrapSandbox(SandboxBackend):
         root_is_under_tmp = root == Path("/tmp") or Path("/tmp") in root.parents
         if self._tmpfs_tmp and not root_is_under_tmp:
             argv.extend(["--tmpfs", "/tmp"])
+        if mode is SandboxMode.READ_ONLY:
+            argv.extend(["--ro-bind", str(root), str(root)])
+        else:
+            argv.extend(["--bind", str(root), str(root)])
         argv.extend(
             [
-                "--bind",
-                str(root),
-                str(root),
                 "--chdir",
                 str(cwd),
                 "--",
-                self._bash_path(),
+                *rlimit_prefix,
+                bash,
                 "--noprofile",
                 "--norc",
                 "-c",
@@ -606,15 +1071,21 @@ class BwrapSandbox(SandboxBackend):
         """Spawn process group and stream output chunks to on_output(stream, text)."""
         if self._runner is not None:
             raise SandboxUnavailableError("custom sandbox runner does not support streaming")
-        if not self.available():
-            raise SandboxUnavailableError(f"sandbox executable {self._executable!r} not found")
-        if not self.probe():
-            raise SandboxUnavailableError(self.last_probe_error or "sandbox readiness probe failed")
+        mode = self._effective_mode(request)
+        self._require_danger_allowed(mode)
+        if mode is not SandboxMode.DANGER_FULL_ACCESS:
+            if not self.available():
+                raise SandboxUnavailableError(f"sandbox executable {self._executable!r} not found")
+            if not self.probe():
+                raise SandboxUnavailableError(
+                    self.last_probe_error or "sandbox readiness probe failed"
+                )
         argv = self.build_command(request)
+        spawn_cwd = request.cwd if mode is SandboxMode.DANGER_FULL_ACCESS else request.root
         try:
             proc = await asyncio.create_subprocess_exec(
                 *argv,
-                cwd=str(request.root),
+                cwd=str(spawn_cwd),
                 env=dict(request.env),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -679,14 +1150,20 @@ class BwrapSandbox(SandboxBackend):
         )
 
     async def run(self, request: SandboxCommand) -> SandboxResult:
-        if not self.available():
-            raise SandboxUnavailableError(f"sandbox executable {self._executable!r} not found")
-        if not self.probe():
-            raise SandboxUnavailableError(self.last_probe_error or "sandbox readiness probe failed")
+        mode = self._effective_mode(request)
+        self._require_danger_allowed(mode)
+        if mode is not SandboxMode.DANGER_FULL_ACCESS:
+            if not self.available():
+                raise SandboxUnavailableError(f"sandbox executable {self._executable!r} not found")
+            if not self.probe():
+                raise SandboxUnavailableError(
+                    self.last_probe_error or "sandbox readiness probe failed"
+                )
         argv = self.build_command(request)
         runner = self._runner or _run_subprocess
+        spawn_cwd = request.cwd if mode is SandboxMode.DANGER_FULL_ACCESS else request.root
         kwargs: dict[str, Any] = {
-            "cwd": Path(request.root),
+            "cwd": Path(spawn_cwd),
             "env": dict(request.env),
             "timeout_s": request.timeout_s,
             "max_output_bytes": request.max_output_bytes,
@@ -714,6 +1191,14 @@ SandboxUnavailable = SandboxUnavailableError
 __all__ = [
     "DEFAULT_MAX_OUTPUT_BYTES",
     "DEFAULT_MIN_ENV_KEYS",
+    "DEFAULT_RLIMITS",
+    "DEFAULT_RLIMIT_AS",
+    "DEFAULT_RLIMIT_AS_BYTES",
+    "DEFAULT_RLIMIT_CPU",
+    "DEFAULT_RLIMIT_CPU_S",
+    "DEFAULT_RLIMIT_NOFILE",
+    "DEFAULT_RLIMIT_NPROC",
+    "DEFAULT_SANDBOX_MODE",
     "DEFAULT_SANDBOX_TIMEOUT_S",
     "BubblewrapBackend",
     "BubblewrapSandbox",
@@ -721,11 +1206,19 @@ __all__ = [
     "BwrapSandbox",
     "SandboxBackend",
     "SandboxCommand",
+    "SandboxDangerFullAccessDeniedError",
+    "SandboxDangerFullAccessError",
     "SandboxExec",
+    "SandboxMode",
     "SandboxRequest",
     "SandboxResult",
+    "SandboxRlimits",
     "SandboxUnavailable",
     "SandboxUnavailableError",
+    "coerce_sandbox_mode",
+    "context_allows_danger_full_access",
+    "metadata_allows_danger_full_access",
     "minimal_sandbox_env",
+    "resolve_sandbox_mode",
     "scrubbed_env",
 ]
