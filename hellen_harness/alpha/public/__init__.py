@@ -83,6 +83,10 @@ from hellen_harness.alpha.public.orchestration import AgentStatus as AgentStatus
 from hellen_harness.alpha.public.orchestration import ReviewFinding as ReviewFinding
 from hellen_harness.alpha.public.orchestration import ReviewReport as ReviewReport
 from hellen_harness.alpha.public.orchestration import ReviewRequest as ReviewRequest
+from hellen_harness.alpha.public.participant_invoke import (
+    ParticipantInvocation as ParticipantInvocation,
+)
+from hellen_harness.alpha.public.participant_invoke import ParticipantInvoker as ParticipantInvoker
 from hellen_harness.alpha.public.policy import PolicyDecision as PolicyDecision
 from hellen_harness.alpha.public.policy import PolicySpec as PolicySpec
 from hellen_harness.alpha.public.roles import RoleSpec as RoleSpec
@@ -134,6 +138,8 @@ from hellen_harness.alpha.public.web import WebSearchItem as WebSearchItem
 from hellen_harness.alpha.public.web import WebSearchProvider as WebSearchProvider
 
 __all__ = [
+    "ParticipantInvoker",
+    "ParticipantInvocation",
     "ParticipantNotAgentError",
     "ParticipantDisabledError",
     "ParticipantNotFoundError",

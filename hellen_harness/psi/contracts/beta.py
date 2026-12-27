@@ -139,6 +139,18 @@ from hellen_harness.beta.public.models import ModelRegistry as ModelRegistry
 from hellen_harness.beta.public.models import ModelRegistryState as ModelRegistryState
 from hellen_harness.beta.public.models import RejectedModelPlugin as RejectedModelPlugin
 from hellen_harness.beta.public.models import discover_models as discover_models
+from hellen_harness.beta.public.participant_invoke import (
+    DEFAULT_PARTICIPANT_INVOKE_TIMEOUT_S as DEFAULT_PARTICIPANT_INVOKE_TIMEOUT_S,
+)
+from hellen_harness.beta.public.participant_invoke import (
+    PARTICIPANT_INVOKE_SCOPE as PARTICIPANT_INVOKE_SCOPE,
+)
+from hellen_harness.beta.public.participant_invoke import (
+    PARTICIPANT_INVOKE_TOOL_NAME as PARTICIPANT_INVOKE_TOOL_NAME,
+)
+from hellen_harness.beta.public.participant_invoke import (
+    ParticipantInvokeTool as ParticipantInvokeTool,
+)
 from hellen_harness.beta.public.profile_tools import (
     filter_tools_for_profile as filter_tools_for_profile,
 )
@@ -212,6 +224,8 @@ from hellen_harness.psi.contracts.alpha import DynOwner as DynOwner
 from hellen_harness.psi.contracts.alpha import InputStep as InputStep
 from hellen_harness.psi.contracts.alpha import Participant as Participant
 from hellen_harness.psi.contracts.alpha import ParticipantDisabledError as ParticipantDisabledError
+from hellen_harness.psi.contracts.alpha import ParticipantInvocation as ParticipantInvocation
+from hellen_harness.psi.contracts.alpha import ParticipantInvoker as ParticipantInvoker
 from hellen_harness.psi.contracts.alpha import ParticipantKind as ParticipantKind
 from hellen_harness.psi.contracts.alpha import ParticipantNotAgentError as ParticipantNotAgentError
 from hellen_harness.psi.contracts.alpha import ParticipantNotFoundError as ParticipantNotFoundError
@@ -225,6 +239,12 @@ from hellen_harness.psi.contracts.alpha import UserInputStatus as UserInputStatu
 from hellen_harness.psi.contracts.alpha import UserInputStep as UserInputStep
 
 __all__ = [
+    "DEFAULT_PARTICIPANT_INVOKE_TIMEOUT_S",
+    "PARTICIPANT_INVOKE_TOOL_NAME",
+    "PARTICIPANT_INVOKE_SCOPE",
+    "ParticipantInvokeTool",
+    "ParticipantInvoker",
+    "ParticipantInvocation",
     "ParticipantNotAgentError",
     "ParticipantDisabledError",
     "ParticipantNotFoundError",

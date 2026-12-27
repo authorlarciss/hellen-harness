@@ -6,6 +6,7 @@ import inspect
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from hellen_agora.psi.contracts.beta import ArchiveEngine, ArchiveTypeRegistry
 from hellen_agora.psi.contracts.delta import StorageAdapter
@@ -36,6 +37,7 @@ from hellen_harness.beta.public.orchestration import (
     DEFAULT_MAX_AGENT_DEPTH,
     AgentOrchestrator,
 )
+from hellen_harness.beta.public.participant_invoke import ParticipantInvokeTool
 from hellen_harness.beta.public.policy import PolicyEngine
 from hellen_harness.beta.public.range_summaries import RangeSummaryService
 from hellen_harness.beta.public.roles import RoleRepository
@@ -47,7 +49,13 @@ from hellen_harness.beta.public.tool_loop import DEFAULT_MAX_RESULT_TOKENS, Tool
 from hellen_harness.beta.public.tools import ToolAuditSink, ToolDispatcher, ToolRegistry
 from hellen_harness.beta.public.usage import UsageRepository
 from hellen_harness.delta.public import AgentResolver, IResponder, ISessionLeaseBackend
-from hellen_harness.psi.contracts.alpha import ImageBackend, IModelProvider, WebSearchProvider
+from hellen_harness.psi.contracts.alpha import (
+    ImageBackend,
+    IModelProvider,
+    ParticipantInvocation,
+    ParticipantInvoker,
+    WebSearchProvider,
+)
 from hellen_harness.psi.contracts.gamma import main as _cli_main
 from hellen_harness.psi.core import AgentRuntime
 
@@ -82,6 +90,8 @@ async def build_runtime(
     max_result_tokens: int | None = DEFAULT_MAX_RESULT_TOKENS,
     web_search_provider: WebSearchProvider | None = None,
     audit_sink: ToolAuditSink | None = None,
+    participant_invoker: ParticipantInvoker | Callable[[ParticipantInvocation], Any] | None = None,
+    participant_invoke_requires_approval: bool = True,
     clock: Callable[[], datetime] = _clock,
 ) -> AgentRuntime:
     """Собрать рантайм; схема ролей дополняется при первом запуске."""
@@ -130,6 +140,7 @@ async def build_runtime(
         or description_generator is not None
         or web_search_provider is not None
         or audit_sink is not None
+        or participant_invoker is not None
     )
 
     def _builtin_tools() -> list[object]:
@@ -150,6 +161,13 @@ async def build_runtime(
             builtins.extend(resolved_mcp_adapters)
         if browser_tool is not None:
             builtins.append(browser_tool)
+        if participant_invoker is not None:
+            builtins.append(
+                ParticipantInvokeTool(
+                    participant_invoker,
+                    requires_approval=participant_invoke_requires_approval,
+                )
+            )
         return builtins
 
     using_registry_override = (

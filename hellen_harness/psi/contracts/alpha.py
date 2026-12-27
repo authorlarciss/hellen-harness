@@ -178,8 +178,14 @@ from hellen_harness.alpha.public.model import is_builtin as is_builtin
 from hellen_harness.alpha.public.model import session_address as session_address
 from hellen_harness.alpha.public.model import summary_address as summary_address
 from hellen_harness.alpha.public.model import turn_address as turn_address
+from hellen_harness.alpha.public.participant_invoke import (
+    ParticipantInvocation as ParticipantInvocation,
+)
+from hellen_harness.alpha.public.participant_invoke import ParticipantInvoker as ParticipantInvoker
 
 __all__ = [
+    "ParticipantInvoker",
+    "ParticipantInvocation",
     "ParticipantNotAgentError",
     "ParticipantDisabledError",
     "ParticipantNotFoundError",
