@@ -15,6 +15,9 @@ from urllib.parse import urlsplit
 class FakeMcpHttpState:
     server_id: str = "fake-http"
     tools: list[dict[str, Any]] = field(default_factory=list)
+    resources: list[dict[str, Any]] = field(default_factory=list)
+    resource_templates: list[dict[str, Any]] = field(default_factory=list)
+    prompts: list[dict[str, Any]] = field(default_factory=list)
     instructions: str | None = "HTTP server instructions"
     server_info: dict[str, Any] = field(
         default_factory=lambda: {"name": "fake-http", "version": "1.0"}
@@ -27,6 +30,11 @@ class FakeMcpHttpState:
     cancelled: list[dict[str, Any]] = field(default_factory=list)
     deleted_sessions: list[str] = field(default_factory=list)
     lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+def _public_descriptor(item: dict[str, Any]) -> dict[str, Any]:
+    hidden = {"text", "blob", "contents", "slow", "callMode", "error"}
+    return {key: value for key, value in item.items() if key not in hidden}
 
 
 class _FakeHandler(BaseHTTPRequestHandler):
@@ -184,13 +192,21 @@ class _FakeHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "missing session"}, status=400)
             return
         if method == "initialize":
+            capabilities: dict[str, Any] = {"tools": {}}
+            if self.state.resources or self.state.resource_templates:
+                resources_cap: dict[str, Any] = {}
+                if self.state.resource_templates:
+                    resources_cap["templates"] = True
+                capabilities["resources"] = resources_cap
+            if self.state.prompts:
+                capabilities["prompts"] = {}
             self._respond(
                 {
                     "jsonrpc": "2.0",
                     "id": request_id,
                     "result": {
                         "protocolVersion": "2025-03-26",
-                        "capabilities": {"tools": {}},
+                        "capabilities": capabilities,
                         "serverInfo": self.state.server_info,
                         "instructions": self.state.instructions,
                     },
@@ -292,6 +308,188 @@ class _FakeHandler(BaseHTTPRequestHandler):
                 sse=mode == "sse",
             )
             return
+        if method == "resources/list":
+            self._respond(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "result": {
+                        "resources": [_public_descriptor(item) for item in self.state.resources]
+                    },
+                }
+            )
+            return
+        if method == "resources/templates/list":
+            if not self.state.resource_templates:
+                self._respond(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": request_id,
+                        "error": {
+                            "code": -32601,
+                            "message": "resources/templates/list not supported",
+                        },
+                    }
+                )
+                return
+            self._respond(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "result": {
+                        "resourceTemplates": [
+                            _public_descriptor(item) for item in self.state.resource_templates
+                        ]
+                    },
+                }
+            )
+            return
+        if method == "resources/read":
+            params = body.get("params") or {}
+            uri = params.get("uri")
+            item = next(
+                (
+                    entry
+                    for entry in self.state.resources
+                    if str(entry.get("uri")) == str(uri)
+                    or (
+                        entry.get("uriTemplate")
+                        and str(uri).startswith(str(entry.get("uriTemplate")).split("{")[0])
+                    )
+                ),
+                None,
+            )
+            if item is None:
+                self._respond(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": request_id,
+                        "error": {
+                            "code": -32002,
+                            "message": f"resource not found: {uri}",
+                        },
+                    }
+                )
+                return
+            mode = str(item.get("callMode", "echo"))
+            if mode == "slow" or item.get("slow"):
+                time.sleep(self.state.slow_delay_s)
+            if mode == "rpc_error" or item.get("error"):
+                self._respond(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": request_id,
+                        "error": {
+                            "code": -32000,
+                            "message": "resource rpc boom",
+                        },
+                    }
+                )
+                return
+            if isinstance(item.get("contents"), list):
+                contents = [dict(entry) for entry in item["contents"]]
+            else:
+                entry = {"uri": str(item.get("uri", ""))}
+                if item.get("mimeType"):
+                    entry["mimeType"] = item["mimeType"]
+                if item.get("text") is not None:
+                    entry["text"] = str(item["text"])
+                if item.get("blob") is not None:
+                    entry["blob"] = str(item["blob"])
+                contents = [entry]
+            self._respond(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "result": {"contents": contents},
+                }
+            )
+            return
+        if method == "prompts/list":
+            self._respond(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "result": {
+                        "prompts": [
+                            {
+                                key: value
+                                for key, value in item.items()
+                                if key not in {"messages", "text", "slow", "callMode", "error"}
+                            }
+                            for item in self.state.prompts
+                        ]
+                    },
+                }
+            )
+            return
+        if method == "prompts/get":
+            params = body.get("params") or {}
+            prompt_name = params.get("name")
+            arguments = params.get("arguments")
+            item = next(
+                (
+                    entry
+                    for entry in self.state.prompts
+                    if str(entry.get("name")) == str(prompt_name)
+                ),
+                None,
+            )
+            if item is None:
+                self._respond(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": request_id,
+                        "error": {
+                            "code": -32002,
+                            "message": f"prompt not found: {prompt_name}",
+                        },
+                    }
+                )
+                return
+            mode = str(item.get("callMode", "echo"))
+            if mode == "slow" or item.get("slow"):
+                time.sleep(self.state.slow_delay_s)
+            if mode == "rpc_error" or item.get("error"):
+                self._respond(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": request_id,
+                        "error": {
+                            "code": -32000,
+                            "message": "prompt rpc boom",
+                        },
+                    }
+                )
+                return
+            result: dict[str, Any] = {}
+            if item.get("description") is not None:
+                result["description"] = item["description"]
+            if isinstance(item.get("messages"), list):
+                result["messages"] = [dict(entry) for entry in item["messages"]]
+            else:
+                prompt_text_raw = item.get("text")
+                prompt_text = (
+                    prompt_text_raw
+                    if isinstance(prompt_text_raw, str)
+                    else f"prompt: {item.get('name')}"
+                )
+                if isinstance(arguments, dict) and arguments:
+                    prompt_text = f"{prompt_text} {json.dumps(arguments, sort_keys=True)}"
+                result["messages"] = [
+                    {
+                        "role": "user",
+                        "content": {"type": "text", "text": prompt_text},
+                    }
+                ]
+            self._respond(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "result": result,
+                }
+            )
+            return
         self._respond(
             {
                 "jsonrpc": "2.0",
@@ -339,6 +537,9 @@ class FakeMcpHttpServer(ThreadingHTTPServer):
 def start_fake_http_server(
     *,
     tools: list[dict[str, Any]] | None = None,
+    resources: list[dict[str, Any]] | None = None,
+    resource_templates: list[dict[str, Any]] | None = None,
+    prompts: list[dict[str, Any]] | None = None,
     instructions: str | None = "HTTP server instructions",
     server_info: dict[str, Any] | None = None,
     sse: bool = False,
@@ -347,6 +548,9 @@ def start_fake_http_server(
 ) -> FakeMcpHttpServer:
     state = FakeMcpHttpState(
         tools=list(tools or []),
+        resources=list(resources or []),
+        resource_templates=list(resource_templates or []),
+        prompts=list(prompts or []),
         instructions=instructions,
         server_info=server_info or {"name": "fake-http", "version": "1.0"},
         sse=sse,

@@ -115,13 +115,24 @@ from hellen_harness.beta.public.lsp import StdioLspClient as StdioLspClient
 from hellen_harness.beta.public.mcp import DEFAULT_MCP_TIMEOUT_S as DEFAULT_MCP_TIMEOUT_S
 from hellen_harness.beta.public.mcp import MCP_PROTOCOL_VERSION as MCP_PROTOCOL_VERSION
 from hellen_harness.beta.public.mcp import McpClient as McpClient
+from hellen_harness.beta.public.mcp import MCPContentTool as MCPContentTool
+from hellen_harness.beta.public.mcp import McpContentTool as McpContentTool
 from hellen_harness.beta.public.mcp import McpError as McpError
 from hellen_harness.beta.public.mcp import MCPHttpClient as MCPHttpClient
 from hellen_harness.beta.public.mcp import McpHttpClient as McpHttpClient
 from hellen_harness.beta.public.mcp import McpHttpError as McpHttpError
 from hellen_harness.beta.public.mcp import McpNameCollisionError as McpNameCollisionError
 from hellen_harness.beta.public.mcp import McpNameError as McpNameError
+from hellen_harness.beta.public.mcp import McpPrompt as McpPrompt
+from hellen_harness.beta.public.mcp import McpPromptArgument as McpPromptArgument
+from hellen_harness.beta.public.mcp import McpPromptGetResult as McpPromptGetResult
+from hellen_harness.beta.public.mcp import McpPromptMessage as McpPromptMessage
+from hellen_harness.beta.public.mcp import McpPromptResult as McpPromptResult
 from hellen_harness.beta.public.mcp import McpProtocolError as McpProtocolError
+from hellen_harness.beta.public.mcp import McpResource as McpResource
+from hellen_harness.beta.public.mcp import McpResourceContent as McpResourceContent
+from hellen_harness.beta.public.mcp import McpResourceReadResult as McpResourceReadResult
+from hellen_harness.beta.public.mcp import McpResourceTemplate as McpResourceTemplate
 from hellen_harness.beta.public.mcp import McpRpcError as McpRpcError
 from hellen_harness.beta.public.mcp import McpServer as McpServer
 from hellen_harness.beta.public.mcp import MCPServerConfig as MCPServerConfig
@@ -291,6 +302,17 @@ from hellen_harness.psi.contracts.alpha import WaitOutcome as WaitOutcome
 from hellen_harness.psi.contracts.alpha import WaitResult as WaitResult
 
 __all__ = [
+    "MCPContentTool",
+    "McpContentTool",
+    "McpResourceTemplate",
+    "McpResourceReadResult",
+    "McpResourceContent",
+    "McpResource",
+    "McpPromptResult",
+    "McpPromptMessage",
+    "McpPromptGetResult",
+    "McpPromptArgument",
+    "McpPrompt",
     "WaitResult",
     "WaitOutcome",
     "AgentWaitResult",
