@@ -125,6 +125,9 @@ from hellen_harness.beta.public.mcp import DEFAULT_MCP_TIMEOUT_S as DEFAULT_MCP_
 from hellen_harness.beta.public.mcp import MCP_PROTOCOL_VERSION as MCP_PROTOCOL_VERSION
 from hellen_harness.beta.public.mcp import McpClient as McpClient
 from hellen_harness.beta.public.mcp import McpError as McpError
+from hellen_harness.beta.public.mcp import MCPHttpClient as MCPHttpClient
+from hellen_harness.beta.public.mcp import McpHttpClient as McpHttpClient
+from hellen_harness.beta.public.mcp import McpHttpError as McpHttpError
 from hellen_harness.beta.public.mcp import McpNameCollisionError as McpNameCollisionError
 from hellen_harness.beta.public.mcp import McpNameError as McpNameError
 from hellen_harness.beta.public.mcp import McpProtocolError as McpProtocolError
@@ -139,6 +142,7 @@ from hellen_harness.beta.public.mcp import McpTimeoutError as McpTimeoutError
 from hellen_harness.beta.public.mcp import MCPToolAdapter as MCPToolAdapter
 from hellen_harness.beta.public.mcp import McpToolAdapter as McpToolAdapter
 from hellen_harness.beta.public.mcp import McpToolInfo as McpToolInfo
+from hellen_harness.beta.public.mcp import McpTransportClient as McpTransportClient
 from hellen_harness.beta.public.mcp import McpUnavailableError as McpUnavailableError
 from hellen_harness.beta.public.mcp import normalize_mcp_name as normalize_mcp_name
 from hellen_harness.beta.public.mcp import normalize_mcp_segment as normalize_mcp_segment
@@ -255,6 +259,10 @@ from hellen_harness.psi.contracts.alpha import UserInputStatus as UserInputStatu
 from hellen_harness.psi.contracts.alpha import UserInputStep as UserInputStep
 
 __all__ = [
+    "McpTransportClient",
+    "McpHttpError",
+    "MCPHttpClient",
+    "McpHttpClient",
     "KIND_COMPACTION_CHECKPOINT",
     "COMPACTION_CHECKPOINT_AXES",
     "COMPACTION_AXES",

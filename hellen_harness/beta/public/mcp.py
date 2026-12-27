@@ -11,10 +11,12 @@ import os
 import re
 import shlex
 import signal
+import ssl
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from hellen_harness.psi.contracts.alpha import (
     ToolCall,
@@ -44,6 +46,14 @@ class McpUnavailableError(McpError):
 
 class McpTimeoutError(McpError):
     error_code = "timeout"
+
+
+class McpHttpError(McpError):
+    """Non-2xx HTTP response or redirect failure."""
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class McpProtocolError(McpError):
@@ -77,8 +87,102 @@ class McpNameError(McpError):
     pass
 
 
+_SENSITIVE_KEYS = frozenset(
+    {
+        "authorization",
+        "proxy-authorization",
+        "cookie",
+        "set-cookie",
+        "token",
+        "bearer_token",
+        "bearer",
+        "api_key",
+        "apikey",
+        "secret",
+        "password",
+        "credential",
+        "credentials",
+        "api-key",
+        "x-api-key",
+        "x-auth-token",
+        "auth_token",
+        "access_token",
+        "refresh_token",
+        "secret_token",
+    }
+)
+_HTTP_TRANSPORTS = frozenset({"http", "https"})
+_TRANSPORT_ALIASES = {
+    "stdio": "stdio",
+    "http": "http",
+    "https": "https",
+    "streamable-http": "http",
+    "streamable_http": "http",
+    "streamablehttp": "http",
+    "streamable-https": "https",
+    "streamable_https": "https",
+}
+
+
+def _validate_header_pair(name: str, value: str) -> tuple[str, str]:
+    if not isinstance(name, str) or not isinstance(value, str):
+        raise ValueError("MCP headers must map strings to strings")
+    if not name.strip() or any(ch in name for ch in "\r\n\x00") or ":" in name:
+        raise ValueError(f"MCP header name is invalid: {name!r}")
+    if any(ch in value for ch in "\r\n\x00"):
+        raise ValueError(f"MCP header value for {name!r} is invalid")
+    return name, value
+
+
+def _sanitize_url(url: str | None) -> str | None:
+    if url is None:
+        return None
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return "<invalid-url>"
+    host = parsed.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    netloc = host
+    if parsed.port is not None:
+        netloc = f"{netloc}:{parsed.port}"
+    query = "<redacted>" if parsed.query else ""
+    return urlunsplit((parsed.scheme, netloc, parsed.path or "/", query, ""))
+
+
+def _redact_text(value: str, secrets: Iterable[str] = ()) -> str:
+    redacted = value
+    for secret in sorted({item for item in secrets if item}, key=len, reverse=True):
+        redacted = redacted.replace(secret, "<redacted>")
+    return redacted
+
+
+def _redact_mapping(
+    value: Any,
+    secrets: Iterable[str] = (),
+) -> Any:
+    secret_list = tuple(item for item in secrets if item)
+    if isinstance(value, Mapping):
+        result: dict[str, Any] = {}
+        for key, item in value.items():
+            key_text = str(key)
+            if key_text.lower() in _SENSITIVE_KEYS:
+                result[key_text] = "<redacted>"
+            else:
+                result[key_text] = _redact_mapping(item, secret_list)
+        return result
+    if isinstance(value, list):
+        return [_redact_mapping(item, secret_list) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_redact_mapping(item, secret_list) for item in value)
+    if isinstance(value, str):
+        return _redact_text(value, secret_list)
+    return value
+
+
 class McpServerConfig:
-    """Явно зарегистрированный stdio MCP server."""
+    """Явно зарегистрированный MCP server: stdio process или HTTP endpoint."""
 
     def __init__(
         self,
@@ -94,16 +198,63 @@ class McpServerConfig:
         trusted: bool = False,
         timeout_s: float = DEFAULT_MCP_TIMEOUT_S,
         protocol_version: str | None = None,
+        transport: str | None = None,
+        url: str | None = None,
+        headers: Mapping[str, str] | None = None,
+        bearer_token: str | None = None,
+        max_redirects: int = 5,
     ) -> None:
         raw_id = server_id if server_id is not None else (name if name is not None else id)
         if not isinstance(raw_id, str) or not raw_id.strip():
             raise ValueError("MCP server_id must be non-empty")
-        if command is None:
-            raise ValueError("MCP server command is required")
-        argv = shlex.split(command) if isinstance(command, str) else [str(part) for part in command]
-        argv.extend(str(part) for part in args)
-        if not argv or not argv[0]:
-            raise ValueError("MCP server command must be non-empty")
+        normalized_transport: str
+        if transport is None and command is not None and url is not None:
+            raise ValueError("MCP url requires http(s) transport; pass command or url, not both")
+        if transport is None:
+            if url is not None:
+                scheme = urlsplit(url).scheme.lower() if isinstance(url, str) else ""
+                normalized_transport = scheme if scheme in _HTTP_TRANSPORTS else "http"
+            else:
+                normalized_transport = "stdio"
+        else:
+            if not isinstance(transport, str) or not transport.strip():
+                raise ValueError("MCP transport must be non-empty")
+            normalized_transport = _TRANSPORT_ALIASES.get(
+                transport.strip().lower(),
+                transport.strip().lower(),
+            )
+            if normalized_transport not in {"stdio", "http", "https"}:
+                raise ValueError(f"unsupported MCP transport: {transport!r}")
+        argv: list[str] = []
+        if normalized_transport == "stdio":
+            if url is not None:
+                raise ValueError("MCP url requires http(s) transport")
+            if command is None:
+                raise ValueError("MCP server command is required for stdio")
+            argv = (
+                shlex.split(command)
+                if isinstance(command, str)
+                else [str(part) for part in command]
+            )
+            argv.extend(str(part) for part in args)
+            if not argv or not argv[0]:
+                raise ValueError("MCP server command must be non-empty")
+        if normalized_transport in _HTTP_TRANSPORTS:
+            if not isinstance(url, str) or not url.strip():
+                raise ValueError("MCP HTTP server url is required")
+            if any(ch in url for ch in "\r\n\x00") or any(ch.isspace() for ch in url):
+                raise ValueError("MCP url must not contain control characters")
+            try:
+                parsed_url = urlsplit(url)
+            except ValueError as error:
+                raise ValueError(f"invalid MCP url: {url!r}") from error
+            scheme = parsed_url.scheme.lower()
+            if scheme not in _HTTP_TRANSPORTS or not parsed_url.netloc:
+                raise ValueError("MCP url must be absolute http(s) URL")
+            if normalized_transport == "https" and scheme != "https":
+                raise ValueError("https MCP transport requires https URL")
+            if normalized_transport == "http" and scheme == "https":
+                normalized_transport = "https"
         if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)) or timeout_s <= 0:
             raise ValueError("MCP timeout_s must be positive")
         if env is not None and not isinstance(env, Mapping):
@@ -112,7 +263,24 @@ class McpServerConfig:
             raise ValueError("MCP allowed must be bool or None")
         if not isinstance(trusted, bool):
             raise ValueError("MCP trusted must be bool")
+        if headers is not None and not isinstance(headers, Mapping):
+            raise ValueError("MCP headers must be an object")
+        cleaned_headers: dict[str, str] = {}
+        for key, value in (headers or {}).items():
+            clean_name, clean_value = _validate_header_pair(str(key), str(value))
+            cleaned_headers[clean_name] = clean_value
+        if bearer_token is not None:
+            if not isinstance(bearer_token, str) or not bearer_token.strip():
+                raise ValueError("MCP bearer_token must be non-empty or None")
+            if any(ch in bearer_token for ch in "\r\n\x00"):
+                raise ValueError("MCP bearer_token contains invalid characters")
+        if isinstance(max_redirects, bool) or not isinstance(max_redirects, int):
+            raise ValueError("MCP max_redirects must be an integer")
+        if max_redirects < 0 or max_redirects > 20:
+            raise ValueError("MCP max_redirects must be between 0 and 20")
         self.server_id = raw_id
+        self.transport = normalized_transport
+        self.url = None if normalized_transport == "stdio" else str(url)
         self.command = tuple(argv)
         self.args = tuple(str(part) for part in args)
         self.env = {str(k): str(v) for k, v in (env or {}).items()}
@@ -121,6 +289,9 @@ class McpServerConfig:
         self.trusted = trusted
         self.timeout_s = float(timeout_s)
         self.protocol_version = protocol_version or MCP_PROTOCOL_VERSION
+        self.headers = cleaned_headers
+        self.bearer_token = bearer_token
+        self.max_redirects = max_redirects
 
     @property
     def name(self) -> str:
@@ -129,6 +300,18 @@ class McpServerConfig:
     @property
     def id(self) -> str:
         return self.server_id
+
+    @property
+    def is_http(self) -> bool:
+        return self.transport in _HTTP_TRANSPORTS
+
+    @property
+    def is_stdio(self) -> bool:
+        return self.transport == "stdio"
+
+    @property
+    def safe_url(self) -> str | None:
+        return _sanitize_url(self.url)
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any]) -> McpServerConfig:
@@ -142,9 +325,23 @@ class McpServerConfig:
             trusted=bool(data.get("trusted", False)),
             timeout_s=float(data.get("timeout_s", DEFAULT_MCP_TIMEOUT_S)),
             protocol_version=data.get("protocol_version", data.get("protocolVersion")),
+            transport=data.get("transport", data.get("type")),
+            url=data.get("url", data.get("endpoint")),
+            headers=data.get("headers"),
+            bearer_token=data.get(
+                "bearer_token",
+                data.get("bearer", data.get("auth_token", data.get("token"))),
+            ),
+            max_redirects=int(data.get("max_redirects", 5)),
         )
 
     def __repr__(self) -> str:
+        if self.is_http:
+            return (
+                f"McpServerConfig(server_id={self.server_id!r}, transport={self.transport!r}, "
+                f"url={self.safe_url!r}, allowed={self.allowed!r}, trusted={self.trusted!r}, "
+                "headers=<redacted>, bearer_token=<redacted>)"
+            )
         return (
             f"McpServerConfig(server_id={self.server_id!r}, command={self.command!r}, "
             f"allowed={self.allowed!r}, trusted={self.trusted!r})"
@@ -702,6 +899,890 @@ def _normalize_tool_output(raw: Mapping[str, Any]) -> ToolResult:
     return ToolResult(ok=True, status=ToolResultStatus.OK, output=output)
 
 
+_NO_MATCH = object()
+
+
+class _HttpBodyReader:
+    def __init__(
+        self,
+        reader: asyncio.StreamReader,
+        headers: Mapping[str, str],
+        *,
+        max_bytes: int = 8 * 1024 * 1024,
+    ) -> None:
+        self._reader = reader
+        self._max_bytes = max_bytes
+        self._total = 0
+        self._done = False
+        self._chunked = "chunked" in headers.get("transfer-encoding", "").lower()
+        self._remaining: int | None = None
+        self._chunk_remaining = 0
+        if not self._chunked and "content-length" in headers:
+            try:
+                remaining = int(headers["content-length"])
+            except ValueError as error:
+                raise McpProtocolError("MCP HTTP content-length is invalid") from error
+            if remaining < 0:
+                raise McpProtocolError("MCP HTTP content-length is invalid")
+            self._remaining = remaining
+
+    async def read_some(self) -> bytes:
+        if self._done:
+            return b""
+        if self._chunked:
+            if self._chunk_remaining == 0:
+                line = await self._reader.readline()
+                if not line:
+                    self._done = True
+                    return b""
+                size_text = line.strip().split(b";", 1)[0]
+                try:
+                    size = int(size_text, 16)
+                except ValueError as error:
+                    raise McpProtocolError("MCP HTTP chunk size is invalid") from error
+                if size == 0:
+                    while True:
+                        trailer = await self._reader.readline()
+                        if not trailer or trailer in {b"\r\n", b"\n"}:
+                            break
+                    self._done = True
+                    return b""
+                if self._total + size > self._max_bytes:
+                    raise McpProtocolError("MCP HTTP response body too large")
+                self._chunk_remaining = size
+            data = await self._reader.readexactly(self._chunk_remaining)
+            self._chunk_remaining = 0
+            crlf = await self._reader.readexactly(2)
+            if crlf != b"\r\n":
+                raise McpProtocolError("MCP HTTP chunk terminator is invalid")
+        elif self._remaining is not None:
+            if self._remaining == 0:
+                self._done = True
+                return b""
+            data = await self._reader.read(min(self._remaining, 65536))
+            if not data:
+                raise McpUnavailableError("MCP HTTP response body truncated")
+            self._remaining -= len(data)
+            if self._remaining == 0:
+                self._done = True
+        else:
+            data = await self._reader.read(65536)
+            if not data:
+                self._done = True
+                return b""
+        self._total += len(data)
+        if self._total > self._max_bytes:
+            raise McpProtocolError("MCP HTTP response body too large")
+        return data
+
+    async def read_all(self) -> bytes:
+        chunks: list[bytes] = []
+        while True:
+            chunk = await self.read_some()
+            if not chunk:
+                break
+            chunks.append(chunk)
+        return b"".join(chunks)
+
+
+class McpHttpClient:
+    """MCP Streamable HTTP client: JSON-RPC POST + optional SSE responses."""
+
+    def __init__(
+        self,
+        config_or_url: McpServerConfig | Mapping[str, Any] | str | None = None,
+        *,
+        url: str | None = None,
+        headers: Mapping[str, str] | None = None,
+        bearer_token: str | None = None,
+        timeout_s: float = DEFAULT_MCP_TIMEOUT_S,
+        protocol_version: str | None = None,
+        server_id: str = "mcp",
+        max_redirects: int | None = None,
+    ) -> None:
+        if isinstance(config_or_url, McpServerConfig):
+            self.config = config_or_url
+        elif isinstance(config_or_url, Mapping):
+            self.config = McpServerConfig.from_mapping(config_or_url)
+        elif isinstance(config_or_url, str) or url is not None:
+            raw_url = config_or_url if isinstance(config_or_url, str) else url
+            self.config = McpServerConfig(
+                server_id=server_id,
+                transport=None,
+                url=raw_url,
+                headers=headers,
+                bearer_token=bearer_token,
+                timeout_s=timeout_s,
+                protocol_version=protocol_version,
+                max_redirects=5 if max_redirects is None else max_redirects,
+            )
+        else:
+            raise ValueError("McpHttpClient requires config or url")
+        if not self.config.is_http:
+            raise ValueError("McpHttpClient requires http(s) server config")
+        self.timeout_s = float(
+            timeout_s if timeout_s != DEFAULT_MCP_TIMEOUT_S else self.config.timeout_s
+        )
+        self.protocol_version = protocol_version or self.config.protocol_version
+        self.max_redirects = self.config.max_redirects if max_redirects is None else max_redirects
+        self._closed = False
+        self._failed = False
+        self._started = False
+        self.initialized = False
+        self.server_info: dict[str, Any] = {}
+        self.server_capabilities: dict[str, Any] = {}
+        self.instructions: str | None = None
+        self.notifications: list[dict[str, Any]] = []
+        self.cancelled_requests: list[int] = []
+        self.stderr_tail: list[str] = []
+        self._last_error: BaseException | None = None
+        self._next_id = 0
+        self._session_id: str | None = None
+        self._active_writers: set[asyncio.StreamWriter] = set()
+
+    @property
+    def process(self) -> asyncio.subprocess.Process | None:
+        return None
+
+    @property
+    def pid(self) -> int | None:
+        return None
+
+    @property
+    def closed(self) -> bool:
+        return self._closed or self._failed
+
+    @property
+    def failed(self) -> bool:
+        return self._failed
+
+    @property
+    def is_running(self) -> bool:
+        return self._started and not self.closed
+
+    @property
+    def last_error(self) -> BaseException | None:
+        return self._last_error
+
+    @property
+    def session_id(self) -> str | None:
+        return self._session_id
+
+    def _secrets(self) -> tuple[str, ...]:
+        values = [self.config.bearer_token or ""]
+        values.extend(self.config.headers.values())
+        return tuple(item for item in values if item)
+
+    async def start(self) -> None:
+        if self.closed:
+            raise McpUnavailableError("MCP client is closed")
+        self._started = True
+
+    async def _open_writer(
+        self,
+        url: str,
+    ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        parsed = urlsplit(url)
+        host = parsed.hostname
+        if not host:
+            raise McpProtocolError("MCP HTTP URL has no host")
+        port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+        ssl_context = ssl.create_default_context() if parsed.scheme.lower() == "https" else None
+        try:
+            return await asyncio.open_connection(
+                host,
+                port,
+                ssl=ssl_context,
+                server_hostname=host if ssl_context is not None else None,
+            )
+        except OSError as error:
+            raise McpUnavailableError(
+                f"MCP HTTP connect failed for {self.config.safe_url}: "
+                f"{_redact_text(str(error), self._secrets())}"
+            ) from error
+
+    async def _close_writer(self, writer: asyncio.StreamWriter) -> None:
+        self._active_writers.discard(writer)
+        with contextlib.suppress(Exception):
+            writer.close()
+            await writer.wait_closed()
+
+    async def _close_active_writers(self) -> None:
+        writers = list(self._active_writers)
+        self._active_writers.clear()
+        for writer in writers:
+            with contextlib.suppress(Exception):
+                writer.close()
+                await writer.wait_closed()
+
+    def _headers_for_request(
+        self,
+        method: str,
+        *,
+        include_secrets: bool = True,
+    ) -> dict[str, str]:
+        headers: dict[str, str] = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "User-Agent": "hellen-harness-mcp/1.0",
+        }
+        protected = {
+            "content-type",
+            "accept",
+            "user-agent",
+            "content-length",
+            "host",
+            "connection",
+            "transfer-encoding",
+        }
+        for name, value in self.config.headers.items():
+            lower = name.lower()
+            if not include_secrets or lower in protected:
+                continue
+            existing_key = next(
+                (key for key in headers if key.lower() == lower),
+                None,
+            )
+            if existing_key is not None:
+                del headers[existing_key]
+            headers[name] = value
+        if self.config.bearer_token is not None and include_secrets:
+            existing = next(
+                (key for key in headers if key.lower() == "authorization"),
+                None,
+            )
+            if existing is not None:
+                del headers[existing]
+            headers["Authorization"] = f"Bearer {self.config.bearer_token}"
+        if self._session_id is not None and include_secrets:
+            headers["Mcp-Session-Id"] = self._session_id
+        if self.initialized and method != "initialize":
+            headers["MCP-Protocol-Version"] = self.protocol_version
+        return headers
+
+    def _consume_rpc_message(
+        self,
+        message: Any,
+        request_id: int | None,
+        method: str,
+    ) -> tuple[bool, Any]:
+        if not isinstance(message, Mapping):
+            raise McpProtocolError("MCP HTTP message must be an object")
+        if (
+            request_id is not None
+            and message.get("id") == request_id
+            and ("result" in message or "error" in message)
+        ):
+            if "error" in message:
+                error_obj = message.get("error")
+                if isinstance(error_obj, Mapping):
+                    raise McpRpcError(
+                        _redact_text(
+                            str(error_obj.get("message", "MCP RPC error")),
+                            self._secrets(),
+                        ),
+                        code=(
+                            error_obj.get("code")
+                            if isinstance(error_obj.get("code"), int)
+                            else None
+                        ),
+                        data=_redact_mapping(
+                            error_obj.get("data"),
+                            self._secrets(),
+                        ),
+                        method=method,
+                    )
+                raise McpProtocolError("MCP error must be object")
+            return True, message.get("result")
+        if "method" in message and "id" not in message:
+            self.notifications.append(dict(message))
+        return False, None
+
+    def _parse_jsonrpc_body(
+        self,
+        raw: bytes,
+        request_id: int,
+        method: str,
+    ) -> Any:
+        try:
+            decoded = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise McpProtocolError(f"MCP HTTP sent invalid JSON: {error}") from error
+        messages = decoded if isinstance(decoded, list) else [decoded]
+        for message in messages:
+            matched, result = self._consume_rpc_message(message, request_id, method)
+            if matched:
+                return result
+        raise McpProtocolError(f"MCP HTTP response for request {request_id} not found")
+
+    async def _read_sse_response(
+        self,
+        reader: asyncio.StreamReader,
+        headers: Mapping[str, str],
+        request_id: int,
+        method: str,
+    ) -> Any:
+        body = _HttpBodyReader(reader, headers)
+        buffer = bytearray()
+        data_lines: list[str] = []
+        found = False
+        result: Any = None
+
+        def process_event() -> None:
+            nonlocal found, result
+            if not data_lines:
+                return
+            payload = "\n".join(data_lines)
+            data_lines.clear()
+            if not payload.strip() or payload.strip() == "[DONE]":
+                return
+            try:
+                decoded = json.loads(payload)
+            except json.JSONDecodeError as error:
+                raise McpProtocolError(f"MCP SSE sent invalid JSON: {error}") from error
+            messages = decoded if isinstance(decoded, list) else [decoded]
+            for message in messages:
+                matched, message_result = self._consume_rpc_message(
+                    message,
+                    request_id,
+                    method,
+                )
+                if matched:
+                    found = True
+                    result = message_result
+                    return
+
+        while not found:
+            chunk = await body.read_some()
+            if not chunk:
+                break
+            buffer.extend(chunk)
+            while not found:
+                newline_index = buffer.find(b"\n")
+                if newline_index < 0:
+                    break
+                line = bytes(buffer[:newline_index]).rstrip(b"\r")
+                del buffer[: newline_index + 1]
+                if not line:
+                    process_event()
+                elif line.startswith(b":"):
+                    continue
+                elif line.startswith(b"data:"):
+                    value = line[5:]
+                    if value.startswith(b" "):
+                        value = value[1:]
+                    data_lines.append(value.decode("utf-8", "replace"))
+                elif line.startswith((b"event:", b"id:", b"retry:")):
+                    continue
+        if not found and data_lines:
+            process_event()
+        if not found:
+            raise McpProtocolError("MCP SSE stream ended without JSON-RPC response")
+        return result
+
+    def _build_http_request(
+        self,
+        url: str,
+        body: bytes,
+        method: str,
+        *,
+        include_secrets: bool = True,
+    ) -> bytes:
+        parsed = urlsplit(url)
+        host = parsed.hostname or ""
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        port = parsed.port
+        default_port = 443 if parsed.scheme.lower() == "https" else 80
+        host_header = host if port in (None, default_port) else f"{host}:{port}"
+        path = parsed.path or "/"
+        if parsed.query:
+            path = f"{path}?{parsed.query}"
+        headers = self._headers_for_request(method, include_secrets=include_secrets)
+        headers["Host"] = host_header
+        headers["Content-Length"] = str(len(body))
+        headers["Connection"] = "close"
+        lines = [
+            f"POST {path} HTTP/1.1",
+            *(f"{name}: {value}" for name, value in headers.items()),
+            "",
+            "",
+        ]
+        return "\r\n".join(lines).encode("latin-1") + body
+
+    async def _exchange(
+        self,
+        payload: Mapping[str, Any] | None,
+        *,
+        request_id: int | None,
+        method: str,
+        expect_response: bool,
+    ) -> Any:
+        body = (
+            b""
+            if payload is None
+            else json.dumps(
+                payload,
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        )
+        current_url = self.config.url
+        assert current_url is not None
+        current_origin = urlsplit(current_url)
+        redirect_count = 0
+        include_secrets = True
+        while True:
+            writer: asyncio.StreamWriter | None = None
+            try:
+                reader, writer = await self._open_writer(current_url)
+                self._active_writers.add(writer)
+                request_bytes = self._build_http_request(
+                    current_url,
+                    body,
+                    method,
+                    include_secrets=include_secrets,
+                )
+                writer.write(request_bytes)
+                await writer.drain()
+                status_line = await reader.readline()
+                if not status_line:
+                    raise McpUnavailableError("MCP HTTP connection closed")
+                try:
+                    status_text = status_line.decode("latin-1").strip()
+                    _version, status_code_text, *reason_parts = status_text.split()
+                    status_code = int(status_code_text)
+                    reason = " ".join(reason_parts)
+                except (ValueError, IndexError) as error:
+                    raise McpProtocolError("MCP HTTP invalid status line") from error
+                response_headers: dict[str, str] = {}
+                while True:
+                    line = await reader.readline()
+                    if not line:
+                        raise McpProtocolError("MCP HTTP headers truncated")
+                    if line in {b"\r\n", b"\n"}:
+                        break
+                    header_text = line.decode("latin-1").strip()
+                    if ":" not in header_text:
+                        continue
+                    name, value = header_text.split(":", 1)
+                    key = name.strip().lower()
+                    clean_value = value.strip()
+                    if key in response_headers:
+                        response_headers[key] = response_headers[key] + ", " + clean_value
+                    else:
+                        response_headers[key] = clean_value
+                session_header = response_headers.get("mcp-session-id")
+                if session_header and session_header.strip():
+                    self._session_id = session_header.strip()
+                if status_code in {301, 302, 303, 307, 308}:
+                    location = response_headers.get("location")
+                    if not location:
+                        raise McpHttpError(
+                            f"MCP HTTP {status_code} redirect without Location",
+                            status_code=status_code,
+                        )
+                    redirect_count += 1
+                    if redirect_count > self.max_redirects:
+                        raise McpHttpError(
+                            f"MCP HTTP redirect limit exceeded ({self.max_redirects})",
+                            status_code=status_code,
+                        )
+                    next_url = urljoin(current_url, location)
+                    parsed_next = urlsplit(next_url)
+                    if parsed_next.scheme.lower() not in _HTTP_TRANSPORTS or not parsed_next.netloc:
+                        raise McpHttpError(
+                            "MCP HTTP redirect target is not http(s)",
+                            status_code=status_code,
+                        )
+                    if (
+                        current_origin.scheme.lower() == "https"
+                        and parsed_next.scheme.lower() == "http"
+                    ):
+                        raise McpHttpError(
+                            "MCP HTTP redirect downgrades https to http",
+                            status_code=status_code,
+                        )
+                    if (
+                        parsed_next.hostname != current_origin.hostname
+                        or parsed_next.port != current_origin.port
+                        or parsed_next.scheme.lower() != current_origin.scheme.lower()
+                    ):
+                        include_secrets = False
+                    current_url = next_url
+                    current_origin = parsed_next
+                    continue
+                if not 200 <= status_code < 300:
+                    body_text = ""
+                    with contextlib.suppress(Exception):
+                        raw_error_body = await _HttpBodyReader(
+                            reader,
+                            response_headers,
+                        ).read_all()
+                        body_text = _redact_text(
+                            raw_error_body.decode("utf-8", "replace")[:500],
+                            self._secrets(),
+                        )
+                    message = f"MCP HTTP {status_code} {reason}".strip()
+                    if body_text:
+                        message = f"{message}: {body_text}"
+                    raise McpHttpError(message, status_code=status_code)
+                if not expect_response:
+                    if (
+                        "content-length" in response_headers
+                        or "chunked" in response_headers.get("transfer-encoding", "").lower()
+                    ):
+                        with contextlib.suppress(Exception):
+                            await _HttpBodyReader(reader, response_headers).read_all()
+                    return None
+                content_type = response_headers.get("content-type", "").lower()
+                if "text/event-stream" in content_type:
+                    assert request_id is not None
+                    return await self._read_sse_response(
+                        reader,
+                        response_headers,
+                        request_id,
+                        method,
+                    )
+                raw_body = await _HttpBodyReader(
+                    reader,
+                    response_headers,
+                ).read_all()
+                if status_code == 204 or not raw_body.strip():
+                    raise McpProtocolError("MCP HTTP response body is empty")
+                if not raw_body.lstrip().startswith((b"{", b"[")):
+                    raise McpProtocolError("MCP HTTP response is not JSON")
+                assert request_id is not None
+                return self._parse_jsonrpc_body(raw_body, request_id, method)
+            except (McpError, asyncio.CancelledError):
+                raise
+            except (OSError, asyncio.IncompleteReadError) as error:
+                raise McpUnavailableError(
+                    f"MCP HTTP transport failed: {_redact_text(str(error), self._secrets())}"
+                ) from error
+            finally:
+                if writer is not None:
+                    await self._close_writer(writer)
+
+    async def request(
+        self,
+        method: str,
+        params: Mapping[str, Any] | None = None,
+        *,
+        timeout_s: float | None = None,
+    ) -> Any:
+        if self.closed:
+            raise McpUnavailableError("MCP client is closed")
+        await self.start()
+        self._next_id += 1
+        request_id = self._next_id
+        payload: dict[str, Any] = {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": method,
+        }
+        if params is not None:
+            payload["params"] = dict(params)
+        effective_timeout = self.timeout_s if timeout_s is None else timeout_s
+        try:
+            return await asyncio.wait_for(
+                self._exchange(
+                    payload,
+                    request_id=request_id,
+                    method=method,
+                    expect_response=True,
+                ),
+                timeout=effective_timeout,
+            )
+        except TimeoutError as error:
+            self.cancelled_requests.append(request_id)
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(
+                    self._exchange(
+                        {
+                            "jsonrpc": "2.0",
+                            "method": "notifications/cancelled",
+                            "params": {
+                                "requestId": request_id,
+                                "reason": "timeout",
+                            },
+                        },
+                        request_id=None,
+                        method="notifications/cancelled",
+                        expect_response=False,
+                    ),
+                    timeout=0.25,
+                )
+            timeout_error = McpTimeoutError(
+                f"MCP request {method!r} timed out after {effective_timeout}s"
+            )
+            await self._abort(timeout_error)
+            raise timeout_error from error
+        except asyncio.CancelledError:
+            self.cancelled_requests.append(request_id)
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(
+                    self._exchange(
+                        {
+                            "jsonrpc": "2.0",
+                            "method": "notifications/cancelled",
+                            "params": {
+                                "requestId": request_id,
+                                "reason": "cancelled",
+                            },
+                        },
+                        request_id=None,
+                        method="notifications/cancelled",
+                        expect_response=False,
+                    ),
+                    timeout=0.25,
+                )
+            await self._abort(McpUnavailableError("MCP request cancelled; client closed"))
+            raise
+
+    async def notify(
+        self,
+        method: str,
+        params: Mapping[str, Any] | None = None,
+    ) -> None:
+        if self.closed:
+            raise McpUnavailableError("MCP client is closed")
+        await self.start()
+        payload: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            payload["params"] = dict(params)
+        try:
+            await asyncio.wait_for(
+                self._exchange(
+                    payload,
+                    request_id=None,
+                    method=method,
+                    expect_response=False,
+                ),
+                timeout=self.timeout_s,
+            )
+        except TimeoutError as error:
+            timeout_error = McpTimeoutError(
+                f"MCP request {method!r} timed out after {self.timeout_s}s"
+            )
+            await self._abort(timeout_error)
+            raise timeout_error from error
+
+    async def cancel(
+        self,
+        request_id: int | None = None,
+        *,
+        reason: str = "cancelled",
+    ) -> None:
+        if self.closed:
+            raise McpUnavailableError("MCP client is closed")
+        await self.start()
+        if request_id is not None:
+            self.cancelled_requests.append(request_id)
+        payload: dict[str, Any] = {
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": {"reason": reason},
+        }
+        if request_id is not None:
+            payload["params"] = {
+                "requestId": request_id,
+                "reason": reason,
+            }
+        await asyncio.wait_for(
+            self._exchange(
+                payload,
+                request_id=None,
+                method="notifications/cancelled",
+                expect_response=False,
+            ),
+            timeout=self.timeout_s,
+        )
+
+    async def initialize(self, *, timeout_s: float | None = None) -> dict[str, Any]:
+        result = await self.request(
+            "initialize",
+            {
+                "protocolVersion": self.protocol_version,
+                "capabilities": {},
+                "clientInfo": {"name": "hellen-harness", "version": "1.0"},
+            },
+            timeout_s=timeout_s,
+        )
+        if not isinstance(result, Mapping):
+            raise McpProtocolError("initialize result must be object")
+        info = result.get("serverInfo")
+        caps = result.get("capabilities")
+        self.server_info = dict(info) if isinstance(info, Mapping) else {}
+        self.server_capabilities = dict(caps) if isinstance(caps, Mapping) else {}
+        instructions = result.get("instructions")
+        self.instructions = instructions if isinstance(instructions, str) else None
+        self.initialized = True
+        try:
+            await self.notify("notifications/initialized", {})
+        except Exception:
+            self.initialized = False
+            raise
+        return dict(result)
+
+    async def list_tools(self, *, timeout_s: float | None = None) -> list[dict[str, Any]]:
+        if not self.initialized:
+            await self.initialize(timeout_s=timeout_s)
+        tools: list[dict[str, Any]] = []
+        cursor: str | None = None
+        for _ in range(100):
+            params = {} if cursor is None else {"cursor": cursor}
+            result = await self.request("tools/list", params, timeout_s=timeout_s)
+            if not isinstance(result, Mapping):
+                raise McpProtocolError("tools/list result must be object")
+            raw_tools = result.get("tools", [])
+            if not isinstance(raw_tools, list):
+                raise McpProtocolError("tools/list tools must be array")
+            for item in raw_tools:
+                if not isinstance(item, Mapping):
+                    raise McpProtocolError("MCP tool descriptor must be object")
+                tools.append(dict(item))
+            next_cursor = result.get("nextCursor")
+            if not isinstance(next_cursor, str) or not next_cursor:
+                break
+            cursor = next_cursor
+        else:
+            raise McpProtocolError("MCP tools/list pagination limit exceeded")
+        return tools
+
+    async def call_tool(
+        self,
+        name: str,
+        arguments: Mapping[str, Any] | None = None,
+        *,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        if not self.initialized:
+            await self.initialize(timeout_s=timeout_s)
+        result = await self.request(
+            "tools/call",
+            {"name": name, "arguments": dict(arguments or {})},
+            timeout_s=timeout_s,
+        )
+        if not isinstance(result, Mapping):
+            raise McpProtocolError("tools/call result must be object")
+        return dict(result)
+
+    async def _terminate_session(self) -> None:
+        if self._session_id is None or self.config.url is None:
+            return
+        parsed = urlsplit(self.config.url)
+        host = parsed.hostname or ""
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        port = parsed.port
+        default_port = 443 if parsed.scheme.lower() == "https" else 80
+        host_header = host if port in (None, default_port) else f"{host}:{port}"
+        path = parsed.path or "/"
+        if parsed.query:
+            path = f"{path}?{parsed.query}"
+        headers = self._headers_for_request("DELETE")
+        headers["Host"] = host_header
+        headers["Content-Length"] = "0"
+        headers["Connection"] = "close"
+        request_bytes = "\r\n".join(
+            [
+                f"DELETE {path} HTTP/1.1",
+                *(f"{name}: {value}" for name, value in headers.items()),
+                "",
+                "",
+            ]
+        ).encode("latin-1")
+        writer: asyncio.StreamWriter | None = None
+        try:
+            reader, writer = await self._open_writer(self.config.url)
+            self._active_writers.add(writer)
+            writer.write(request_bytes)
+            await writer.drain()
+            await reader.readline()
+        finally:
+            if writer is not None:
+                await self._close_writer(writer)
+
+    async def _abort(self, error: BaseException) -> None:
+        if self._last_error is None:
+            self._last_error = error
+        self._failed = True
+        self._closed = True
+        self._started = False
+        self.initialized = False
+        await self._close_active_writers()
+
+    async def close(self) -> None:
+        session_id = self._session_id
+        was_initialized = self.initialized
+        was_failed = self._failed
+        self._closed = True
+        self._started = False
+        self.initialized = False
+        await self._close_active_writers()
+        if session_id is not None and was_initialized and not was_failed:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(self._terminate_session(), timeout=0.5)
+        self._session_id = None
+
+    async def restart(self) -> None:
+        self._closed = False
+        self._failed = False
+        self._started = False
+        self.initialized = False
+        self._last_error = None
+        self._next_id = 0
+        self._session_id = None
+        self.notifications.clear()
+        self.cancelled_requests.clear()
+        self.server_info = {}
+        self.server_capabilities = {}
+        self.instructions = None
+        await self.start()
+        await self.initialize()
+
+    aclose = close
+    stop = close
+    terminate = close
+
+    async def __aenter__(self) -> McpHttpClient:
+        await self.start()
+        return self
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        await self.close()
+
+
+MCPHttpClient = McpHttpClient
+McpTransportClient = McpStdioClient | McpHttpClient
+
+
+def _config_secrets(config: McpServerConfig) -> tuple[str, ...]:
+    values = [config.bearer_token or ""]
+    values.extend(config.headers.values())
+    return tuple(item for item in values if item)
+
+
+def _collect_sensitive_values(value: Any) -> tuple[str, ...]:
+    collected: list[str] = []
+
+    def visit(item: Any) -> None:
+        if isinstance(item, Mapping):
+            for key, nested in item.items():
+                if str(key).lower() in _SENSITIVE_KEYS:
+                    if isinstance(nested, str) and nested:
+                        collected.append(nested)
+                else:
+                    visit(nested)
+        elif isinstance(item, list | tuple):
+            for nested in item:
+                visit(nested)
+
+    visit(value)
+    return tuple(collected)
+
+
 class McpToolAdapter:
     """Обнаружение и вызов MCP tools с namespace `mcp.<server>.<tool>`."""
 
@@ -713,10 +1794,10 @@ class McpToolAdapter:
         *,
         allowed_servers: Iterable[str] | None = None,
         allowlist: Iterable[str] | None = None,
-        client_factory: Callable[[McpServerConfig], McpStdioClient] | None = None,
+        client_factory: Callable[[McpServerConfig], McpTransportClient] | None = None,
         timeout_s: float | None = None,
         protocol_version: str | None = None,
-        client: McpStdioClient | None = None,
+        client: McpTransportClient | None = None,
     ) -> None:
         self._servers: list[McpServerConfig] = []
         if isinstance(servers, McpServerConfig):
@@ -731,7 +1812,7 @@ class McpToolAdapter:
                     self._servers.append(McpServerConfig.from_mapping(item))
                 else:
                     raise ValueError("MCP servers must be McpServerConfig or mapping")
-        self._direct_client: McpStdioClient | None
+        self._direct_client: McpTransportClient | None
         if client is not None:
             if self._servers:
                 raise ValueError("pass servers or client, not both")
@@ -752,15 +1833,22 @@ class McpToolAdapter:
             raise ValueError("pass allowed_servers or allowlist, not both")
         raw_allowed = allowed_servers if allowed_servers is not None else allowlist
         self._allowed_servers = None if raw_allowed is None else set(raw_allowed)
-        self._client_factory = client_factory or (
-            lambda config: McpStdioClient(config, protocol_version=protocol_version)
-        )
+        if client_factory is not None:
+            self._client_factory = client_factory
+        else:
+
+            def default_client_factory(config: McpServerConfig) -> McpTransportClient:
+                if config.is_http:
+                    return McpHttpClient(config, protocol_version=protocol_version)
+                return McpStdioClient(config, protocol_version=protocol_version)
+
+            self._client_factory = default_client_factory
         self._timeout_s = None if timeout_s is None else float(timeout_s)
         self._protocol_version = protocol_version or MCP_PROTOCOL_VERSION
-        self._clients: dict[str, McpStdioClient] = {}
+        self._clients: dict[str, McpTransportClient] = {}
         self._specs: tuple[ToolSpec, ...] = ()
         self._manifest: ToolManifest | None = None
-        self._dispatch: dict[str, tuple[McpStdioClient, str, float]] = {}
+        self._dispatch: dict[str, tuple[McpTransportClient, str, float]] = {}
         self._tool_infos: tuple[McpToolInfo, ...] = ()
         self._tool_timeouts: dict[str, float] = {}
         self.server_instructions: dict[str, str | None] = {}
@@ -790,7 +1878,7 @@ class McpToolAdapter:
         return dict(self.server_instructions)
 
     @property
-    def clients(self) -> tuple[McpStdioClient, ...]:
+    def clients(self) -> tuple[McpTransportClient, ...]:
         return tuple(self._clients.values())
 
     def _timeout_for(self, config: McpServerConfig) -> float:
@@ -811,10 +1899,11 @@ class McpToolAdapter:
                 raise McpServerNotAllowedError(
                     f"MCP server {config.server_id!r} is not allowlisted"
                 )
-        clients: dict[str, McpStdioClient] = {}
-        raw_tools: list[tuple[McpServerConfig, McpStdioClient, Mapping[str, Any]]] = []
+        clients: dict[str, McpTransportClient] = {}
+        raw_tools: list[tuple[McpServerConfig, McpTransportClient, Mapping[str, Any]]] = []
         instructions: dict[str, str | None] = {}
         infos: dict[str, dict[str, Any]] = {}
+        raw_infos: dict[str, dict[str, Any]] = {}
         try:
             for config in self._servers:
                 if self._direct_client is not None:
@@ -827,9 +1916,16 @@ class McpToolAdapter:
                 clients[config.server_id] = client
                 server_timeout = self._timeout_for(config)
                 init_result = await client.initialize(timeout_s=server_timeout)
-                instructions[config.server_id] = client.instructions
                 info = init_result.get("serverInfo")
-                infos[config.server_id] = dict(info) if isinstance(info, Mapping) else {}
+                raw_info = dict(info) if isinstance(info, Mapping) else {}
+                raw_infos[config.server_id] = raw_info
+                server_secrets = _config_secrets(config) + _collect_sensitive_values(raw_info)
+                instructions[config.server_id] = (
+                    _redact_text(client.instructions, server_secrets)
+                    if client.instructions is not None
+                    else None
+                )
+                infos[config.server_id] = dict(_redact_mapping(raw_info, server_secrets))
                 tools = await client.list_tools(timeout_s=server_timeout)
                 for descriptor in tools:
                     raw_tools.append((config, client, descriptor))
@@ -874,7 +1970,14 @@ class McpToolAdapter:
             }
             for config, _client, raw_descriptor in raw_tools:
                 tools_by_server[config.server_id].append(raw_descriptor)
-            tool_segments: list[tuple[McpServerConfig, McpStdioClient, Mapping[str, Any], str]] = []
+            tool_segments: list[
+                tuple[
+                    McpServerConfig,
+                    McpTransportClient,
+                    Mapping[str, Any],
+                    str,
+                ]
+            ] = []
             for config in self._servers:
                 descriptors = tools_by_server[config.server_id]
                 base_groups: dict[str, list[str]] = {}
@@ -911,7 +2014,7 @@ class McpToolAdapter:
                     tool_segments.append((config, client, descriptor_item, raw_name))
             # Build specs with deterministic collision suffixes.
             specs: list[ToolSpec] = []
-            dispatch: dict[str, tuple[McpStdioClient, str, float]] = {}
+            dispatch: dict[str, tuple[McpTransportClient, str, float]] = {}
             tool_infos: list[McpToolInfo] = []
             for config, client, tool_descriptor, raw_name in tool_segments:
                 base = normalize_mcp_segment(raw_name, label="tool")
@@ -951,10 +2054,19 @@ class McpToolAdapter:
                     if isinstance(description, str) and description.strip()
                     else f"MCP tool {config.server_id}/{raw_name}"
                 )
+                secrets = (
+                    _config_secrets(config)
+                    + _collect_sensitive_values(raw_infos.get(config.server_id, {}))
+                    + _collect_sensitive_values(annotations)
+                )
+                description_text = _redact_text(description_text, secrets)
+                annotations = _redact_mapping(annotations, secrets)
                 server_seg = server_base[config.server_id]
                 metadata = {
                     "mcp": True,
                     "untrusted": True,
+                    "transport": config.transport,
+                    "url": config.safe_url if config.is_http else None,
                     "original_server": config.server_id,
                     "original_tool": raw_name,
                     "server": server_seg,
@@ -1001,7 +2113,7 @@ class McpToolAdapter:
         self.server_info = infos
         self._manifest = ToolManifest(
             name="mcp",
-            description="MCP stdio tools (untrusted external servers)",
+            description="MCP tools (untrusted external stdio/HTTP servers)",
             tools=tuple(specs),
         )
         self._discovered = True
@@ -1101,6 +2213,10 @@ def normalize_mcp_name(
 
 
 __all__ = [
+    "McpTransportClient",
+    "McpHttpError",
+    "McpHttpClient",
+    "MCPHttpClient",
     "DEFAULT_MCP_TIMEOUT_S",
     "MCP_NAME_MAX_LENGTH",
     "MCP_PROTOCOL_VERSION",
