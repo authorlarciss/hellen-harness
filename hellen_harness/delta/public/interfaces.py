@@ -319,7 +319,13 @@ class IAgentRuntime(Protocol):
     ) -> AsyncIterator[StreamEvent]: ...
 
     async def edit(
-        self, session_id: SessionId, turn_id: TurnId, text: str, *, actor: Actor = Actor.USER
+        self,
+        session_id: SessionId,
+        turn_id: TurnId,
+        text: str,
+        *,
+        actor: Actor = Actor.USER,
+        approval_id: str | None = None,
     ) -> ChatResult: ...
 
     async def regenerate(
@@ -328,6 +334,7 @@ class IAgentRuntime(Protocol):
         turn_id: TurnId,
         *,
         actor: Actor = Actor.USER,
+        approval_id: str | None = None,
         participant_id: str | None = None,
         target_participant_id: str | None = None,
         exchange_id: str | None = None,

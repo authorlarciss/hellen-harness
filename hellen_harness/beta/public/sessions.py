@@ -464,6 +464,8 @@ class SessionService:
         settings: ContextSettings,
         summaries: tuple[Summary, ...],
         client_id: ClientId,
+        actor: Actor = Actor.USER,
+        approval_id: str | None = None,
         role_identity: AgentRole | None = None,
         profile_arg: SessionProfile | None = None,
         participant_id: str | None = None,
@@ -473,7 +475,13 @@ class SessionService:
         sender_participant_id: str | None = None,
         target_participant_id: str | None = None,
         exchange_id: str | None = None,
-    ) -> tuple[Turn, str]:
+    ) -> tuple[
+        Turn,
+        str,
+        Any,
+        tuple[ToolStep, ...],
+        ToolLoopResult | None,
+    ]:
         prompt = assemble_prompt(
             session,
             role,
@@ -503,16 +511,58 @@ class SessionService:
             BlobRefBlock(blob_ref=ref) for ref in user_turn.attachments
         )
         effective_profile = session.profile or profile_from_entity(role)
-        request = ChatRequest(
-            session=session,
-            user_turn=user_turn,
-            role=role,
-            history=history,
-            prompt=prompt,
-            blocks=request_blocks,
-            profile=effective_profile,
-        )
-        reply = await self._responder.respond(request)
+        tool_loop_result: ToolLoopResult | None = None
+        raw_steps: tuple[Any, ...] = ()
+        if self._tool_loop is not None:
+            request = ChatRequest(
+                session=session,
+                user_turn=user_turn,
+                role=role,
+                history=history,
+                prompt=prompt,
+                blocks=request_blocks,
+                tools=filter_tools_for_profile(
+                    tuple(self._tool_loop.dispatcher.registry.tools),
+                    effective_profile,
+                ),
+                approval_id=approval_id,
+                profile=effective_profile,
+            )
+            tool_loop_result = await self._tool_loop.run(
+                request,
+                ToolContext(
+                    actor=actor,
+                    scopes=_role_scopes(role),
+                    session_id=session.id,
+                    cwd=session.cwd,
+                    role=session.role,
+                    project=session.project,
+                    context_mode=session.context_mode,
+                    approval_id=approval_id,
+                    allowed_tools=(
+                        frozenset(effective_profile.tools) if effective_profile.tools else None
+                    ),
+                    profile=effective_profile,
+                ),
+            )
+            if tool_loop_result.reply is None:
+                raise ResponderError("tool loop returned no final reply")
+            reply = tool_loop_result.reply
+            usage = tool_loop_result.usage
+            raw_steps = tool_loop_result.steps
+        else:
+            request = ChatRequest(
+                session=session,
+                user_turn=user_turn,
+                role=role,
+                history=history,
+                prompt=prompt,
+                blocks=request_blocks,
+                approval_id=approval_id,
+                profile=effective_profile,
+            )
+            reply = await self._responder.respond(request)
+            usage = reply.usage
         agent_turn = await self._log.append_turn(
             session.id,
             author=TurnAuthor.AGENT,
@@ -527,9 +577,20 @@ class SessionService:
             target_participant_id=target_participant_id,
             exchange_id=exchange_id,
         )
-        if reply.usage is not None:
-            await self._usage.record(session.id, agent_turn.id, reply.usage)
-        return agent_turn, frame
+        tool_steps: tuple[ToolStep, ...] = ()
+        if raw_steps:
+            appended_steps = await self._log.append_steps(
+                session.id,
+                agent_turn.id,
+                raw_steps,
+                client_id=client_id,
+                now=self._clock(),
+                exchange_id=exchange_id,
+            )
+            tool_steps = tuple(step for step in appended_steps if isinstance(step, ToolStep))
+        if usage is not None:
+            await self._usage.record(session.id, agent_turn.id, usage)
+        return agent_turn, frame, usage, tool_steps, tool_loop_result
 
     async def edit_user(
         self,
@@ -538,6 +599,7 @@ class SessionService:
         text: str,
         *,
         actor: Actor = Actor.USER,
+        approval_id: str | None = None,
     ) -> ChatResult:
         session = await self.session(session_id)
         records = await self._log.read(session_id)
@@ -573,7 +635,7 @@ class SessionService:
                 parent_id=target.parent_id,
                 attachments=target.attachments,
             )
-            agent_turn, frame = await self._generate(
+            agent_turn, frame, usage, tool_steps, tool_loop_result = await self._generate(
                 session,
                 role,
                 history,
@@ -584,9 +646,18 @@ class SessionService:
                 settings=settings,
                 summaries=summaries,
                 client_id=client_id,
+                actor=actor,
+                approval_id=approval_id,
             )
             await self._line_state.set(session_id, agent_turn.id)
-        return ChatResult(user_turn=new_user, agent_turn=agent_turn, frame_id=frame)
+        return ChatResult(
+            user_turn=new_user,
+            agent_turn=agent_turn,
+            frame_id=frame,
+            usage=usage,
+            tool_steps=tool_steps,
+            tool_loop=tool_loop_result,
+        )
 
     async def regenerate(
         self,
@@ -594,6 +665,7 @@ class SessionService:
         turn_id: TurnId,
         *,
         actor: Actor = Actor.USER,
+        approval_id: str | None = None,
         participant_id: str | None = None,
         target_participant_id: str | None = None,
         exchange_id: str | None = None,
@@ -651,7 +723,13 @@ class SessionService:
 
         client_id = new_client_id()
         async with self._lease_keeper(session_id, client_id):
-            agent_turn, frame = await self._generate(
+            (
+                agent_turn,
+                frame,
+                usage,
+                tool_steps,
+                tool_loop_result,
+            ) = await self._generate(
                 run_session if is_participant else session,
                 role,
                 history,
@@ -662,6 +740,8 @@ class SessionService:
                 settings=settings,
                 summaries=summaries,
                 client_id=client_id,
+                actor=actor,
+                approval_id=approval_id,
                 role_identity=selection.role_identity,
                 profile_arg=selection.profile_arg,
                 participant_id=(
@@ -681,7 +761,14 @@ class SessionService:
                 exchange_id=resolved_exchange if is_participant else None,
             )
             await self._line_state.set(session_id, agent_turn.id)
-        return ChatResult(user_turn=user_turn, agent_turn=agent_turn, frame_id=frame)
+        return ChatResult(
+            user_turn=user_turn,
+            agent_turn=agent_turn,
+            frame_id=frame,
+            usage=usage,
+            tool_steps=tool_steps,
+            tool_loop=tool_loop_result,
+        )
 
     async def send(
         self,

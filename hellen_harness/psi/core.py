@@ -226,8 +226,15 @@ class AgentRuntime:
         text: str,
         *,
         actor: Actor = Actor.USER,
+        approval_id: str | None = None,
     ) -> ChatResult:
-        return await self.sessions.edit_user(session_id, turn_id, text, actor=actor)
+        return await self.sessions.edit_user(
+            session_id,
+            turn_id,
+            text,
+            actor=actor,
+            approval_id=approval_id,
+        )
 
     async def regenerate(
         self,
@@ -235,6 +242,7 @@ class AgentRuntime:
         turn_id: TurnId,
         *,
         actor: Actor = Actor.USER,
+        approval_id: str | None = None,
         participant_id: str | None = None,
         target_participant_id: str | None = None,
         exchange_id: str | None = None,
@@ -243,6 +251,7 @@ class AgentRuntime:
             session_id,
             turn_id,
             actor=actor,
+            approval_id=approval_id,
             participant_id=participant_id,
             target_participant_id=target_participant_id,
             exchange_id=exchange_id,
