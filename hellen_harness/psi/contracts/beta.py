@@ -277,9 +277,11 @@ from hellen_harness.beta.public.tool_quota import ToolQuotaDecision as ToolQuota
 from hellen_harness.beta.public.tool_quota import ToolQuotaLease as ToolQuotaLease
 from hellen_harness.beta.public.tool_quota import ToolQuotaPolicy as ToolQuotaPolicy
 from hellen_harness.beta.public.tool_schema import ToolValidationError as ToolValidationError
+from hellen_harness.beta.public.tool_schema import validate_json_schema as validate_json_schema
 from hellen_harness.beta.public.tool_schema import (
     validate_tool_arguments as validate_tool_arguments,
 )
+from hellen_harness.beta.public.tool_schema import validate_tool_output as validate_tool_output
 from hellen_harness.beta.public.tools import (
     AUDIT_UNAVAILABLE_ERROR_CODE as AUDIT_UNAVAILABLE_ERROR_CODE,
 )
@@ -520,7 +522,9 @@ __all__ = [
     "WebSearchError",
     "WebSearchTool",
     "ToolValidationError",
+    "validate_json_schema",
     "validate_tool_arguments",
+    "validate_tool_output",
     "ToolDescriptionAuditEvent",
     "ToolDescriptionGenerator",
     "build_description_prompt",

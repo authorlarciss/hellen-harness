@@ -30,7 +30,11 @@ from hellen_harness.beta.public.redaction import redact_audit_input
 from hellen_harness.beta.public.sandbox import SandboxBackend
 from hellen_harness.beta.public.shell_jobs import ShellJobsTool
 from hellen_harness.beta.public.tool_quota import ToolQuotaDecision, ToolQuotaPolicy
-from hellen_harness.beta.public.tool_schema import ToolValidationError, validate_tool_arguments
+from hellen_harness.beta.public.tool_schema import (
+    ToolValidationError,
+    validate_tool_arguments,
+    validate_tool_output,
+)
 from hellen_harness.psi.contracts.alpha import (
     TOOL_CONTRACT,
     TOOL_ENTRY_GROUP,
@@ -172,6 +176,7 @@ def _manifest_from_spec(spec: ToolSpec) -> ToolManifest:
         description_required=spec.description_required,
         destructive=spec.destructive,
         metadata=spec.metadata,
+        output_schema=spec.output_schema,
     )
 
 
@@ -188,6 +193,7 @@ def _manifest_from_mapping(data: Mapping[str, Any]) -> ToolManifest:
         "description_required",
         "destructive",
         "metadata",
+        "output_schema",
         "requires_contract",
         "tools",
         "version",
@@ -1239,6 +1245,39 @@ class ToolDispatcher:
                 )
             )
             return result
+
+        if result.ok and spec.output_schema is not None:
+            try:
+                validate_tool_output(spec.output_schema, result.output)
+            except ToolValidationError as error:
+                message = f"invalid output for tool {call.name!r}: {error}"
+                result = ToolResult(
+                    call_id=call.id,
+                    name=call.name,
+                    ok=False,
+                    error=message,
+                    status=ToolResultStatus.UNKNOWN,
+                    error_code="invalid_output",
+                )
+                await self._emit(
+                    ToolAuditEvent(
+                        call_id=call.id,
+                        tool=call.name,
+                        actor=ctx.actor,
+                        decision=ToolAuditDecision.ERROR,
+                        reason="invalid output",
+                        input_hash=input_hash,
+                        input_redacted=input_redacted,
+                        error=message,
+                        error_code=result.error_code,
+                        status=result.status,
+                        grant_id=grant_id,
+                        grant_used=grant_used,
+                        auto_approved_by=auto_approved_by,
+                        at=self._clock(),
+                    )
+                )
+                return result
 
         await self._emit(
             ToolAuditEvent(

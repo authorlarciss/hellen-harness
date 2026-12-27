@@ -51,6 +51,14 @@ def _validate_schema(schema: Mapping[str, Any]) -> dict[str, Any]:
     return dict(schema)
 
 
+def _validate_output_schema(schema: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    if schema is None:
+        return None
+    if not isinstance(schema, Mapping):
+        raise ValueError("tool output_schema must be an object or None")
+    return dict(schema)
+
+
 class ToolRisk(StrEnum):
     """Класс риска инструмента."""
 
@@ -75,12 +83,14 @@ class ToolSpec:
     description_required: bool = False
     destructive: bool = False
     metadata: dict[str, Any] = field(default_factory=dict)
+    output_schema: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         _validate_name(self.name, what="tool")
         if not isinstance(self.description, str) or not self.description.strip():
             raise ValueError("tool description must be non-empty")
         object.__setattr__(self, "input_schema", _validate_schema(self.input_schema))
+        object.__setattr__(self, "output_schema", _validate_output_schema(self.output_schema))
         if not isinstance(self.risk, ToolRisk):
             object.__setattr__(self, "risk", ToolRisk(self.risk))
         if not isinstance(self.requires_approval, bool):
@@ -130,6 +140,7 @@ class ToolManifest:
     requires_contract: str = TOOL_CONTRACT_RANGE
     tools: tuple[ToolSpec, ...] = ()
     version: str = "1"
+    output_schema: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         _validate_name(self.name, what="tool manifest")
@@ -138,6 +149,7 @@ class ToolManifest:
         if not isinstance(self.metadata, Mapping):
             raise ValueError("tool metadata must be an object")
         object.__setattr__(self, "metadata", dict(self.metadata))
+        object.__setattr__(self, "output_schema", _validate_output_schema(self.output_schema))
         if not isinstance(self.version, str) or not self.version.strip():
             raise ValueError("tool version must be non-empty")
         tools = tuple(self.tools)
@@ -165,12 +177,14 @@ class ToolManifest:
             description_required=self.description_required,
             destructive=self.destructive,
             metadata=self.metadata,
+            output_schema=self.output_schema,
         )
         object.__setattr__(self, "description", spec.description)
         object.__setattr__(self, "input_schema", spec.input_schema)
         object.__setattr__(self, "risk", spec.risk)
         object.__setattr__(self, "scopes", spec.scopes)
         object.__setattr__(self, "timeout_s", spec.timeout_s)
+        object.__setattr__(self, "output_schema", spec.output_schema)
 
     @property
     def specs(self) -> tuple[ToolSpec, ...]:
@@ -190,6 +204,7 @@ class ToolManifest:
                 description_required=self.description_required,
                 destructive=self.destructive,
                 metadata=self.metadata,
+                output_schema=self.output_schema,
             ),
         )
 
