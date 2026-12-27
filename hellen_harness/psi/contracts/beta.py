@@ -285,10 +285,17 @@ from hellen_harness.beta.public.tool_schema import validate_tool_output as valid
 from hellen_harness.beta.public.tools import (
     AUDIT_UNAVAILABLE_ERROR_CODE as AUDIT_UNAVAILABLE_ERROR_CODE,
 )
+from hellen_harness.beta.public.tools import (
+    DEFAULT_IDEMPOTENCY_MAX_ENTRIES as DEFAULT_IDEMPOTENCY_MAX_ENTRIES,
+)
+from hellen_harness.beta.public.tools import DEFAULT_IDEMPOTENCY_TTL_S as DEFAULT_IDEMPOTENCY_TTL_S
 from hellen_harness.beta.public.tools import TOOL_AUDIT_DEGRADED_KEY as TOOL_AUDIT_DEGRADED_KEY
 from hellen_harness.beta.public.tools import TOOL_AUDIT_UNAVAILABLE as TOOL_AUDIT_UNAVAILABLE
 from hellen_harness.beta.public.tools import (
     TOOL_AUDIT_UNAVAILABLE_ERROR_CODE as TOOL_AUDIT_UNAVAILABLE_ERROR_CODE,
+)
+from hellen_harness.beta.public.tools import (
+    TOOL_IDEMPOTENT_REPLAY_KEY as TOOL_IDEMPOTENT_REPLAY_KEY,
 )
 from hellen_harness.beta.public.tools import EntryPointLike as EntryPointLike
 from hellen_harness.beta.public.tools import RejectedToolPlugin as RejectedToolPlugin
@@ -297,6 +304,8 @@ from hellen_harness.beta.public.tools import ToolApprovalLike as ToolApprovalLik
 from hellen_harness.beta.public.tools import ToolAuditSink as ToolAuditSink
 from hellen_harness.beta.public.tools import ToolDispatcher as ToolDispatcher
 from hellen_harness.beta.public.tools import ToolHandler as ToolHandler
+from hellen_harness.beta.public.tools import ToolIdempotencyCache as ToolIdempotencyCache
+from hellen_harness.beta.public.tools import ToolIdempotencyEntry as ToolIdempotencyEntry
 from hellen_harness.beta.public.tools import ToolPolicy as ToolPolicy
 from hellen_harness.beta.public.tools import ToolPolicyLike as ToolPolicyLike
 from hellen_harness.beta.public.tools import ToolRegistration as ToolRegistration
@@ -347,6 +356,11 @@ from hellen_harness.psi.contracts.alpha import WaitOutcome as WaitOutcome
 from hellen_harness.psi.contracts.alpha import WaitResult as WaitResult
 
 __all__ = [
+    "DEFAULT_IDEMPOTENCY_MAX_ENTRIES",
+    "DEFAULT_IDEMPOTENCY_TTL_S",
+    "TOOL_IDEMPOTENT_REPLAY_KEY",
+    "ToolIdempotencyCache",
+    "ToolIdempotencyEntry",
     "AUDIT_UNAVAILABLE_ERROR_CODE",
     "TOOL_AUDIT_DEGRADED_KEY",
     "TOOL_AUDIT_UNAVAILABLE",

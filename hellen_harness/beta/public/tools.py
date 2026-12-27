@@ -6,6 +6,9 @@ import asyncio
 import hashlib
 import inspect
 import json
+import math
+import time
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -505,6 +508,197 @@ class _AuditUnavailableError(Exception):
     """Internal signal: fail-closed audit sink rejected a dangerous action."""
 
 
+TOOL_IDEMPOTENT_REPLAY_KEY = "idempotent_replay"
+DEFAULT_IDEMPOTENCY_TTL_S = 300.0
+DEFAULT_IDEMPOTENCY_MAX_ENTRIES = 1024
+
+
+@dataclass(frozen=True, slots=True)
+class ToolIdempotencyEntry:
+    """Кэшированный успешный результат idempotent tool call."""
+
+    key: str
+    tool: str
+    result: ToolResult
+    stored_at: float
+    expires_at: float | None
+
+    def expired(self, now: float) -> bool:
+        return self.expires_at is not None and now >= self.expires_at
+
+
+class ToolIdempotencyCache:
+    """In-memory TTL/LRU cache успешных idempotent tool results.
+
+    Ключ формируется dispatcher как canonical JSON из tool name, canonical
+    input hash, session_id, cwd, project и actor. Основное назначение — не
+    выполнять handler повторно для идентичного успешного вызова.
+    """
+
+    def __init__(
+        self,
+        ttl_s: float | None = DEFAULT_IDEMPOTENCY_TTL_S,
+        max_entries: int = DEFAULT_IDEMPOTENCY_MAX_ENTRIES,
+        clock: Callable[[], Any] | None = None,
+    ) -> None:
+        if ttl_s is not None:
+            if (
+                isinstance(ttl_s, bool)
+                or not isinstance(ttl_s, (int, float))
+                or not math.isfinite(ttl_s)
+                or ttl_s <= 0
+            ):
+                raise ValueError("idempotency ttl_s must be a positive finite number or None")
+            ttl_s = float(ttl_s)
+        if isinstance(max_entries, bool) or not isinstance(max_entries, int) or max_entries < 1:
+            raise ValueError("idempotency max_entries must be a positive integer")
+        self._ttl_s = ttl_s
+        self._max_entries = max_entries
+        self._clock: Callable[[], Any] = clock or time.monotonic
+        self._entries: OrderedDict[str, ToolIdempotencyEntry] = OrderedDict()
+
+    @property
+    def ttl_s(self) -> float | None:
+        return self._ttl_s
+
+    @property
+    def max_entries(self) -> int:
+        return self._max_entries
+
+    @property
+    def clock(self) -> Callable[[], Any]:
+        return self._clock
+
+    def _now(self) -> float:
+        raw = self._clock()
+        if isinstance(raw, datetime):
+            return raw.timestamp()
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            return float(raw)
+        raise TypeError("idempotency clock must return a number or datetime")
+
+    def _purge_expired(self, now: float) -> None:
+        expired = [key for key, entry in self._entries.items() if entry.expired(now)]
+        for key in expired:
+            self._entries.pop(key, None)
+
+    @staticmethod
+    def make_key(
+        tool_name: str,
+        input_hash: str,
+        *,
+        session_id: str | None = None,
+        cwd: str | None = None,
+        project: str | None = None,
+        actor: str | None = None,
+    ) -> str:
+        payload = {
+            "tool": tool_name,
+            "input_hash": input_hash,
+            "session_id": session_id,
+            "cwd": cwd,
+            "project": project,
+            "actor": actor,
+        }
+        return json.dumps(
+            payload,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+
+    def get(self, key: str) -> ToolResult | None:
+        now = self._now()
+        self._purge_expired(now)
+        entry = self._entries.get(key)
+        if entry is None:
+            return None
+        if entry.expired(now):
+            self._entries.pop(key, None)
+            return None
+        self._entries.move_to_end(key)
+        return entry.result
+
+    def set(
+        self,
+        key: str,
+        result: ToolResult,
+        *,
+        tool: str = "",
+    ) -> ToolIdempotencyEntry:
+        if not isinstance(result, ToolResult):
+            raise TypeError("idempotency cache accepts ToolResult only")
+        now = self._now()
+        self._purge_expired(now)
+        expires_at = now + self._ttl_s if self._ttl_s is not None else None
+        entry = ToolIdempotencyEntry(
+            key=key,
+            tool=tool,
+            result=result,
+            stored_at=now,
+            expires_at=expires_at,
+        )
+        self._entries.pop(key, None)
+        self._entries[key] = entry
+        while len(self._entries) > self._max_entries:
+            self._entries.popitem(last=False)
+        return entry
+
+    def put(self, key: str, result: ToolResult, *, tool: str = "") -> ToolIdempotencyEntry:
+        return self.set(key, result, tool=tool)
+
+    def store(self, key: str, result: ToolResult, *, tool: str = "") -> ToolIdempotencyEntry:
+        return self.set(key, result, tool=tool)
+
+    def clear(self) -> None:
+        self._entries.clear()
+
+    def invalidate(
+        self,
+        key: str | None = None,
+        *,
+        tool: str | None = None,
+    ) -> int:
+        self._purge_expired(self._now())
+        if key is None and tool is None:
+            removed = len(self._entries)
+            self._entries.clear()
+            return removed
+        removed = 0
+        if key is not None and self._entries.pop(key, None) is not None:
+            removed += 1
+        if tool is not None:
+            for entry_key, entry in list(self._entries.items()):
+                matched = entry.tool == tool
+                if not matched:
+                    try:
+                        decoded = json.loads(entry_key)
+                    except (TypeError, ValueError):
+                        decoded = None
+                    matched = isinstance(decoded, dict) and decoded.get("tool") == tool
+                if matched:
+                    self._entries.pop(entry_key, None)
+                    removed += 1
+        return removed
+
+    def keys(self) -> tuple[str, ...]:
+        self._purge_expired(self._now())
+        return tuple(self._entries.keys())
+
+    def entries(self) -> tuple[ToolIdempotencyEntry, ...]:
+        self._purge_expired(self._now())
+        return tuple(self._entries.values())
+
+    def __len__(self) -> int:
+        self._purge_expired(self._now())
+        return len(self._entries)
+
+    def __contains__(self, key: object) -> bool:
+        if not isinstance(key, str):
+            return False
+        return self.get(key) is not None
+
+
 ToolPolicyLike = (
     ToolPolicy | Callable[..., ToolPolicyDecision | Awaitable[ToolPolicyDecision]] | None
 )
@@ -578,6 +772,13 @@ class ToolDispatcher:
         max_escalations_per_call_turn: int | None = None,
         max_escalations_per_session: int | None = None,
         clock: Callable[[], datetime] = _clock,
+        idempotency_cache: ToolIdempotencyCache | None = None,
+        idempotency: bool | None = None,
+        idempotency_enabled: bool | None = None,
+        enable_idempotency: bool | None = None,
+        idempotency_ttl_s: float | None = DEFAULT_IDEMPOTENCY_TTL_S,
+        idempotency_max_entries: int = DEFAULT_IDEMPOTENCY_MAX_ENTRIES,
+        idempotency_clock: Callable[[], Any] | None = None,
     ) -> None:
         if quota_policy is not None and quota is not None:
             raise ValueError("pass quota_policy or quota, not both")
@@ -610,6 +811,19 @@ class ToolDispatcher:
         self._audit: list[ToolAuditEvent] = []
         self._audit_degraded_count = 0
         self._last_audit_error: str | None = None
+        requested_idempotency = any(
+            value is True for value in (idempotency, idempotency_enabled, enable_idempotency)
+        )
+        if idempotency_cache is not None:
+            self._idempotency_cache: ToolIdempotencyCache | None = idempotency_cache
+        elif requested_idempotency:
+            self._idempotency_cache = ToolIdempotencyCache(
+                ttl_s=idempotency_ttl_s,
+                max_entries=idempotency_max_entries,
+                clock=idempotency_clock or clock,
+            )
+        else:
+            self._idempotency_cache = None
 
     @property
     def registry(self) -> ToolRegistry:
@@ -626,6 +840,28 @@ class ToolDispatcher:
     @property
     def audit_sink(self) -> ToolAuditSink | None:
         return self._audit_sink
+
+    @property
+    def idempotency_cache(self) -> ToolIdempotencyCache | None:
+        return self._idempotency_cache
+
+    @property
+    def idempotency_enabled(self) -> bool:
+        return self._idempotency_cache is not None
+
+    def clear_idempotency_cache(self) -> None:
+        if self._idempotency_cache is not None:
+            self._idempotency_cache.clear()
+
+    def invalidate_idempotency(
+        self,
+        key: str | None = None,
+        *,
+        tool: str | None = None,
+    ) -> int:
+        if self._idempotency_cache is None:
+            return 0
+        return self._idempotency_cache.invalidate(key, tool=tool)
 
     @property
     def audit_degraded(self) -> bool:
@@ -734,6 +970,18 @@ class ToolDispatcher:
         if context.profile is not None:
             return tool_visible_for_profile(spec, context.profile)
         return True
+
+    @staticmethod
+    def idempotency_key(call: ToolCall, context: ToolContext) -> str:
+        normalized = normalize_tool_call_description(call)
+        return ToolIdempotencyCache.make_key(
+            normalized.name,
+            _payload_hash(normalized.arguments),
+            session_id=str(context.session_id) if context.session_id is not None else None,
+            cwd=context.cwd,
+            project=context.project,
+            actor=context.actor.value,
+        )
 
     @staticmethod
     def _requires_fail_closed_audit(spec: ToolSpec) -> bool:
@@ -1151,6 +1399,44 @@ class ToolDispatcher:
                     approval_id=ctx.approval_id,
                 )
 
+        # Lookup is intentionally after validation/profile/scopes/policy/
+        # approval (and after quota acquisition in execute), before handler:
+        # security/approval checks and quota are never bypassed by replays.
+        idempotency_key: str | None = None
+        if self._idempotency_cache is not None and spec.idempotent:
+            idempotency_key = self.idempotency_key(call, ctx)
+            cached = self._idempotency_cache.get(idempotency_key)
+            if cached is not None:
+                replayed = replace(
+                    cached,
+                    call_id=call.id,
+                    name=call.name,
+                )
+                await self._emit(
+                    ToolAuditEvent(
+                        call_id=call.id,
+                        tool=call.name,
+                        actor=ctx.actor,
+                        decision=(ToolAuditDecision.OK if replayed.ok else ToolAuditDecision.ERROR),
+                        reason="idempotent replay",
+                        input_hash=input_hash,
+                        input_redacted=input_redacted,
+                        output_hash=_payload_hash(replayed.output),
+                        error=replayed.error,
+                        status=replayed.status,
+                        error_code=replayed.error_code,
+                        grant_id=grant_id,
+                        grant_used=grant_used,
+                        auto_approved_by=auto_approved_by,
+                        metadata={
+                            TOOL_IDEMPOTENT_REPLAY_KEY: True,
+                            "idempotent_key": idempotency_key,
+                        },
+                        at=self._clock(),
+                    )
+                )
+                return replayed
+
         if registration.handler is None:
             await self._emit(
                 ToolAuditEvent(
@@ -1298,6 +1584,17 @@ class ToolDispatcher:
                 at=self._clock(),
             )
         )
+        if (
+            idempotency_key is not None
+            and self._idempotency_cache is not None
+            and result.ok
+            and result.status is ToolResultStatus.OK
+        ):
+            self._idempotency_cache.set(
+                idempotency_key,
+                result,
+                tool=call.name,
+            )
         return result
 
     async def _decide(
@@ -1417,7 +1714,12 @@ class ToolDispatcher:
 
 __all__ = [
     "AUDIT_UNAVAILABLE_ERROR_CODE",
+    "DEFAULT_IDEMPOTENCY_MAX_ENTRIES",
+    "DEFAULT_IDEMPOTENCY_TTL_S",
     "EntryPointLike",
+    "TOOL_IDEMPOTENT_REPLAY_KEY",
+    "ToolIdempotencyCache",
+    "ToolIdempotencyEntry",
     "TOOL_AUDIT_DEGRADED_KEY",
     "TOOL_AUDIT_UNAVAILABLE",
     "TOOL_AUDIT_UNAVAILABLE_ERROR_CODE",
