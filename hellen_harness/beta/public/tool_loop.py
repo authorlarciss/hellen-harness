@@ -329,9 +329,14 @@ class ToolLoop:
             return 0
         return (len(text) + 3) // 4
 
-    async def _bound_tool_result(self, result: ToolResult) -> ToolResult:
-        limit = self._max_result_tokens
-        if limit is None:
+    async def _bound_tool_result(
+        self,
+        result: ToolResult,
+        spec: ToolSpec | None = None,
+    ) -> ToolResult:
+        token_limit = self._max_result_tokens
+        byte_limit = spec.max_result_bytes if spec is not None else None
+        if token_limit is None and byte_limit is None:
             return result
         raw = json.dumps(
             result.output,
@@ -339,6 +344,7 @@ class ToolLoop:
             sort_keys=True,
             default=str,
         )
+        raw_bytes = raw.encode("utf-8")
         envelope = json.dumps(
             {
                 "call_id": result.call_id,
@@ -352,10 +358,15 @@ class ToolLoop:
             sort_keys=True,
             default=str,
         )
-        reserve = await self._estimate_tokens(envelope)
-        if reserve + await self._estimate_tokens(raw) <= limit:
+        reserve = await self._estimate_tokens(envelope) if token_limit is not None else 0
+        token_exceeds = (
+            token_limit is not None and reserve + await self._estimate_tokens(raw) > token_limit
+        )
+        byte_exceeds = byte_limit is not None and len(raw_bytes) > byte_limit
+        if not token_exceeds and not byte_exceeds:
             return result
-        budget = max(1, limit - reserve)
+        token_budget = max(1, token_limit - reserve) if token_limit is not None else None
+        byte_budget = byte_limit
 
         spill_fields: dict[str, Any] = {}
         if self._spill_sink is not None:
@@ -378,9 +389,12 @@ class ToolLoop:
         ) -> dict[str, Any]:
             payload: dict[str, Any] = {
                 "truncated": True,
-                "original_chars": len(raw),
                 "preview": preview,
             }
+            if token_limit is not None or byte_limit is None:
+                payload["original_chars"] = len(raw)
+            if byte_limit is not None:
+                payload["original_bytes"] = len(raw_bytes)
             if fields:
                 payload.update(fields)
             return payload
@@ -397,21 +411,39 @@ class ToolLoop:
                 default=str,
             )
 
-        if await self._estimate_tokens(encode_wrapper("")) > budget:
+        async def fits(
+            preview: str,
+            fields: Mapping[str, Any] | None = None,
+        ) -> bool:
+            encoded = encode_wrapper(preview, fields)
+            if token_budget is not None and await self._estimate_tokens(encoded) > token_budget:
+                return False
+            return not (byte_budget is not None and len(encoded.encode("utf-8")) > byte_budget)
+
+        if not await fits(""):
             if spill_fields:
+                ref_only: dict[str, Any] = {}
+                if "spill_ref" in spill_fields:
+                    ref_only = {"spill_ref": spill_fields["spill_ref"]}
+                elif "spill" in spill_fields:
+                    ref_only = {"spill": spill_fields["spill"]}
                 compact = {"spill_failed": True, "spill_error": "spill budget exceeded"}
-                if await self._estimate_tokens(encode_wrapper("", compact)) <= budget:
+                if ref_only and await fits("", ref_only):
+                    spill_fields = ref_only
+                elif await fits("", compact):
                     spill_fields = compact
-                else:
+                elif await fits("", {}):
                     spill_fields = {}
-            if await self._estimate_tokens(encode_wrapper("")) > budget:
+                else:
+                    return replace(result, output={"truncated": True})
+            else:
                 return replace(result, output={"truncated": True})
         low = 0
         high = len(raw)
         best = 0
         while low <= high:
             middle = (low + high) // 2
-            if await self._estimate_tokens(encode_wrapper(raw[:middle])) <= budget:
+            if await fits(raw[:middle]):
                 best = middle
                 low = middle + 1
             else:
@@ -419,7 +451,7 @@ class ToolLoop:
         preview = raw[:best]
         if best < len(raw):
             with_ellipsis = preview + "…"
-            if await self._estimate_tokens(encode_wrapper(with_ellipsis)) <= budget:
+            if await fits(with_ellipsis):
                 preview = with_ellipsis
         return replace(
             result,
@@ -595,6 +627,12 @@ class ToolLoop:
     def _tool_spec(self, call: ToolCall) -> ToolSpec | None:
         try:
             return self._dispatcher.registry.get_spec(call.name)
+        except ToolNotFoundError:
+            return None
+
+    def _spec_for_result(self, result: ToolResult) -> ToolSpec | None:
+        try:
+            return self._dispatcher.registry.get_spec(result.name)
         except ToolNotFoundError:
             return None
 
@@ -914,7 +952,8 @@ class ToolLoop:
     ) -> AsyncIterator[ToolStreamEvent]:
         available_tools = self._available_tools(request)
         model_results: list[ToolResult] = [
-            await self._bound_tool_result(item) for item in request.tool_results
+            await self._bound_tool_result(item, self._spec_for_result(item))
+            for item in request.tool_results
         ]
         current = replace(
             request,
@@ -1142,7 +1181,7 @@ class ToolLoop:
                 )
                 all_calls.append(call)
                 state["steps"] = list(steps)
-                model_results.append(await self._bound_tool_result(tool_result))
+                model_results.append(await self._bound_tool_result(tool_result, spec))
                 _append_image_block(result_blocks, tool_result)
                 yield ToolStreamEvent(
                     kind=ToolStreamKind.TOOL_RESULT,
@@ -1222,7 +1261,8 @@ class ToolLoop:
     ) -> ToolLoopResult:
         available_tools = self._available_tools(request)
         model_results: list[ToolResult] = [
-            await self._bound_tool_result(item) for item in request.tool_results
+            await self._bound_tool_result(item, self._spec_for_result(item))
+            for item in request.tool_results
         ]
         current = replace(
             request,
@@ -1301,7 +1341,7 @@ class ToolLoop:
                     )
                 )
                 all_calls.append(call)
-                model_results.append(await self._bound_tool_result(result))
+                model_results.append(await self._bound_tool_result(result, spec))
                 _append_image_block(result_blocks, result)
             current = replace(
                 current,

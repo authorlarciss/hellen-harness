@@ -59,6 +59,44 @@ def _validate_output_schema(schema: Mapping[str, Any] | None) -> dict[str, Any] 
     return dict(schema)
 
 
+def _json_safe_annotation_value(value: Any, path: str) -> Any:
+    if value is None or isinstance(value, (str, bool, int)):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"{path} must contain finite JSON numbers")
+        return value
+    if isinstance(value, (list, tuple)):
+        return [
+            _json_safe_annotation_value(item, f"{path}[{index}]")
+            for index, item in enumerate(value)
+        ]
+    if isinstance(value, Mapping):
+        normalized: dict[str, Any] = {}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ValueError(f"{path} keys must be strings")
+            normalized[key] = _json_safe_annotation_value(item, f"{path}.{key}")
+        return normalized
+    raise ValueError(f"{path} must be JSON-safe")
+
+
+def _validate_annotations(annotations: Mapping[str, Any]) -> dict[str, Any]:
+    if not isinstance(annotations, Mapping):
+        raise ValueError("tool annotations must be an object")
+    normalized = _json_safe_annotation_value(dict(annotations), "annotations")
+    assert isinstance(normalized, dict)
+    return normalized
+
+
+def _validate_max_result_bytes(value: int | None) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError("tool max_result_bytes must be a positive integer or None")
+    return value
+
+
 class ToolRisk(StrEnum):
     """Класс риска инструмента."""
 
@@ -84,6 +122,9 @@ class ToolSpec:
     destructive: bool = False
     metadata: dict[str, Any] = field(default_factory=dict)
     output_schema: dict[str, Any] | None = None
+    parallel_safe: bool = False
+    annotations: dict[str, Any] = field(default_factory=dict)
+    max_result_bytes: int | None = None
 
     def __post_init__(self) -> None:
         _validate_name(self.name, what="tool")
@@ -91,6 +132,12 @@ class ToolSpec:
             raise ValueError("tool description must be non-empty")
         object.__setattr__(self, "input_schema", _validate_schema(self.input_schema))
         object.__setattr__(self, "output_schema", _validate_output_schema(self.output_schema))
+        if not isinstance(self.parallel_safe, bool):
+            raise ValueError("tool parallel_safe must be bool")
+        object.__setattr__(self, "annotations", _validate_annotations(self.annotations))
+        object.__setattr__(
+            self, "max_result_bytes", _validate_max_result_bytes(self.max_result_bytes)
+        )
         if not isinstance(self.risk, ToolRisk):
             object.__setattr__(self, "risk", ToolRisk(self.risk))
         if not isinstance(self.requires_approval, bool):
@@ -141,6 +188,9 @@ class ToolManifest:
     tools: tuple[ToolSpec, ...] = ()
     version: str = "1"
     output_schema: dict[str, Any] | None = None
+    parallel_safe: bool = False
+    annotations: dict[str, Any] = field(default_factory=dict)
+    max_result_bytes: int | None = None
 
     def __post_init__(self) -> None:
         _validate_name(self.name, what="tool manifest")
@@ -150,6 +200,12 @@ class ToolManifest:
             raise ValueError("tool metadata must be an object")
         object.__setattr__(self, "metadata", dict(self.metadata))
         object.__setattr__(self, "output_schema", _validate_output_schema(self.output_schema))
+        if not isinstance(self.parallel_safe, bool):
+            raise ValueError("tool parallel_safe must be bool")
+        object.__setattr__(self, "annotations", _validate_annotations(self.annotations))
+        object.__setattr__(
+            self, "max_result_bytes", _validate_max_result_bytes(self.max_result_bytes)
+        )
         if not isinstance(self.version, str) or not self.version.strip():
             raise ValueError("tool version must be non-empty")
         tools = tuple(self.tools)
@@ -178,6 +234,9 @@ class ToolManifest:
             destructive=self.destructive,
             metadata=self.metadata,
             output_schema=self.output_schema,
+            parallel_safe=self.parallel_safe,
+            annotations=self.annotations,
+            max_result_bytes=self.max_result_bytes,
         )
         object.__setattr__(self, "description", spec.description)
         object.__setattr__(self, "input_schema", spec.input_schema)
@@ -185,6 +244,8 @@ class ToolManifest:
         object.__setattr__(self, "scopes", spec.scopes)
         object.__setattr__(self, "timeout_s", spec.timeout_s)
         object.__setattr__(self, "output_schema", spec.output_schema)
+        object.__setattr__(self, "annotations", spec.annotations)
+        object.__setattr__(self, "max_result_bytes", spec.max_result_bytes)
 
     @property
     def specs(self) -> tuple[ToolSpec, ...]:
@@ -205,6 +266,9 @@ class ToolManifest:
                 destructive=self.destructive,
                 metadata=self.metadata,
                 output_schema=self.output_schema,
+                parallel_safe=self.parallel_safe,
+                annotations=self.annotations,
+                max_result_bytes=self.max_result_bytes,
             ),
         )
 

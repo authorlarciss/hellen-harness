@@ -180,6 +180,9 @@ def _manifest_from_spec(spec: ToolSpec) -> ToolManifest:
         destructive=spec.destructive,
         metadata=spec.metadata,
         output_schema=spec.output_schema,
+        parallel_safe=spec.parallel_safe,
+        annotations=spec.annotations,
+        max_result_bytes=spec.max_result_bytes,
     )
 
 
@@ -197,6 +200,9 @@ def _manifest_from_mapping(data: Mapping[str, Any]) -> ToolManifest:
         "destructive",
         "metadata",
         "output_schema",
+        "parallel_safe",
+        "annotations",
+        "max_result_bytes",
         "requires_contract",
         "tools",
         "version",
