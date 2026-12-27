@@ -25,6 +25,7 @@ from hellen_storage.psi.contracts.alpha import IStorageEngine
 
 from hellen_harness.psi.contracts.alpha import (
     ContextMode,
+    DynOwner,
     RoleStoreError,
     SessionId,
     Snapshot,
@@ -56,6 +57,7 @@ SUMMARY_AXES = (
     ),
     AxisDefinition(name="text", kind=AxisKind.TEXT),
     AxisDefinition(name="created_at", kind=AxisKind.TEXT, sortable=True),
+    AxisDefinition(name="owner", kind=AxisKind.TEXT, searchable=True),
 )
 
 _READONLY = frozenset({Capability.READONLY})
@@ -91,14 +93,16 @@ class SummaryRepository:
         facets: Facets = {
             "session": (TextValue(value=str(summary.source_session)),),
             "turns": tuple(TextValue(value=str(turn)) for turn in summary.turns),
-            "tip": (TextValue(value=str(summary.snapshot.tip or "")),),
             "line_hash": (TextValue(value=summary.snapshot.line_hash),),
             "context_mode": (CategoricalValue(value=summary.snapshot.context_mode.value),),
             "ratio": (MeasurableValue(value=float(summary.ratio or 1.0)),),
             "orphaned": (CategoricalValue(value="true" if summary.orphaned else "false"),),
             "text": (TextValue(value=summary.text),),
             "created_at": (TextValue(value=summary.created_at.isoformat()),),
+            "owner": (TextValue(value=str(summary.owner)),),
         }
+        if summary.snapshot.tip is not None:
+            facets["tip"] = (TextValue(value=str(summary.snapshot.tip)),)
         if summary.snapshot.frame_id is not None:
             facets["frame_id"] = (TextValue(value=summary.snapshot.frame_id),)
         entity = Entity(
@@ -114,7 +118,13 @@ class SummaryRepository:
             raise RoleStoreError(f"summary rejected: {[e.code.value for e in errors]}")
         return summary
 
-    async def list(self, session_id: SessionId) -> tuple[Summary, ...]:
+    async def list(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+    ) -> tuple[Summary, ...]:
+        resolved_owner = None if owner is None else DynOwner.coerce(owner)
         result = await self._storage.query(
             Query(
                 all=(
@@ -125,6 +135,8 @@ class SummaryRepository:
         )
         entities = await self._storage.fetch_many(result.ids)
         summaries = [self._from_entity(entity) for entity in entities]
+        if resolved_owner is not None:
+            summaries = [summary for summary in summaries if summary.owner == resolved_owner]
         return tuple(sorted(summaries, key=lambda summary: summary.created_at))
 
     async def mark_orphaned(self, summary_id: SummaryId) -> None:
@@ -153,6 +165,11 @@ class SummaryRepository:
         mode_values = entity.facets.get("context_mode", ())
         tip_values = entity.facets.get("tip", ())
         ratio_values = entity.facets.get("ratio", ())
+        owner_text = self._text(entity, "owner") or "shared"
+        try:
+            owner = DynOwner(owner_text)
+        except ValueError as error:
+            raise RoleStoreError(f"summary {entity.id!r}: invalid owner") from error
         return Summary(
             id=SummaryId(str(entity.id)),
             text=self._text(entity, "text") or "",
@@ -174,8 +191,19 @@ class SummaryRepository:
             ratio=float(ratio_values[0].value)
             if ratio_values and isinstance(ratio_values[0], MeasurableValue)
             else None,
-            orphaned=self._text(entity, "orphaned") == "true",
+            orphaned=self._is_orphaned(entity),
+            owner=owner,
         )
+
+    @staticmethod
+    def _is_orphaned(entity: Entity) -> bool:
+        values = entity.facets.get("orphaned", ())
+        if not values:
+            return False
+        value = values[0]
+        if isinstance(value, CategoricalValue | TextValue):
+            return value.value == "true"
+        return False
 
     @staticmethod
     def _text(entity: Entity, axis: str) -> str | None:

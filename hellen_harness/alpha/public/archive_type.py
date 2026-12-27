@@ -394,6 +394,7 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
         multi=True,
         target=Kind("hellen.agent.turn"),
     ),
+    AxisDefinition(name="compaction_owner", kind=AxisKind.TEXT, searchable=True),
     AxisDefinition(name="compaction_text", kind=AxisKind.TEXT, searchable=True),
     AxisDefinition(name="compaction_token_count", kind=AxisKind.MEASURABLE),
     AxisDefinition(

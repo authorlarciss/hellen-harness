@@ -163,23 +163,61 @@ def assemble_prompt(
     lines.append("history:")
     tail_start = 0 if mode is ContextMode.STATIC else max(0, len(history) - raw_tail)
     range_at: dict[int, tuple[Summary, int]] = {}
-    covered: set[int] = set()
+    summary_at: dict[int, Summary] = {}
+    summary_skip: set[int] = set()
+    visible_id_to_index = {turn.id: index for index, turn in enumerate(history)}
+    full_id_to_index = {turn.id: index for index, turn in enumerate(all_history)}
+    covered_by_owner: dict[DynOwner, set[int]] = {}
+    summary_candidates: list[tuple[Summary, set[int], int, int]] = []
     for summary in sorted(summaries, key=lambda item: len(item.turns), reverse=True):
         if summary.orphaned:
             continue
-        indices = [history.index(turn) for turn in history if turn.id in summary.turns]
+        if not (summary.owner.is_shared or summary.owner == context_owner_resolved):
+            continue
+        indices = [
+            visible_id_to_index[turn_id]
+            for turn_id in summary.turns
+            if turn_id in visible_id_to_index
+        ]
         if len(indices) != len(summary.turns):
             continue
         start = min(indices)
         end = max(indices)
-        if indices != list(range(start, end + 1)):
-            continue
+        coverage = set(indices)
         if line_hash(history[: end + 1]) != summary.snapshot.line_hash:
+            full_indices = [
+                full_id_to_index[turn_id]
+                for turn_id in summary.turns
+                if turn_id in full_id_to_index
+            ]
+            if len(full_indices) != len(summary.turns):
+                continue
+            summary_full_end = max(full_indices)
+            if line_hash(all_history[: summary_full_end + 1]) != summary.snapshot.line_hash:
+                continue
+        owner_covered = covered_by_owner.setdefault(summary.owner, set())
+        if coverage & owner_covered:
             continue
-        if any(index in covered for index in range(start, end + 1)):
+        owner_covered.update(coverage)
+        summary_candidates.append((summary, coverage, start, end))
+    conflicting: set[int] = set()
+    for left in range(len(summary_candidates)):
+        left_summary, left_coverage, _, _ = summary_candidates[left]
+        for right in range(left + 1, len(summary_candidates)):
+            right_summary, right_coverage, _, _ = summary_candidates[right]
+            if left_summary.owner == right_summary.owner:
+                continue
+            if left_coverage & right_coverage:
+                conflicting.add(left)
+                conflicting.add(right)
+    for candidate_index, (summary, coverage, start, end) in enumerate(summary_candidates):
+        if candidate_index in conflicting:
             continue
-        range_at[start] = (summary, end - start + 1)
-        covered.update(range(start, end + 1))
+        if coverage == set(range(start, end + 1)):
+            range_at[start] = (summary, end - start + 1)
+        else:
+            summary_at[start] = summary
+            summary_skip.update(coverage)
 
     # Dyn range projection (ADR-0011): per-turn compatibility + whole-turn ranges.
     dyn_range_at: dict[int, tuple[DynTurn, int]] = {}
@@ -378,6 +416,13 @@ def assemble_prompt(
             summary, length = range_at[index]
             lines.append(f"[range summary]: {summary.text}")
             index += length
+            continue
+        if index in summary_at:
+            lines.append(f"[range summary]: {summary_at[index].text}")
+            index += 1
+            continue
+        if index in summary_skip:
+            index += 1
             continue
         if index in dyn_range_at:
             dyn_range_summary, length = dyn_range_at[index]

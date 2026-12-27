@@ -422,10 +422,20 @@ class IAgentRuntime(Protocol):
     ) -> ContextSettings: ...
 
     async def summarize_range(
-        self, session_id: SessionId, turn_ids: tuple[TurnId, ...], ratio: float
+        self,
+        session_id: SessionId,
+        turn_ids: tuple[TurnId, ...],
+        ratio: float,
+        *,
+        owner: DynOwner | str | None = None,
     ) -> Summary: ...
 
-    async def range_summaries(self, session_id: SessionId) -> tuple[Summary, ...]: ...
+    async def range_summaries(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+    ) -> tuple[Summary, ...]: ...
 
     async def list_approvals(self) -> tuple[Approval, ...]: ...
 

@@ -756,6 +756,7 @@ class Summary:
     created_at: datetime
     ratio: float | None = None
     orphaned: bool = False
+    owner: DynOwner = DynOwner.SHARED
 
     def __post_init__(self) -> None:
         if not str(self.id) or not str(self.source_session):
@@ -772,10 +773,25 @@ class Summary:
         if self.ratio is not None and not 0 < self.ratio <= 1:
             raise ValueError("summary ratio must be in (0, 1]")
         object.__setattr__(self, "turns", tuple(self.turns))
+        if self.owner is None:
+            object.__setattr__(self, "owner", DynOwner.SHARED)
+        elif not isinstance(self.owner, DynOwner):
+            try:
+                object.__setattr__(self, "owner", DynOwner(self.owner))
+            except ValueError as error:
+                raise ValueError(f"invalid summary owner: {self.owner!r}") from error
 
     @property
     def address(self) -> Address:
         return summary_address(self.id)
+
+    @property
+    def is_shared_owner(self) -> bool:
+        return self.owner.is_shared
+
+    @property
+    def owner_participant_id(self) -> str | None:
+        return self.owner.participant_id
 
 
 # ------------------------------------------------------------- log record

@@ -14,6 +14,7 @@ from hellen_harness.beta.public.roles import RoleRepository
 from hellen_harness.beta.public.summaries import SummaryRepository
 from hellen_harness.psi.contracts.alpha import (
     ChatRequest,
+    DynOwner,
     RoleNotFoundError,
     Session,
     SessionId,
@@ -59,11 +60,14 @@ class RangeSummaryService:
         session_id: SessionId,
         turn_ids: tuple[TurnId, ...],
         ratio: float,
+        *,
+        owner: DynOwner | str | None = None,
     ) -> Summary:
         if not math.isfinite(ratio) or not 0 < ratio < 1:
             raise ValueError("ratio must be between 0 and 1")
         if not turn_ids or len(set(turn_ids)) != len(turn_ids):
             raise ValueError("range turns must be non-empty and unique")
+        resolved_owner = DynOwner.SHARED if owner is None else DynOwner.coerce(owner)
         session = await self._session(session_id)
         records = await self._log.read(session_id)
         all_turns = turns_from(records, session_id)
@@ -132,11 +136,17 @@ class RangeSummaryService:
             source_session=session.id,
             created_at=self._clock(),
             ratio=ratio,
+            owner=resolved_owner,
         )
         return await self._summaries.create(summary)
 
-    async def list(self, session_id: SessionId) -> tuple[Summary, ...]:
-        return await self._summaries.list(session_id)
+    async def list(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+    ) -> tuple[Summary, ...]:
+        return await self._summaries.list(session_id, owner=owner)
 
     async def _session(self, session_id: SessionId) -> Session:
         try:

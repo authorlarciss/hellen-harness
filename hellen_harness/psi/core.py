@@ -120,11 +120,23 @@ class AgentRuntime:
         session_id: SessionId,
         turn_ids: tuple[TurnId, ...],
         ratio: float,
+        *,
+        owner: DynOwner | str | None = None,
     ) -> Summary:
-        return await self.range_summary_service.summarize(session_id, turn_ids, ratio)
+        return await self.range_summary_service.summarize(
+            session_id,
+            turn_ids,
+            ratio,
+            owner=owner,
+        )
 
-    async def range_summaries(self, session_id: SessionId) -> tuple[Summary, ...]:
-        return await self.range_summary_service.list(session_id)
+    async def range_summaries(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+    ) -> tuple[Summary, ...]:
+        return await self.range_summary_service.list(session_id, owner=owner)
 
     async def line_tip(self, session_id: SessionId) -> TurnId | None:
         return await self.sessions.line_tip(session_id)
