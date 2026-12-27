@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit, urlunsplit
 
 from hellen_harness.psi.contracts.alpha import (
     ToolCall,
@@ -127,6 +127,10 @@ _SENSITIVE_KEYS = frozenset(
         "client_secret",
         "token_headers",
         "oauth",
+        "proxy",
+        "proxy_url",
+        "http_proxy",
+        "https_proxy",
     }
 )
 _HTTP_TRANSPORTS = frozenset({"http", "https"})
@@ -223,6 +227,46 @@ def _create_ssl_context(ca_bundle: Path | None, tls_verify: bool) -> ssl.SSLCont
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
     return context
+
+
+def _validate_proxy_url(value: Any) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("MCP proxy_url must be a non-empty URL or None")
+    if any(ch in value for ch in "\r\n\x00") or any(ch.isspace() for ch in value):
+        raise ValueError("MCP proxy_url must not contain whitespace/control characters")
+    try:
+        parsed = urlsplit(value)
+    except ValueError as error:
+        raise ValueError(f"invalid MCP proxy_url: {value!r}") from error
+    if parsed.scheme.lower() not in _HTTP_TRANSPORTS or not parsed.hostname:
+        raise ValueError("MCP proxy_url must be absolute http(s) URL")
+    try:
+        port = parsed.port
+    except ValueError as error:
+        raise ValueError(f"MCP proxy_url has invalid port: {error}") from error
+    if port is not None and not 1 <= port <= 65535:
+        raise ValueError("MCP proxy_url port must be between 1 and 65535")
+    return value
+
+
+def _proxy_authorization_header(proxy_url: str | None) -> str | None:
+    if proxy_url is None:
+        return None
+    parsed = urlsplit(proxy_url)
+    username = unquote(parsed.username) if parsed.username is not None else None
+    password = unquote(parsed.password) if parsed.password is not None else None
+    if username is None and password is None:
+        return None
+    raw = f"{username or ''}:{password or ''}".encode()
+    return "Basic " + base64.b64encode(raw).decode("ascii")
+
+
+@dataclass(frozen=True, slots=True)
+class _McpConnectionInfo:
+    via_http_proxy: bool = False
+    proxy_authorization: str | None = None
 
 
 def _validate_oauth_secret(value: Any, what: str, *, required: bool = False) -> str | None:
@@ -431,6 +475,10 @@ class McpServerConfig:
         oauth: McpOAuthConfig | Mapping[str, Any] | None = None,
         ca_bundle: Path | str | None = None,
         tls_verify: bool = True,
+        proxy_url: str | None = None,
+        proxy: str | None = None,
+        http_proxy: str | None = None,
+        https_proxy: str | None = None,
         max_redirects: int = 5,
     ) -> None:
         raw_id = server_id if server_id is not None else (name if name is not None else id)
@@ -529,6 +577,14 @@ class McpServerConfig:
                 RuntimeWarning,
                 stacklevel=2,
             )
+        proxy_values = [
+            item for item in (proxy_url, proxy, http_proxy, https_proxy) if item is not None
+        ]
+        if len(proxy_values) > 1:
+            raise ValueError("pass one of proxy_url/proxy/http_proxy/https_proxy, not multiple")
+        normalized_proxy = _validate_proxy_url(proxy_values[0] if proxy_values else None)
+        if normalized_transport not in _HTTP_TRANSPORTS and normalized_proxy is not None:
+            raise ValueError("MCP proxy options require http(s) transport")
         if isinstance(max_redirects, bool) or not isinstance(max_redirects, int):
             raise ValueError("MCP max_redirects must be an integer")
         if max_redirects < 0 or max_redirects > 20:
@@ -549,6 +605,7 @@ class McpServerConfig:
         self.oauth = configured_oauth
         self.ca_bundle = normalized_ca_bundle
         self.tls_verify = tls_verify
+        self.proxy_url = normalized_proxy
         self.max_redirects = max_redirects
 
     @property
@@ -571,8 +628,47 @@ class McpServerConfig:
     def safe_url(self) -> str | None:
         return _sanitize_url(self.url)
 
+    @property
+    def safe_proxy_url(self) -> str | None:
+        return _sanitize_url(self.proxy_url)
+
+    @property
+    def proxy_auth_header(self) -> str | None:
+        return _proxy_authorization_header(self.proxy_url)
+
+    def proxy_secrets(self) -> tuple[str, ...]:
+        if self.proxy_url is None:
+            return ()
+        parsed = urlsplit(self.proxy_url)
+        values: list[str] = [self.proxy_url]
+        if parsed.username is not None:
+            values.append(parsed.username)
+            values.append(unquote(parsed.username))
+        if parsed.password is not None:
+            values.append(parsed.password)
+            values.append(unquote(parsed.password))
+        if parsed.query:
+            values.append(parsed.query)
+            for key, value in parse_qsl(parsed.query, keep_blank_values=True):
+                values.append(f"{key}={value}")
+                if value:
+                    values.append(value)
+        auth = _proxy_authorization_header(self.proxy_url)
+        if auth:
+            values.append(auth)
+            values.append(auth.split(" ", 1)[-1])
+        return tuple(dict.fromkeys(item for item in values if item))
+
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any]) -> McpServerConfig:
+        proxy_candidates = [
+            data.get(key)
+            for key in ("proxy_url", "proxy", "http_proxy", "https_proxy")
+            if data.get(key) is not None
+        ]
+        proxy_value = proxy_candidates[0] if proxy_candidates else None
+        if len(proxy_candidates) > 1:
+            raise ValueError("pass one of proxy_url/proxy/http_proxy/https_proxy, not multiple")
         return cls(
             server_id=data.get("server_id", data.get("name", data.get("id"))),
             command=data.get("command"),
@@ -602,6 +698,7 @@ class McpServerConfig:
                     data.get("verify_tls", data.get("verifyTls", True)),
                 ),
             ),
+            proxy_url=proxy_value,
             max_redirects=int(data.get("max_redirects", 5)),
         )
 
@@ -612,7 +709,8 @@ class McpServerConfig:
                 f"url={self.safe_url!r}, allowed={self.allowed!r}, trusted={self.trusted!r}, "
                 "headers=<redacted>, bearer_token=<redacted>, oauth=<redacted>, "
                 f"ca_bundle={str(self.ca_bundle) if self.ca_bundle is not None else None!r}, "
-                f"tls_verify={self.tls_verify!r})"
+                f"tls_verify={self.tls_verify!r}, "
+                f"proxy_url={self.safe_proxy_url!r})"
             )
         return (
             f"McpServerConfig(server_id={self.server_id!r}, command={self.command!r}, "
@@ -2267,6 +2365,10 @@ class McpHttpClient:
         oauth_provider: OAuthTokenProvider | None = None,
         ca_bundle: Path | str | None = None,
         tls_verify: bool = True,
+        proxy_url: str | None = None,
+        proxy: str | None = None,
+        http_proxy: str | None = None,
+        https_proxy: str | None = None,
     ) -> None:
         if isinstance(config_or_url, McpServerConfig):
             self.config = config_or_url
@@ -2285,6 +2387,10 @@ class McpHttpClient:
                 max_redirects=5 if max_redirects is None else max_redirects,
                 ca_bundle=ca_bundle,
                 tls_verify=tls_verify,
+                proxy_url=proxy_url,
+                proxy=proxy,
+                http_proxy=http_proxy,
+                https_proxy=https_proxy,
             )
         else:
             raise ValueError("McpHttpClient requires config or url")
@@ -2378,6 +2484,14 @@ class McpHttpClient:
     def tls_verify(self) -> bool:
         return self.config.tls_verify
 
+    @property
+    def proxy_url(self) -> str | None:
+        return self.config.proxy_url
+
+    @property
+    def safe_proxy_url(self) -> str | None:
+        return self.config.safe_proxy_url
+
     def _build_ssl_context(self) -> ssl.SSLContext:
         try:
             return _create_ssl_context(self.config.ca_bundle, self.config.tls_verify)
@@ -2400,6 +2514,7 @@ class McpHttpClient:
             values.extend(self.config.oauth.secrets())
         if self._oauth_provider is not None:
             values.extend(self._oauth_provider.secret_values())
+        values.extend(self.config.proxy_secrets())
         return tuple(item for item in values if item)
 
     async def start(self) -> None:
@@ -2407,28 +2522,172 @@ class McpHttpClient:
             raise McpUnavailableError("MCP client is closed")
         self._started = True
 
-    async def _open_writer(
+    async def _open_network(
         self,
-        url: str,
+        host: str,
+        port: int,
+        *,
+        ssl_context: ssl.SSLContext | None,
+        server_hostname: str | None,
+        label: str | None,
     ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
-        parsed = urlsplit(url)
-        host = parsed.hostname
-        if not host:
-            raise McpProtocolError("MCP HTTP URL has no host")
-        port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
-        ssl_context = self._build_ssl_context() if parsed.scheme.lower() == "https" else None
         try:
             return await asyncio.open_connection(
                 host,
                 port,
                 ssl=ssl_context,
-                server_hostname=host if ssl_context is not None else None,
+                server_hostname=server_hostname if ssl_context is not None else None,
             )
         except OSError as error:
+            target = label or f"{host}:{port}"
             raise McpUnavailableError(
-                f"MCP HTTP connect failed for {self.config.safe_url}: "
-                f"{_redact_text(str(error), self._secrets())}"
+                f"MCP HTTP connect failed for {target}: {_redact_text(str(error), self._secrets())}"
             ) from error
+
+    async def _proxy_connect_tunnel(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        target_host: str,
+        target_port: int,
+        proxy_authorization: str | None,
+    ) -> None:
+        host_header = (
+            f"[{target_host}]"
+            if ":" in target_host and not target_host.startswith("[")
+            else target_host
+        )
+        authority = f"{host_header}:{target_port}"
+        lines = [
+            f"CONNECT {authority} HTTP/1.1",
+            f"Host: {authority}",
+        ]
+        if proxy_authorization:
+            lines.append(f"Proxy-Authorization: {proxy_authorization}")
+        lines.extend(["", ""])
+        writer.write("\r\n".join(lines).encode("latin-1"))
+        await writer.drain()
+        status_line = await reader.readline()
+        if not status_line:
+            raise McpUnavailableError("MCP proxy closed connection during CONNECT")
+        try:
+            _version, status_text, *reason_parts = status_line.decode("latin-1").strip().split()
+            status_code = int(status_text)
+            reason = " ".join(reason_parts)
+        except (ValueError, IndexError) as error:
+            raise McpUnavailableError("MCP proxy CONNECT returned invalid status") from error
+        response_headers: dict[str, str] = {}
+        while True:
+            line = await reader.readline()
+            if not line:
+                raise McpUnavailableError("MCP proxy CONNECT response headers truncated")
+            if line in {b"\r\n", b"\n"}:
+                break
+            header_text = line.decode("latin-1").strip()
+            if ":" not in header_text:
+                continue
+            name, value = header_text.split(":", 1)
+            response_headers[name.strip().lower()] = value.strip()
+        if not 200 <= status_code < 300:
+            body_text = ""
+            with contextlib.suppress(Exception):
+                raw_body = await asyncio.wait_for(
+                    _HttpBodyReader(reader, response_headers).read_all(),
+                    timeout=0.25,
+                )
+                body_text = _redact_text(
+                    raw_body.decode("utf-8", "replace")[:500],
+                    self._secrets(),
+                )
+            message = f"MCP proxy CONNECT failed with HTTP {status_code} {reason}".strip()
+            if body_text:
+                message = f"{message}: {body_text}"
+            raise McpUnavailableError(message)
+
+    async def _open_connection_for_url(
+        self,
+        url: str,
+    ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, _McpConnectionInfo]:
+        parsed = urlsplit(url)
+        host = parsed.hostname
+        if not host:
+            raise McpProtocolError("MCP HTTP URL has no host")
+        scheme = parsed.scheme.lower()
+        if scheme not in _HTTP_TRANSPORTS:
+            raise McpProtocolError("MCP HTTP URL scheme is invalid")
+        try:
+            port = parsed.port or (443 if scheme == "https" else 80)
+        except ValueError as error:
+            raise McpProtocolError(f"MCP HTTP URL has invalid port: {error}") from error
+        target_ssl = scheme == "https"
+        proxy_url = self.config.proxy_url
+        if proxy_url is None:
+            ssl_context = self._build_ssl_context() if target_ssl else None
+            reader, writer = await self._open_network(
+                host,
+                port,
+                ssl_context=ssl_context,
+                server_hostname=host,
+                label=self.config.safe_url,
+            )
+            return reader, writer, _McpConnectionInfo()
+        proxy = urlsplit(proxy_url)
+        proxy_host = proxy.hostname
+        if not proxy_host:
+            raise McpUnavailableError("MCP proxy_url has no host")
+        proxy_scheme = proxy.scheme.lower()
+        try:
+            proxy_port = proxy.port or (443 if proxy_scheme == "https" else 80)
+        except ValueError as error:
+            raise McpUnavailableError("MCP proxy_url has invalid port") from error
+        proxy_ssl_context = self._build_ssl_context() if proxy_scheme == "https" else None
+        reader, writer = await self._open_network(
+            proxy_host,
+            proxy_port,
+            ssl_context=proxy_ssl_context,
+            server_hostname=proxy_host,
+            label=self.config.safe_proxy_url,
+        )
+        proxy_authorization = self.config.proxy_auth_header
+        try:
+            if target_ssl:
+                await self._proxy_connect_tunnel(
+                    reader,
+                    writer,
+                    host,
+                    port,
+                    proxy_authorization,
+                )
+                try:
+                    await writer.start_tls(
+                        self._build_ssl_context(),
+                        server_hostname=host,
+                    )
+                except (OSError, ssl.SSLError) as error:
+                    raise McpUnavailableError(
+                        f"MCP TLS handshake through proxy failed for "
+                        f"{self.config.safe_url}: "
+                        f"{_redact_text(str(error), self._secrets())}"
+                    ) from error
+                return reader, writer, _McpConnectionInfo()
+            return (
+                reader,
+                writer,
+                _McpConnectionInfo(
+                    via_http_proxy=True,
+                    proxy_authorization=proxy_authorization,
+                ),
+            )
+        except BaseException:
+            await self._close_writer(writer)
+            raise
+
+    async def _open_writer(
+        self,
+        url: str,
+    ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        reader, writer, _info = await self._open_connection_for_url(url)
+        return reader, writer
 
     async def _close_writer(self, writer: asyncio.StreamWriter) -> None:
         self._active_writers.discard(writer)
@@ -2464,6 +2723,7 @@ class McpHttpClient:
             "host",
             "connection",
             "transfer-encoding",
+            "proxy-authorization",
         }
         for name, value in self.config.headers.items():
             lower = name.lower()
@@ -2637,6 +2897,9 @@ class McpHttpClient:
         *,
         include_secrets: bool = True,
         authorization_override: str | None = None,
+        absolute_form: bool = False,
+        proxy_authorization: str | None = None,
+        http_method: str = "POST",
     ) -> bytes:
         parsed = urlsplit(url)
         host = parsed.hostname or ""
@@ -2648,6 +2911,7 @@ class McpHttpClient:
         path = parsed.path or "/"
         if parsed.query:
             path = f"{path}?{parsed.query}"
+        request_target = f"{parsed.scheme.lower()}://{host_header}{path}" if absolute_form else path
         headers = self._headers_for_request(
             method,
             include_secrets=include_secrets,
@@ -2656,8 +2920,10 @@ class McpHttpClient:
         headers["Host"] = host_header
         headers["Content-Length"] = str(len(body))
         headers["Connection"] = "close"
+        if absolute_form and proxy_authorization:
+            headers["Proxy-Authorization"] = proxy_authorization
         lines = [
-            f"POST {path} HTTP/1.1",
+            f"{http_method.upper()} {request_target} HTTP/1.1",
             *(f"{name}: {value}" for name, value in headers.items()),
             "",
             "",
@@ -2695,7 +2961,7 @@ class McpHttpClient:
                 if self._oauth_provider is not None and include_secrets:
                     token_used = await self._oauth_provider.get_token()
                     authorization_override = f"Bearer {token_used}"
-                reader, writer = await self._open_writer(current_url)
+                reader, writer, connection_info = await self._open_connection_for_url(current_url)
                 self._active_writers.add(writer)
                 request_bytes = self._build_http_request(
                     current_url,
@@ -2703,6 +2969,8 @@ class McpHttpClient:
                     method,
                     include_secrets=include_secrets,
                     authorization_override=authorization_override,
+                    absolute_form=connection_info.via_http_proxy,
+                    proxy_authorization=connection_info.proxy_authorization,
                 )
                 writer.write(request_bytes)
                 await writer.drain()
@@ -3099,45 +3367,29 @@ class McpHttpClient:
     async def _terminate_session(self) -> None:
         if self._session_id is None or self.config.url is None:
             return
-        parsed = urlsplit(self.config.url)
-        host = parsed.hostname or ""
-        if ":" in host and not host.startswith("["):
-            host = f"[{host}]"
-        port = parsed.port
-        default_port = 443 if parsed.scheme.lower() == "https" else 80
-        host_header = host if port in (None, default_port) else f"{host}:{port}"
-        path = parsed.path or "/"
-        if parsed.query:
-            path = f"{path}?{parsed.query}"
+        url = self.config.url
         authorization_override: str | None = None
         if self._oauth_provider is not None:
             token = await self._oauth_provider.get_token()
             authorization_override = f"Bearer {token}"
-        headers = self._headers_for_request(
-            "DELETE",
-            authorization_override=authorization_override,
-        )
-        headers["Host"] = host_header
-        headers["Content-Length"] = "0"
-        headers["Connection"] = "close"
-        request_bytes = "\r\n".join(
-            [
-                f"DELETE {path} HTTP/1.1",
-                *(f"{name}: {value}" for name, value in headers.items()),
-                "",
-                "",
-            ]
-        ).encode("latin-1")
-        writer: asyncio.StreamWriter | None = None
+        reader, writer, connection_info = await self._open_connection_for_url(url)
+        self._active_writers.add(writer)
         try:
-            reader, writer = await self._open_writer(self.config.url)
-            self._active_writers.add(writer)
+            request_bytes = self._build_http_request(
+                url,
+                b"",
+                "DELETE",
+                include_secrets=True,
+                authorization_override=authorization_override,
+                absolute_form=connection_info.via_http_proxy,
+                proxy_authorization=connection_info.proxy_authorization,
+                http_method="DELETE",
+            )
             writer.write(request_bytes)
             await writer.drain()
             await reader.readline()
         finally:
-            if writer is not None:
-                await self._close_writer(writer)
+            await self._close_writer(writer)
 
     async def _abort(self, error: BaseException) -> None:
         if self._last_error is None:
@@ -3198,6 +3450,7 @@ def _config_secrets(config: McpServerConfig) -> tuple[str, ...]:
     values.extend(config.headers.values())
     if config.oauth is not None:
         values.extend(config.oauth.secrets())
+    values.extend(config.proxy_secrets())
     return tuple(item for item in values if item)
 
 
@@ -3596,6 +3849,7 @@ class McpToolAdapter:
                         if config.is_http and config.ca_bundle is not None
                         else None
                     ),
+                    "proxy_url": (config.safe_proxy_url if config.is_http else None),
                     "original_server": config.server_id,
                     "original_tool": raw_name,
                     "server": server_seg,
@@ -3675,6 +3929,7 @@ class McpToolAdapter:
                         if config.is_http and config.ca_bundle is not None
                         else None
                     ),
+                    "proxy_url": (config.safe_proxy_url if config.is_http else None),
                     "original_server": config.server_id,
                     "server": server_seg,
                     "instructions": instructions.get(config.server_id),
