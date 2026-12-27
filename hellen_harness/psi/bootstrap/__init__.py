@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -32,6 +32,7 @@ from hellen_harness.beta.public.builtin_tools import (
 from hellen_harness.beta.public.compactions import CompactionCheckpointRepository
 from hellen_harness.beta.public.context_config import ContextConfigRepository
 from hellen_harness.beta.public.line_state import LineStateRepository
+from hellen_harness.beta.public.lsp import LspQueryTool, LspServerConfig
 from hellen_harness.beta.public.mcp import McpToolAdapter
 from hellen_harness.beta.public.models import ModelRegistry
 from hellen_harness.beta.public.orchestration import (
@@ -93,6 +94,10 @@ async def build_runtime(
     audit_sink: ToolAuditSink | None = None,
     participant_invoker: ParticipantInvoker | Callable[[ParticipantInvocation], Any] | None = None,
     participant_invoke_requires_approval: bool = True,
+    lsp_server: LspServerConfig | Mapping[str, Any] | LspQueryTool | None = None,
+    lsp_config: LspServerConfig | Mapping[str, Any] | None = None,
+    lsp_tool: LspQueryTool | None = None,
+    lsp: LspServerConfig | Mapping[str, Any] | LspQueryTool | None = None,
     clock: Callable[[], datetime] = _clock,
 ) -> AgentRuntime:
     """Собрать рантайм; схема ролей дополняется при первом запуске."""
@@ -103,6 +108,21 @@ async def build_runtime(
     resolved_shell_sandbox = shell_sandbox if shell_sandbox is not None else sandbox
     resolved_image_backend = image_backend if image_backend is not None else backend
     resolved_mcp_adapters = tuple(mcp_adapters)
+    if lsp is not None:
+        if any(item is not None for item in (lsp_tool, lsp_server, lsp_config)):
+            raise ValueError("pass lsp or lsp_tool/lsp_server/lsp_config, not both")
+        lsp_server = lsp
+    if lsp_tool is not None and (lsp_server is not None or lsp_config is not None):
+        raise ValueError("pass lsp_tool or lsp_server/lsp_config, not both")
+    if lsp_server is not None and lsp_config is not None:
+        raise ValueError("pass lsp_server or lsp_config, not both")
+    resolved_lsp_tool = lsp_tool
+    if resolved_lsp_tool is None:
+        raw_lsp = lsp_server if lsp_server is not None else lsp_config
+        if isinstance(raw_lsp, LspQueryTool):
+            resolved_lsp_tool = raw_lsp
+        elif raw_lsp is not None:
+            resolved_lsp_tool = LspQueryTool(raw_lsp)
     image_tool_enabled = blob_store is not None
     resolver_storage = StorageResolver()
     storage = resolver_storage.make_json_storage(model_root)
@@ -144,6 +164,7 @@ async def build_runtime(
         or web_search_provider is not None
         or audit_sink is not None
         or participant_invoker is not None
+        or resolved_lsp_tool is not None
     )
 
     def _builtin_tools() -> list[object]:
@@ -171,6 +192,8 @@ async def build_runtime(
                     requires_approval=participant_invoke_requires_approval,
                 )
             )
+        if resolved_lsp_tool is not None:
+            builtins.append(resolved_lsp_tool)
         return builtins
 
     using_registry_override = (

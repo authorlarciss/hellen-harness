@@ -81,6 +81,24 @@ from hellen_harness.beta.public.line_state import KIND_LINE as KIND_LINE
 from hellen_harness.beta.public.line_state import LINE_AXES as LINE_AXES
 from hellen_harness.beta.public.line_state import LineStateRepository as LineStateRepository
 from hellen_harness.beta.public.locks import SessionLeaseKeeper as SessionLeaseKeeper
+from hellen_harness.beta.public.lsp import DEFAULT_LSP_TIMEOUT_S as DEFAULT_LSP_TIMEOUT_S
+from hellen_harness.beta.public.lsp import LSP_PROTOCOL_VERSION as LSP_PROTOCOL_VERSION
+from hellen_harness.beta.public.lsp import LSPClient as LSPClient
+from hellen_harness.beta.public.lsp import LspClient as LspClient
+from hellen_harness.beta.public.lsp import LspConfig as LspConfig
+from hellen_harness.beta.public.lsp import LspDiagnosticUpdate as LspDiagnosticUpdate
+from hellen_harness.beta.public.lsp import LspError as LspError
+from hellen_harness.beta.public.lsp import LspProtocolError as LspProtocolError
+from hellen_harness.beta.public.lsp import LSPQueryTool as LSPQueryTool
+from hellen_harness.beta.public.lsp import LspQueryTool as LspQueryTool
+from hellen_harness.beta.public.lsp import LspRpcError as LspRpcError
+from hellen_harness.beta.public.lsp import LSPServerConfig as LSPServerConfig
+from hellen_harness.beta.public.lsp import LspServerConfig as LspServerConfig
+from hellen_harness.beta.public.lsp import LspTimeoutError as LspTimeoutError
+from hellen_harness.beta.public.lsp import LSPTool as LSPTool
+from hellen_harness.beta.public.lsp import LspTool as LspTool
+from hellen_harness.beta.public.lsp import LspUnavailableError as LspUnavailableError
+from hellen_harness.beta.public.lsp import StdioLspClient as StdioLspClient
 from hellen_harness.beta.public.mcp import DEFAULT_MCP_TIMEOUT_S as DEFAULT_MCP_TIMEOUT_S
 from hellen_harness.beta.public.mcp import MCP_PROTOCOL_VERSION as MCP_PROTOCOL_VERSION
 from hellen_harness.beta.public.mcp import McpClient as McpClient
@@ -235,6 +253,24 @@ from hellen_harness.psi.contracts.alpha import UserInputStatus as UserInputStatu
 from hellen_harness.psi.contracts.alpha import UserInputStep as UserInputStep
 
 __all__ = [
+    "LSPQueryTool",
+    "LSP_PROTOCOL_VERSION",
+    "DEFAULT_LSP_TIMEOUT_S",
+    "StdioLspClient",
+    "LSPServerConfig",
+    "LspUnavailableError",
+    "LspTool",
+    "LspTimeoutError",
+    "LspServerConfig",
+    "LspRpcError",
+    "LspQueryTool",
+    "LspProtocolError",
+    "LspError",
+    "LspDiagnosticUpdate",
+    "LspConfig",
+    "LspClient",
+    "LSPTool",
+    "LSPClient",
     "McpTransportClient",
     "McpHttpError",
     "MCPHttpClient",
