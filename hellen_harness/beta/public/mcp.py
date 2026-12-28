@@ -7,6 +7,7 @@ import base64
 import contextlib
 import copy
 import hashlib
+import inspect
 import json
 import math
 import os
@@ -480,6 +481,7 @@ class McpServerConfig:
         http_proxy: str | None = None,
         https_proxy: str | None = None,
         max_redirects: int = 5,
+        server_request_handler: Callable[..., Any] | None = None,
     ) -> None:
         raw_id = server_id if server_id is not None else (name if name is not None else id)
         if not isinstance(raw_id, str) or not raw_id.strip():
@@ -589,6 +591,8 @@ class McpServerConfig:
             raise ValueError("MCP max_redirects must be an integer")
         if max_redirects < 0 or max_redirects > 20:
             raise ValueError("MCP max_redirects must be between 0 and 20")
+        if server_request_handler is not None and not callable(server_request_handler):
+            raise ValueError("MCP server_request_handler must be callable or None")
         self.server_id = raw_id
         self.transport = normalized_transport
         self.url = None if normalized_transport == "stdio" else str(url)
@@ -607,6 +611,7 @@ class McpServerConfig:
         self.tls_verify = tls_verify
         self.proxy_url = normalized_proxy
         self.max_redirects = max_redirects
+        self.server_request_handler = server_request_handler
 
     @property
     def name(self) -> str:
@@ -700,6 +705,7 @@ class McpServerConfig:
             ),
             proxy_url=proxy_value,
             max_redirects=int(data.get("max_redirects", 5)),
+            server_request_handler=data.get("server_request_handler"),
         )
 
     def __repr__(self) -> str:
@@ -2369,6 +2375,7 @@ class McpHttpClient:
         proxy: str | None = None,
         http_proxy: str | None = None,
         https_proxy: str | None = None,
+        server_request_handler: Callable[..., Any] | None = None,
     ) -> None:
         if isinstance(config_or_url, McpServerConfig):
             self.config = config_or_url
@@ -2417,11 +2424,22 @@ class McpHttpClient:
         self.instructions: str | None = None
         self.notifications: list[dict[str, Any]] = []
         self.cancelled_requests: list[int] = []
+        self.server_requests: list[dict[str, Any]] = []
+        self.server_request_errors: list[str] = []
+        self.server_request_error_details: list[dict[str, Any]] = []
         self.stderr_tail: list[str] = []
         self._last_error: BaseException | None = None
         self._next_id = 0
         self._session_id: str | None = None
         self._active_writers: set[asyncio.StreamWriter] = set()
+        if server_request_handler is not None and not callable(server_request_handler):
+            raise ValueError("MCP server_request_handler must be callable or None")
+        configured_handler = getattr(self.config, "server_request_handler", None)
+        if configured_handler is not None and not callable(configured_handler):
+            raise ValueError("MCP config server_request_handler must be callable or None")
+        self._server_request_handler: Callable[..., Any] | None = (
+            server_request_handler if server_request_handler is not None else configured_handler
+        )
         if oauth_provider is not None and not isinstance(oauth_provider, OAuthTokenProvider):
             raise ValueError("MCP oauth_provider must be OAuthTokenProvider or None")
         if oauth_provider is not None:
@@ -2491,6 +2509,24 @@ class McpHttpClient:
     @property
     def safe_proxy_url(self) -> str | None:
         return self.config.safe_proxy_url
+
+    @property
+    def server_request_handler(self) -> Callable[..., Any] | None:
+        return self._server_request_handler
+
+    @server_request_handler.setter
+    def server_request_handler(self, handler: Callable[..., Any] | None) -> None:
+        if handler is not None and not callable(handler):
+            raise ValueError("MCP server_request_handler must be callable or None")
+        self._server_request_handler = handler
+
+    @property
+    def server_errors(self) -> list[str]:
+        return self.server_request_errors
+
+    @property
+    def server_request_error_records(self) -> list[dict[str, Any]]:
+        return self.server_request_error_details
 
     def _build_ssl_context(self) -> ssl.SSLContext:
         try:
@@ -2765,9 +2801,283 @@ class McpHttpClient:
             headers["Authorization"] = f"Bearer {self.config.bearer_token}"
         if self._session_id is not None and include_secrets:
             headers["Mcp-Session-Id"] = self._session_id
-        if self.initialized and method != "initialize":
+        if (self.initialized and method != "initialize") or method == "server_request_response":
             headers["MCP-Protocol-Version"] = self.protocol_version
         return headers
+
+    @staticmethod
+    def _is_server_request_message(message: Any) -> bool:
+        return (
+            isinstance(message, Mapping)
+            and "method" in message
+            and "id" in message
+            and "result" not in message
+            and "error" not in message
+        )
+
+    def _redact_server_value(self, value: Any) -> Any:
+        if value is None:
+            return None
+        return _json_safe_value(_redact_mapping(value, self._secrets()))
+
+    def _record_server_request_error(
+        self,
+        message: str,
+        *,
+        code: int | None = None,
+        method: str | None = None,
+        request_id: Any = None,
+        data: Any = None,
+    ) -> None:
+        redacted_message = _redact_text(str(message), self._secrets())
+        if redacted_message not in self.server_request_errors:
+            self.server_request_errors.append(redacted_message)
+        detail: dict[str, Any] = {"message": redacted_message}
+        if code is not None:
+            detail["code"] = code
+        if method is not None:
+            detail["method"] = method
+        if request_id is not None:
+            detail["id"] = request_id
+        if data is not None:
+            detail["data"] = self._redact_server_value(data)
+        self.server_request_error_details.append(detail)
+
+    def _server_request_error_from_exception(self, error: BaseException) -> dict[str, Any]:
+        if isinstance(error, McpRpcError):
+            code = error.code if isinstance(error.code, int) else -32000
+            message = str(error) or "MCP server request handler error"
+            data = error.data
+        else:
+            code = -32603
+            text = str(error)
+            message = f"{type(error).__name__}: {text}" if text else type(error).__name__
+            data = None
+        redacted_message = _redact_text(message, self._secrets())
+        error_obj: dict[str, Any] = {"code": code, "message": redacted_message}
+        if data is not None:
+            error_obj["data"] = self._redact_server_value(data)
+        return error_obj
+
+    def _server_request_response_from_handler_result(
+        self,
+        raw: Any,
+    ) -> tuple[Any, dict[str, Any] | None]:
+        if isinstance(raw, McpRpcError):
+            return None, self._server_request_error_from_exception(raw)
+        if isinstance(raw, Mapping) and "error" in raw and raw.get("error") is not None:
+            value = raw.get("error")
+            if isinstance(value, Mapping):
+                raw_code = value.get("code")
+                code = (
+                    raw_code
+                    if isinstance(raw_code, int) and not isinstance(raw_code, bool)
+                    else -32000
+                )
+                message = _redact_text(
+                    str(value.get("message", "MCP server request handler error")),
+                    self._secrets(),
+                )
+                error_obj: dict[str, Any] = {"code": code, "message": message}
+                if value.get("data") is not None:
+                    error_obj["data"] = self._redact_server_value(value.get("data"))
+                return None, error_obj
+            message = _redact_text(
+                str(value) if str(value) else "MCP server request handler error",
+                self._secrets(),
+            )
+            return None, {"code": -32000, "message": message}
+        return self._redact_server_value(raw), None
+
+    async def _invoke_server_request_handler(
+        self,
+        handler: Callable[..., Any],
+        message: Mapping[str, Any],
+        method: str,
+        params: Any,
+    ) -> Any:
+        params_payload: Any = (
+            dict(params) if isinstance(params, Mapping) else ({} if params is None else params)
+        )
+        try:
+            signature = inspect.signature(handler)
+        except (TypeError, ValueError):
+            raw = handler(method, params_payload)
+        else:
+            parameters = list(signature.parameters.values())
+            positional = [
+                item
+                for item in parameters
+                if item.kind
+                in (
+                    inspect.Parameter.POSITIONAL_ONLY,
+                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                )
+            ]
+            has_varargs = any(item.kind is inspect.Parameter.VAR_POSITIONAL for item in parameters)
+            if has_varargs or len(positional) >= 2:
+                first_name = positional[0].name.lower() if positional else ""
+                if first_name in {"params", "arguments", "args"}:
+                    raw = handler(params_payload, method)
+                else:
+                    raw = handler(method, params_payload)
+            elif len(positional) == 1:
+                name = positional[0].name.lower()
+                if name in {"request", "message", "payload", "req"}:
+                    raw = handler(dict(message))
+                elif name in {"params", "arguments", "args"}:
+                    raw = handler(params_payload)
+                else:
+                    raw = handler(method)
+            else:
+                kwargs: dict[str, Any] = {}
+                for item in parameters:
+                    if item.kind is not inspect.Parameter.KEYWORD_ONLY:
+                        continue
+                    name = item.name.lower()
+                    if name in {"method", "tool", "name"}:
+                        kwargs[item.name] = method
+                    elif name in {"params", "arguments", "args"}:
+                        kwargs[item.name] = params_payload
+                    elif name in {"request", "message", "payload"}:
+                        kwargs[item.name] = dict(message)
+                    elif item.default is inspect.Parameter.empty:
+                        kwargs[item.name] = params_payload
+                if any(item.kind is inspect.Parameter.VAR_KEYWORD for item in parameters):
+                    kwargs.setdefault("method", method)
+                    kwargs.setdefault("params", params_payload)
+                raw = handler(**kwargs)
+        if inspect.isawaitable(raw):
+            raw = await raw
+        return raw
+
+    async def _send_server_response(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        method: str,
+        request_id: Any,
+    ) -> tuple[bool, str | None]:
+        del method, request_id
+        if self.closed:
+            return False, "MCP client is closed"
+        send_timeout = max(0.05, min(self.timeout_s, 5.0))
+        try:
+            await asyncio.wait_for(
+                self._exchange(
+                    _json_safe_value(payload),
+                    request_id=None,
+                    method="server_request_response",
+                    expect_response=False,
+                ),
+                timeout=send_timeout,
+            )
+            return True, None
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:  # noqa: BLE001 - response delivery is best-effort
+            return False, _redact_text(str(error), self._secrets())
+
+    async def _handle_http_server_request(self, message: Mapping[str, Any]) -> None:
+        request_id = message.get("id")
+        raw_method = message.get("method")
+        method = raw_method if isinstance(raw_method, str) else str(raw_method)
+        params_present = "params" in message
+        raw_params = message.get("params")
+        redacted_params = self._redact_server_value(raw_params) if params_present else None
+        record: dict[str, Any] = {
+            "jsonrpc": message.get("jsonrpc", "2.0"),
+            "id": request_id,
+            "method": method,
+            "params": redacted_params,
+            "result": None,
+            "error": None,
+            "response": None,
+            "sent": False,
+            "response_sent": False,
+            "response_error": None,
+            "handled": False,
+            "auto": False,
+        }
+        if not params_present:
+            record.pop("params", None)
+        self.server_requests.append(record)
+        result: Any = None
+        error: dict[str, Any] | None = None
+        if method == "ping":
+            result = {}
+            record["auto"] = True
+            record["handled"] = True
+        else:
+            handler = self._server_request_handler
+            if handler is None:
+                error = {"code": -32601, "message": "method not found"}
+            else:
+                record["handled"] = True
+                try:
+                    raw = await self._invoke_server_request_handler(
+                        handler,
+                        message,
+                        method,
+                        raw_params,
+                    )
+                except asyncio.CancelledError:
+                    record["response_error"] = "cancelled"
+                    self._record_server_request_error(
+                        "server request handler cancelled",
+                        code=-32000,
+                        method=method,
+                        request_id=request_id,
+                    )
+                    raise
+                except Exception as exc:  # noqa: BLE001 - handler errors become JSON-RPC errors
+                    error = self._server_request_error_from_exception(exc)
+                else:
+                    result, error = self._server_request_response_from_handler_result(raw)
+        response: dict[str, Any]
+        if error is not None:
+            response = {"jsonrpc": "2.0", "id": request_id, "error": error}
+            record["error"] = error
+            self._record_server_request_error(
+                str(error.get("message", "MCP server request handler error")),
+                code=error.get("code") if isinstance(error.get("code"), int) else None,
+                method=method,
+                request_id=request_id,
+                data=error.get("data"),
+            )
+        else:
+            response = {"jsonrpc": "2.0", "id": request_id, "result": result}
+            record["result"] = result
+        record["response"] = self._redact_server_value(response)
+        if self.closed:
+            sent = False
+            response_error: str | None = "MCP client is closed"
+        else:
+            try:
+                sent, response_error = await self._send_server_response(
+                    response,
+                    method=method,
+                    request_id=request_id,
+                )
+            except asyncio.CancelledError:
+                record["response_error"] = "cancelled"
+                self._record_server_request_error(
+                    "server request response cancelled",
+                    code=-32000,
+                    method=method,
+                    request_id=request_id,
+                )
+                raise
+        record["sent"] = sent
+        record["response_sent"] = sent
+        record["response_error"] = response_error
+        if response_error:
+            self._record_server_request_error(
+                f"server request response failed: {response_error}",
+                code=-32000,
+                method=method,
+                request_id=request_id,
+            )
 
     def _consume_rpc_message(
         self,
@@ -2837,7 +3147,7 @@ class McpHttpClient:
         found = False
         result: Any = None
 
-        def process_event() -> None:
+        async def process_event() -> None:
             nonlocal found, result
             if not data_lines:
                 return
@@ -2851,6 +3161,9 @@ class McpHttpClient:
                 raise McpProtocolError(f"MCP SSE sent invalid JSON: {error}") from error
             messages = decoded if isinstance(decoded, list) else [decoded]
             for message in messages:
+                if self._is_server_request_message(message):
+                    await self._handle_http_server_request(message)
+                    continue
                 matched, message_result = self._consume_rpc_message(
                     message,
                     request_id,
@@ -2873,7 +3186,7 @@ class McpHttpClient:
                 line = bytes(buffer[:newline_index]).rstrip(b"\r")
                 del buffer[: newline_index + 1]
                 if not line:
-                    process_event()
+                    await process_event()
                 elif line.startswith(b":"):
                     continue
                 elif line.startswith(b"data:"):
@@ -2884,7 +3197,7 @@ class McpHttpClient:
                 elif line.startswith((b"event:", b"id:", b"retry:")):
                     continue
         if not found and data_lines:
-            process_event()
+            await process_event()
         if not found:
             raise McpProtocolError("MCP SSE stream ended without JSON-RPC response")
         return result
@@ -3423,6 +3736,9 @@ class McpHttpClient:
         self._session_id = None
         self.notifications.clear()
         self.cancelled_requests.clear()
+        self.server_requests.clear()
+        self.server_request_errors.clear()
+        self.server_request_error_details.clear()
         self.server_info = {}
         self.server_capabilities = {}
         self.instructions = None
@@ -3507,6 +3823,7 @@ class McpToolAdapter:
         timeout_s: float | None = None,
         protocol_version: str | None = None,
         client: McpTransportClient | None = None,
+        server_request_handler: Callable[..., Any] | None = None,
     ) -> None:
         self._servers: list[McpServerConfig] = []
         if isinstance(servers, McpServerConfig):
@@ -3542,13 +3859,19 @@ class McpToolAdapter:
             raise ValueError("pass allowed_servers or allowlist, not both")
         raw_allowed = allowed_servers if allowed_servers is not None else allowlist
         self._allowed_servers = None if raw_allowed is None else set(raw_allowed)
+        if server_request_handler is not None and not callable(server_request_handler):
+            raise ValueError("MCP server_request_handler must be callable or None")
         if client_factory is not None:
             self._client_factory = client_factory
         else:
 
             def default_client_factory(config: McpServerConfig) -> McpTransportClient:
                 if config.is_http:
-                    return McpHttpClient(config, protocol_version=protocol_version)
+                    return McpHttpClient(
+                        config,
+                        protocol_version=protocol_version,
+                        server_request_handler=server_request_handler,
+                    )
                 return McpStdioClient(config, protocol_version=protocol_version)
 
             self._client_factory = default_client_factory

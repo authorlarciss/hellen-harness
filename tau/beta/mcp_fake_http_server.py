@@ -27,6 +27,8 @@ class FakeMcpHttpState:
     require_session: bool = False
     slow_delay_s: float = 0.5
     requests: list[dict[str, Any]] = field(default_factory=list)
+    server_responses: list[dict[str, Any]] = field(default_factory=list)
+    server_response_status: int = 202
     cancelled: list[dict[str, Any]] = field(default_factory=list)
     deleted_sessions: list[str] = field(default_factory=list)
     require_oauth: bool = False
@@ -44,7 +46,16 @@ class FakeMcpHttpState:
 
 
 def _public_descriptor(item: dict[str, Any]) -> dict[str, Any]:
-    hidden = {"text", "blob", "contents", "slow", "callMode", "error"}
+    hidden = {
+        "text",
+        "blob",
+        "contents",
+        "slow",
+        "callMode",
+        "error",
+        "serverRequests",
+        "server_requests",
+    }
     return {key: value for key, value in item.items() if key not in hidden}
 
 
@@ -101,6 +112,7 @@ class _FakeHandler(BaseHTTPRequestHandler):
         payload: dict[str, Any],
         *,
         headers: dict[str, str] | None = None,
+        server_requests: list[dict[str, Any]] | None = None,
     ) -> None:
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -121,6 +133,8 @@ class _FakeHandler(BaseHTTPRequestHandler):
             'event: message\ndata: {"jsonrpc":"2.0",'
             '"method":"notifications/progress","params":{"done":0}}\n\n'
         )
+        for request in server_requests or []:
+            chunk("event: message\ndata: " + json.dumps(request, separators=(",", ":")) + "\n\n")
         chunk("event: message\ndata: " + json.dumps(payload, separators=(",", ":")) + "\n\n")
         self.wfile.write(b"0\r\n\r\n")
         self.wfile.flush()
@@ -131,9 +145,10 @@ class _FakeHandler(BaseHTTPRequestHandler):
         *,
         sse: bool = False,
         headers: dict[str, str] | None = None,
+        server_requests: list[dict[str, Any]] | None = None,
     ) -> None:
-        if sse or self.state.sse:
-            self._send_sse(payload, headers=headers)
+        if sse or self.state.sse or server_requests:
+            self._send_sse(payload, headers=headers, server_requests=server_requests)
         else:
             self._send_json(payload, headers=headers)
 
@@ -334,6 +349,23 @@ class _FakeHandler(BaseHTTPRequestHandler):
         ):
             self._send_json({"error": "missing session"}, status=400)
             return
+        if "method" not in body and "id" in body and ("result" in body or "error" in body):
+            with self.state.lock:
+                self.state.server_responses.append(
+                    {
+                        "path": self.path,
+                        "headers": {key.lower(): value for key, value in self.headers.items()},
+                        "body": body,
+                    }
+                )
+            if self.state.server_response_status == 202:
+                self._send_empty(202)
+            else:
+                self._send_json(
+                    {"error": "server response rejected"},
+                    status=self.state.server_response_status,
+                )
+            return
         if method == "initialize":
             capabilities: dict[str, Any] = {"tools": {}}
             if self.state.resources or self.state.resource_templates:
@@ -439,6 +471,15 @@ class _FakeHandler(BaseHTTPRequestHandler):
                 )
                 return
             text = str(arguments.get("text", tool_name))
+            raw_server_requests = descriptor.get(
+                "serverRequests",
+                descriptor.get("server_requests", []),
+            )
+            server_requests = (
+                [dict(item) for item in raw_server_requests]
+                if isinstance(raw_server_requests, list)
+                else []
+            )
             self._respond(
                 {
                     "jsonrpc": "2.0",
@@ -448,7 +489,8 @@ class _FakeHandler(BaseHTTPRequestHandler):
                         "isError": False,
                     },
                 },
-                sse=mode == "sse",
+                sse=mode == "sse" or bool(server_requests),
+                server_requests=server_requests,
             )
             return
         if method == "resources/list":
