@@ -226,6 +226,11 @@ from hellen_harness.beta.public.sandbox import DEFAULT_RLIMIT_NPROC as DEFAULT_R
 from hellen_harness.beta.public.sandbox import DEFAULT_RLIMITS as DEFAULT_RLIMITS
 from hellen_harness.beta.public.sandbox import DEFAULT_SANDBOX_MODE as DEFAULT_SANDBOX_MODE
 from hellen_harness.beta.public.sandbox import (
+    DEFAULT_SECCOMP_DENY_SYSCALLS as DEFAULT_SECCOMP_DENY_SYSCALLS,
+)
+from hellen_harness.beta.public.sandbox import SCMP_ACT_ALLOW as SCMP_ACT_ALLOW
+from hellen_harness.beta.public.sandbox import SCMP_ACT_ERRNO_EPERM as SCMP_ACT_ERRNO_EPERM
+from hellen_harness.beta.public.sandbox import (
     BubblewrapBackend as BubblewrapBackend,
 )
 from hellen_harness.beta.public.sandbox import (
@@ -387,6 +392,9 @@ from hellen_harness.psi.contracts.alpha import WaitOutcome as WaitOutcome
 from hellen_harness.psi.contracts.alpha import WaitResult as WaitResult
 
 __all__ = [
+    "DEFAULT_SECCOMP_DENY_SYSCALLS",
+    "SCMP_ACT_ALLOW",
+    "SCMP_ACT_ERRNO_EPERM",
     "DEFAULT_RLIMIT_AS",
     "DEFAULT_RLIMIT_CPU",
     "DEFAULT_RLIMITS",

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ctypes
 import inspect
 import math
 import os
@@ -54,6 +55,33 @@ DEFAULT_RLIMIT_NPROC = 256
 DEFAULT_RLIMIT_NOFILE = 256
 DEFAULT_RLIMIT_CPU = DEFAULT_RLIMIT_CPU_S
 DEFAULT_RLIMIT_AS = DEFAULT_RLIMIT_AS_BYTES
+SCMP_ACT_ALLOW = 0x7FFF0000
+SCMP_ACT_ERRNO_EPERM = 0x00050001
+DEFAULT_SECCOMP_DENY_SYSCALLS = (
+    "ptrace",
+    "mount",
+    "umount2",
+    "pivot_root",
+    "chroot",
+    "setns",
+    "unshare",
+    "kexec_load",
+    "kexec_file_load",
+    "reboot",
+    "swapon",
+    "swapoff",
+    "init_module",
+    "delete_module",
+    "bpf",
+    "keyctl",
+    "add_key",
+    "request_key",
+    "io_uring_setup",
+    "process_vm_readv",
+    "process_vm_writev",
+    "perf_event_open",
+    "userfaultfd",
+)
 _SANDBOX_MODE_ALIASES = {
     "read-only": SandboxMode.READ_ONLY,
     "readonly": SandboxMode.READ_ONLY,
@@ -485,6 +513,37 @@ def minimal_sandbox_env(
 scrubbed_env = minimal_sandbox_env
 
 
+class _SeccompUnavailableError(RuntimeError):
+    pass
+
+
+def _parse_seccomp_policy(value: bool | str | None) -> str:
+    if value is False:
+        return "off"
+    if value is True or value is None:
+        return "auto"
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"invalid seccomp policy {value!r}")
+    normalized = value.strip().lower().replace("_", "-")
+    if normalized in {"off", "disabled", "disable", "none", "false"}:
+        return "off"
+    if normalized in {"auto", "optional", "on", "true"}:
+        return "auto"
+    if normalized in {"required", "strict", "enforce", "fail-closed", "failclosed"}:
+        return "required"
+    raise ValueError(f"invalid seccomp policy {value!r}")
+
+
+def _fd_accepts_kwarg(callable_obj: Callable[..., Any], name: str) -> bool:
+    try:
+        parameters = inspect.signature(callable_obj).parameters
+    except (TypeError, ValueError):
+        return False
+    if name in parameters:
+        return True
+    return any(parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values())
+
+
 def _coerce_result(raw: Any) -> SandboxResult:
     if isinstance(raw, SandboxResult):
         return raw
@@ -560,6 +619,7 @@ async def _run_subprocess(
     env: Mapping[str, str],
     timeout_s: float,
     max_output_bytes: int,
+    pass_fds: Sequence[int] = (),
 ) -> SandboxResult:
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -569,6 +629,7 @@ async def _run_subprocess(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
+            pass_fds=tuple(pass_fds),
         )
     except OSError as error:
         raise SandboxUnavailableError(f"sandbox process failed to start: {error}") from error
@@ -670,7 +731,17 @@ class BwrapSandbox(SandboxBackend):
         danger_full_access: bool | None = None,
         rlimits: SandboxRlimits | Mapping[str, Any] | None = None,
         ulimits: SandboxRlimits | Mapping[str, Any] | None = None,
+        seccomp: bool | str = True,
+        seccomp_policy: bool | str | None = None,
+        seccomp_lib: Any | None = None,
+        libseccomp: Any | None = None,
+        seccomp_loader: Callable[[str], Any] | None = None,
+        seccomp_required: bool = False,
+        require_seccomp: bool = False,
+        seccomp_deny: Sequence[str] | None = None,
     ) -> None:
+        if seccomp_lib is not None and libseccomp is not None:
+            raise ValueError("pass seccomp_lib or libseccomp, not both")
         if sandbox_mode is not None:
             mode = sandbox_mode
         self._mode = coerce_sandbox_mode(mode)
@@ -699,6 +770,31 @@ class BwrapSandbox(SandboxBackend):
         self._selected_hardening: _BwrapHardening = _DEFAULT_HARDENING
         self._hardening_warnings: tuple[str, ...] = ()
         self._help_options: set[str] | None = None
+        if seccomp_policy is not None:
+            seccomp = seccomp_policy
+        self._seccomp_mode = _parse_seccomp_policy(seccomp)
+        if seccomp_required or require_seccomp:
+            if self._seccomp_mode == "off" and seccomp is False:
+                raise ValueError("seccomp required conflicts with seccomp=False")
+            self._seccomp_mode = "required"
+        if not isinstance(seccomp_required, bool) or not isinstance(require_seccomp, bool):
+            raise ValueError("seccomp_required/require_seccomp must be bool")
+        self._seccomp_required = self._seccomp_mode == "required"
+        self._seccomp_lib_injected = seccomp_lib if seccomp_lib is not None else libseccomp
+        self._seccomp_loader = seccomp_loader or ctypes.CDLL
+        deny = DEFAULT_SECCOMP_DENY_SYSCALLS if seccomp_deny is None else tuple(seccomp_deny)
+        for name in deny:
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError("seccomp_deny must contain non-empty syscall names")
+        self._seccomp_deny = tuple(name.strip() for name in deny)
+        self._seccomp_checked = False
+        self._seccomp_available = False
+        self._seccomp_enabled = False
+        self._seccomp_degraded = False
+        self._seccomp_warnings: tuple[str, ...] = ()
+        self._seccomp_error: str | None = None
+        self._seccomp_bindings: dict[str, Any] = {}
+        self._seccomp_build_fds: list[int] = []
 
     @property
     def name(self) -> str:
@@ -719,6 +815,234 @@ class BwrapSandbox(SandboxBackend):
     @property
     def rlimits(self) -> SandboxRlimits:
         return self._rlimits
+
+    @property
+    def seccomp_mode(self) -> str:
+        return self._seccomp_mode
+
+    @property
+    def seccomp_enabled(self) -> bool:
+        if self._seccomp_mode == "off":
+            return False
+        if not self._seccomp_checked:
+            with contextlib.suppress(Exception):
+                self._prepare_seccomp_policy()
+        return self._seccomp_enabled
+
+    @property
+    def seccomp(self) -> bool:
+        return self.seccomp_enabled
+
+    @property
+    def seccomp_degraded(self) -> bool:
+        return self._seccomp_degraded
+
+    @property
+    def seccomp_warnings(self) -> tuple[str, ...]:
+        return self._seccomp_warnings
+
+    @property
+    def seccomp_denied_syscalls(self) -> tuple[str, ...]:
+        return self._seccomp_deny
+
+    @property
+    def seccomp_metadata(self) -> dict[str, Any]:
+        if self._seccomp_mode != "off" and not self._seccomp_checked:
+            with contextlib.suppress(Exception):
+                self._prepare_seccomp_policy()
+        return {
+            "mode": self._seccomp_mode,
+            "available": self._seccomp_available,
+            "enabled": self._seccomp_enabled,
+            "degraded": self._seccomp_degraded,
+            "warnings": list(self._seccomp_warnings),
+            "denied_syscalls": list(self._seccomp_deny),
+        }
+
+    @property
+    def hardening_metadata(self) -> dict[str, Any]:
+        return {
+            "cap_drop": self._selected_hardening.cap_drop,
+            "user_ns": self._selected_hardening.user_ns,
+            "warnings": list(self._hardening_warnings),
+            "seccomp": dict(self.seccomp_metadata),
+        }
+
+    def _add_seccomp_warning(self, message: str) -> None:
+        if message not in self._seccomp_warnings:
+            self._seccomp_warnings = (*self._seccomp_warnings, message)
+        if message not in self._hardening_warnings:
+            self._hardening_warnings = (*self._hardening_warnings, message)
+
+    def _configure_seccomp_symbol(
+        self,
+        lib: Any,
+        name: str,
+        argtypes: list[Any] | None,
+        restype: Any,
+    ) -> Any:
+        try:
+            fn = getattr(lib, name)
+        except AttributeError:
+            raise _SeccompUnavailableError(f"libseccomp missing symbol {name}") from None
+        if not callable(fn):
+            raise _SeccompUnavailableError(f"libseccomp symbol {name} is not callable")
+        if argtypes is not None:
+            with contextlib.suppress(AttributeError, TypeError):
+                fn.argtypes = argtypes
+                fn.restype = restype
+        return fn
+
+    def _load_seccomp_lib(self) -> None:
+        if self._seccomp_bindings:
+            return
+        injected = self._seccomp_lib_injected
+        if injected is False:
+            raise _SeccompUnavailableError("libseccomp unavailable")
+        lib = injected
+        if lib is None:
+            errors: list[str] = []
+            for name in ("libseccomp.so.2", "libseccomp.so"):
+                try:
+                    lib = self._seccomp_loader(name)
+                    break
+                except OSError as error:
+                    errors.append(f"{name}: {error}")
+            if lib is None:
+                raise _SeccompUnavailableError("libseccomp is unavailable: " + "; ".join(errors))
+        disp = ctypes.c_void_p
+        uint = ctypes.c_uint
+        int_type = ctypes.c_int
+        specs: dict[str, tuple[list[Any] | None, Any]] = {
+            "seccomp_init": ([uint], disp),
+            "seccomp_rule_add": ([disp, uint, int_type, uint], int_type),
+            "seccomp_syscall_resolve_name": ([ctypes.c_char_p], int_type),
+            "seccomp_export_bpf": ([disp, int_type], int_type),
+            "seccomp_release": ([disp], None),
+        }
+        bindings: dict[str, Any] = {}
+        for name, (argtypes, restype) in specs.items():
+            bindings[name] = self._configure_seccomp_symbol(lib, name, argtypes, restype)
+        self._seccomp_bindings = bindings
+
+    def _prepare_seccomp_policy(self) -> bool:
+        if self._seccomp_mode == "off":
+            self._seccomp_enabled = False
+            self._seccomp_degraded = False
+            return False
+        if self._seccomp_checked:
+            if self._seccomp_available:
+                self._seccomp_enabled = True
+                return True
+            if self._seccomp_required:
+                raise SandboxUnavailableError(
+                    f"seccomp required but unavailable: "
+                    f"{self._seccomp_error or 'libseccomp is unavailable'}"
+                )
+            return False
+        self._seccomp_checked = True
+        try:
+            self._load_seccomp_lib()
+        except Exception as error:  # noqa: BLE001 - fallback metadata
+            self._seccomp_available = False
+            self._seccomp_enabled = False
+            self._seccomp_degraded = True
+            self._seccomp_error = str(error)
+            warning = f"hardening fallback: seccomp unavailable ({error})"
+            self._add_seccomp_warning(warning)
+            if self._seccomp_required:
+                raise SandboxUnavailableError(
+                    f"seccomp required but unavailable: {error}"
+                ) from error
+            return False
+        self._seccomp_available = True
+        self._seccomp_enabled = True
+        self._seccomp_degraded = False
+        return True
+
+    def _create_export_fd(self) -> int:
+        if hasattr(os, "memfd_create"):
+            fd = os.memfd_create("hellen-seccomp", 0)
+        else:
+            import tempfile
+
+            with tempfile.TemporaryFile() as tmp:
+                fd = os.dup(tmp.fileno())
+        os.set_inheritable(fd, True)
+        return fd
+
+    def _new_seccomp_fd(self) -> int | None:
+        if not self._prepare_seccomp_policy():
+            return None
+        fd: int | None = None
+        ctx: Any | None = None
+        try:
+            fd = self._create_export_fd()
+            init = self._seccomp_bindings["seccomp_init"]
+            rule_add = self._seccomp_bindings["seccomp_rule_add"]
+            resolve = self._seccomp_bindings["seccomp_syscall_resolve_name"]
+            export_bpf = self._seccomp_bindings["seccomp_export_bpf"]
+            ctx = init(SCMP_ACT_ALLOW)
+            if not ctx:
+                raise _SeccompUnavailableError("seccomp_init returned NULL")
+            for name in self._seccomp_deny:
+                try:
+                    number = int(resolve(name.encode("utf-8")))
+                except Exception as error:  # noqa: BLE001
+                    raise _SeccompUnavailableError(
+                        f"seccomp syscall resolve failed for {name!r}: {error}"
+                    ) from error
+                if number < 0:
+                    continue
+                try:
+                    result = int(rule_add(ctx, SCMP_ACT_ERRNO_EPERM, number, 0))
+                except Exception as error:  # noqa: BLE001
+                    raise _SeccompUnavailableError(
+                        f"seccomp rule add failed for {name!r}: {error}"
+                    ) from error
+                if result != 0:
+                    raise _SeccompUnavailableError(
+                        f"seccomp rule add failed for {name!r}: code {result}"
+                    )
+            try:
+                export_result = int(export_bpf(ctx, fd))
+            except Exception as error:  # noqa: BLE001
+                raise _SeccompUnavailableError(f"seccomp_export_bpf failed: {error}") from error
+            if export_result != 0:
+                raise _SeccompUnavailableError(f"seccomp_export_bpf failed: code {export_result}")
+            os.lseek(fd, 0, os.SEEK_SET)
+            return fd
+        except Exception as error:  # noqa: BLE001
+            if fd is not None:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+            self._seccomp_enabled = False
+            self._seccomp_degraded = True
+            self._seccomp_error = str(error)
+            self._add_seccomp_warning(f"hardening fallback: seccomp failed ({error})")
+            if self._seccomp_required:
+                raise SandboxUnavailableError(f"seccomp required but failed: {error}") from error
+            return None
+        finally:
+            if ctx is not None:
+                with contextlib.suppress(Exception):
+                    self._seccomp_bindings["seccomp_release"](ctx)
+
+    def _release_build_seccomp_fds(self) -> None:
+        for fd in self._seccomp_build_fds:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        self._seccomp_build_fds.clear()
+
+    def close(self) -> None:
+        self._release_build_seccomp_fds()
+
+    aclose = close
+    shutdown = close
+
+    def __del__(self) -> None:
+        with contextlib.suppress(Exception):
+            self._release_build_seccomp_fds()
 
     def _effective_mode(self, request: SandboxCommand) -> SandboxMode:
         if request.mode is None:
@@ -775,6 +1099,7 @@ class BwrapSandbox(SandboxBackend):
         bwrap: str,
         hardening: _BwrapHardening,
         mode: SandboxMode | None = None,
+        seccomp_fd: int | None = None,
     ) -> list[str]:
         effective_mode = self._mode if mode is None else mode
         argv = [
@@ -801,6 +1126,8 @@ class BwrapSandbox(SandboxBackend):
             argv.append("--unshare-net")
         if self._hide_home:
             argv.extend(["--tmpfs", "/home", "--tmpfs", "/root"])
+        if seccomp_fd is not None:
+            argv.extend(["--seccomp", str(seccomp_fd)])
         argv.extend(["--", "/bin/true"])
         return argv
 
@@ -890,50 +1217,63 @@ class BwrapSandbox(SandboxBackend):
         path: str,
         hardening: _BwrapHardening,
     ) -> tuple[bool, str | None]:
-        argv = self._probe_command_for(path, hardening)
-        if self._probe_runner is not None:
-            try:
-                raw = self._probe_runner(
-                    argv,
-                    cwd=Path("/"),
-                    env=minimal_sandbox_env(),
-                    timeout_s=self._probe_timeout_s,
-                    max_output_bytes=4096,
-                )
-            except Exception as error:  # noqa: BLE001
-                return False, f"sandbox probe failed: {error}"
-            if isinstance(raw, bool):
-                if not raw:
-                    return False, "sandbox probe returned false"
-                return True, None
-            if isinstance(raw, Mapping):
-                code = raw.get("exit_code", raw.get("returncode"))
-                stderr = raw.get("stderr", "")
-            else:
-                code = getattr(raw, "exit_code", getattr(raw, "returncode", None))
-                stderr = getattr(raw, "stderr", "")
-            if code == 0:
-                return True, None
-            detail = str(stderr or "").strip()[-200:]
-            return False, f"sandbox probe exited {code}" + (f": {detail}" if detail else "")
+        seccomp_fd: int | None = None
         try:
-            completed = subprocess.run(  # noqa: S603 - readiness probe argv is internal
-                argv,
-                cwd="/",
-                env=minimal_sandbox_env(),
-                capture_output=True,
-                timeout=self._probe_timeout_s,
-                check=False,
-                start_new_session=True,
-            )
-        except (OSError, subprocess.TimeoutExpired) as error:
-            return False, f"sandbox probe failed: {error}"
-        if completed.returncode != 0:
-            stderr = completed.stderr.decode("utf-8", "replace").strip()
-            return False, f"sandbox probe exited {completed.returncode}" + (
-                f": {stderr[-300:]}" if stderr else ""
-            )
-        return True, None
+            seccomp_fd = self._new_seccomp_fd()
+        except SandboxUnavailableError as error:
+            return False, str(error)
+        try:
+            argv = self._probe_command_for(path, hardening, seccomp_fd=seccomp_fd)
+            if self._probe_runner is not None:
+                kwargs: dict[str, Any] = {
+                    "cwd": Path("/"),
+                    "env": minimal_sandbox_env(),
+                    "timeout_s": self._probe_timeout_s,
+                    "max_output_bytes": 4096,
+                }
+                if seccomp_fd is not None and _fd_accepts_kwarg(self._probe_runner, "pass_fds"):
+                    kwargs["pass_fds"] = (seccomp_fd,)
+                try:
+                    raw = self._probe_runner(argv, **kwargs)
+                except Exception as error:  # noqa: BLE001
+                    return False, f"sandbox probe failed: {error}"
+                if isinstance(raw, bool):
+                    if not raw:
+                        return False, "sandbox probe returned false"
+                    return True, None
+                if isinstance(raw, Mapping):
+                    code = raw.get("exit_code", raw.get("returncode"))
+                    stderr = raw.get("stderr", "")
+                else:
+                    code = getattr(raw, "exit_code", getattr(raw, "returncode", None))
+                    stderr = getattr(raw, "stderr", "")
+                if code == 0:
+                    return True, None
+                detail = str(stderr or "").strip()[-200:]
+                return False, f"sandbox probe exited {code}" + (f": {detail}" if detail else "")
+            try:
+                completed = subprocess.run(  # noqa: S603 - readiness probe argv is internal
+                    argv,
+                    cwd="/",
+                    env=minimal_sandbox_env(),
+                    capture_output=True,
+                    timeout=self._probe_timeout_s,
+                    check=False,
+                    start_new_session=True,
+                    pass_fds=(seccomp_fd,) if seccomp_fd is not None else (),
+                )
+            except (OSError, subprocess.TimeoutExpired) as error:
+                return False, f"sandbox probe failed: {error}"
+            if completed.returncode != 0:
+                stderr = completed.stderr.decode("utf-8", "replace").strip()
+                return False, f"sandbox probe exited {completed.returncode}" + (
+                    f": {stderr[-300:]}" if stderr else ""
+                )
+            return True, None
+        finally:
+            if seccomp_fd is not None:
+                with contextlib.suppress(OSError):
+                    os.close(seccomp_fd)
 
     def probe(self) -> bool:
         """Fail-closed readiness probe with hardening flag fallback."""
@@ -951,6 +1291,25 @@ class BwrapSandbox(SandboxBackend):
                 self.last_probe_error = "sandbox probe override is false"
                 return False
             return True
+        try:
+            self._prepare_seccomp_policy()
+        except Exception as seccomp_error:  # noqa: BLE001 - required seccomp fails closed
+            self.last_probe_error = str(seccomp_error)
+            return False
+        if self._seccomp_enabled and (
+            self._ready_override is not None
+            or (self._probe_runner is None and self._runner is not None)
+        ):
+            # Transport doubles/ready overrides skip the real probe; validate
+            # seccomp export explicitly so required failures stay fail-closed.
+            try:
+                check_fd = self._new_seccomp_fd()
+            except SandboxUnavailableError as seccomp_error:
+                self.last_probe_error = str(seccomp_error)
+                return False
+            if check_fd is not None:
+                with contextlib.suppress(OSError):
+                    os.close(check_fd)
         if self._ready_override is not None:
             self._selected_hardening = _DEFAULT_HARDENING
             if not self._ready_override:
@@ -970,7 +1329,10 @@ class BwrapSandbox(SandboxBackend):
             ok, error = self._probe_variant_once(path, hardening)
             if ok:
                 self._selected_hardening = hardening
-                self._hardening_warnings = self._harness_warnings(hardening)
+                self._hardening_warnings = (
+                    *self._harness_warnings(hardening),
+                    *self._seccomp_warnings,
+                )
                 return True
             label = f"cap-drop={'on' if hardening.cap_drop else 'off'},userns={hardening.user_ns}"
             failures.append(f"{label}: {error or 'probe failed'}")
@@ -989,6 +1351,28 @@ class BwrapSandbox(SandboxBackend):
         return self._which_path("bash") or "/bin/bash"
 
     def build_command(self, request: SandboxCommand) -> list[str]:
+        mode = self._effective_mode(request)
+        self._require_danger_allowed(mode)
+        if mode is SandboxMode.DANGER_FULL_ACCESS:
+            return self._build_command_with_fd(request, None)
+        seccomp_fd = self._new_seccomp_fd()
+        if seccomp_fd is not None:
+            self._seccomp_build_fds.append(seccomp_fd)
+        try:
+            return self._build_command_with_fd(request, seccomp_fd)
+        except Exception:
+            if seccomp_fd is not None:
+                with contextlib.suppress(ValueError):
+                    self._seccomp_build_fds.remove(seccomp_fd)
+                with contextlib.suppress(OSError):
+                    os.close(seccomp_fd)
+            raise
+
+    def _build_command_with_fd(
+        self,
+        request: SandboxCommand,
+        seccomp_fd: int | None,
+    ) -> list[str]:
         mode = self._effective_mode(request)
         self._require_danger_allowed(mode)
         root = Path(request.root).expanduser().resolve()
@@ -1043,10 +1427,11 @@ class BwrapSandbox(SandboxBackend):
             argv.extend(["--ro-bind", str(root), str(root)])
         else:
             argv.extend(["--bind", str(root), str(root)])
+        argv.extend(["--chdir", str(cwd)])
+        if seccomp_fd is not None:
+            argv.extend(["--seccomp", str(seccomp_fd)])
         argv.extend(
             [
-                "--chdir",
-                str(cwd),
                 "--",
                 *rlimit_prefix,
                 bash,
@@ -1073,6 +1458,7 @@ class BwrapSandbox(SandboxBackend):
             raise SandboxUnavailableError("custom sandbox runner does not support streaming")
         mode = self._effective_mode(request)
         self._require_danger_allowed(mode)
+        seccomp_fd: int | None = None
         if mode is not SandboxMode.DANGER_FULL_ACCESS:
             if not self.available():
                 raise SandboxUnavailableError(f"sandbox executable {self._executable!r} not found")
@@ -1080,19 +1466,28 @@ class BwrapSandbox(SandboxBackend):
                 raise SandboxUnavailableError(
                     self.last_probe_error or "sandbox readiness probe failed"
                 )
-        argv = self.build_command(request)
-        spawn_cwd = request.cwd if mode is SandboxMode.DANGER_FULL_ACCESS else request.root
+            seccomp_fd = self._new_seccomp_fd()
         try:
-            proc = await asyncio.create_subprocess_exec(
-                *argv,
-                cwd=str(spawn_cwd),
-                env=dict(request.env),
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                start_new_session=True,
-            )
-        except OSError as error:
-            raise SandboxUnavailableError(f"sandbox process failed to start: {error}") from error
+            argv = self._build_command_with_fd(request, seccomp_fd)
+            spawn_cwd = request.cwd if mode is SandboxMode.DANGER_FULL_ACCESS else request.root
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *argv,
+                    cwd=str(spawn_cwd),
+                    env=dict(request.env),
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    start_new_session=True,
+                    pass_fds=(seccomp_fd,) if seccomp_fd is not None else (),
+                )
+            except OSError as error:
+                raise SandboxUnavailableError(
+                    f"sandbox process failed to start: {error}"
+                ) from error
+        finally:
+            if seccomp_fd is not None:
+                with contextlib.suppress(OSError):
+                    os.close(seccomp_fd)
 
         async def pump(
             stream: asyncio.StreamReader | None,
@@ -1152,6 +1547,7 @@ class BwrapSandbox(SandboxBackend):
     async def run(self, request: SandboxCommand) -> SandboxResult:
         mode = self._effective_mode(request)
         self._require_danger_allowed(mode)
+        seccomp_fd: int | None = None
         if mode is not SandboxMode.DANGER_FULL_ACCESS:
             if not self.available():
                 raise SandboxUnavailableError(f"sandbox executable {self._executable!r} not found")
@@ -1159,27 +1555,37 @@ class BwrapSandbox(SandboxBackend):
                 raise SandboxUnavailableError(
                     self.last_probe_error or "sandbox readiness probe failed"
                 )
-        argv = self.build_command(request)
-        runner = self._runner or _run_subprocess
-        spawn_cwd = request.cwd if mode is SandboxMode.DANGER_FULL_ACCESS else request.root
-        kwargs: dict[str, Any] = {
-            "cwd": Path(spawn_cwd),
-            "env": dict(request.env),
-            "timeout_s": request.timeout_s,
-            "max_output_bytes": request.max_output_bytes,
-        }
-        if self._runner is not None:
-            parameters: Mapping[str, inspect.Parameter]
-            try:
-                parameters = inspect.signature(runner).parameters
-            except (TypeError, ValueError):
-                parameters = {}
-            if "timeout_s" not in parameters and "timeout" in parameters:
-                kwargs["timeout"] = kwargs.pop("timeout_s")
-        raw = runner(argv, **kwargs)
-        if inspect.isawaitable(raw):
-            raw = await raw
-        return _coerce_result(raw)
+            seccomp_fd = self._new_seccomp_fd()
+        try:
+            argv = self._build_command_with_fd(request, seccomp_fd)
+            runner = self._runner or _run_subprocess
+            spawn_cwd = request.cwd if mode is SandboxMode.DANGER_FULL_ACCESS else request.root
+            kwargs: dict[str, Any] = {
+                "cwd": Path(spawn_cwd),
+                "env": dict(request.env),
+                "timeout_s": request.timeout_s,
+                "max_output_bytes": request.max_output_bytes,
+            }
+            if self._runner is not None:
+                parameters: Mapping[str, inspect.Parameter]
+                try:
+                    parameters = inspect.signature(runner).parameters
+                except (TypeError, ValueError):
+                    parameters = {}
+                if "timeout_s" not in parameters and "timeout" in parameters:
+                    kwargs["timeout"] = kwargs.pop("timeout_s")
+                if seccomp_fd is not None and _fd_accepts_kwarg(runner, "pass_fds"):
+                    kwargs["pass_fds"] = (seccomp_fd,)
+            elif seccomp_fd is not None:
+                kwargs["pass_fds"] = (seccomp_fd,)
+            raw = runner(argv, **kwargs)
+            if inspect.isawaitable(raw):
+                raw = await raw
+            return _coerce_result(raw)
+        finally:
+            if seccomp_fd is not None:
+                with contextlib.suppress(OSError):
+                    os.close(seccomp_fd)
 
 
 BwrapBackend = BwrapSandbox
@@ -1190,6 +1596,7 @@ SandboxUnavailable = SandboxUnavailableError
 
 __all__ = [
     "DEFAULT_MAX_OUTPUT_BYTES",
+    "DEFAULT_SECCOMP_DENY_SYSCALLS",
     "DEFAULT_MIN_ENV_KEYS",
     "DEFAULT_RLIMITS",
     "DEFAULT_RLIMIT_AS",
@@ -1213,6 +1620,8 @@ __all__ = [
     "SandboxRequest",
     "SandboxResult",
     "SandboxRlimits",
+    "SCMP_ACT_ALLOW",
+    "SCMP_ACT_ERRNO_EPERM",
     "SandboxUnavailable",
     "SandboxUnavailableError",
     "coerce_sandbox_mode",
