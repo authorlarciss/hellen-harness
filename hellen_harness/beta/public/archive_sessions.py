@@ -39,6 +39,9 @@ from hellen_harness.psi.contracts.alpha import (
     DynStatus,
     DynTurn,
     FinishReason,
+    Note,
+    NoteAuthor,
+    NoteId,
     Participant,
     ParticipantKind,
     ParticipantStatus,
@@ -63,10 +66,12 @@ from hellen_harness.psi.contracts.alpha import (
     UserInputStatus,
     UserInputStep,
 )
+from hellen_harness.psi.contracts.iota import new_note_id
 
 SESSION_KIND = Kind("hellen.agent.session")
 PARTICIPANT_KIND = Kind("hellen.agent.participant")
 PIN_KIND = Kind("hellen.agent.pin")
+NOTE_KIND = Kind("hellen.agent.note")
 TURN_KIND = Kind("hellen.agent.turn")
 SUMMARY_KIND = Kind("hellen.agent.summary")
 STEP_KIND = Kind("hellen.agent.step")
@@ -683,6 +688,264 @@ class ArchiveSessionStore:
             created_at=created_at,
             author=author,
             supersedes=PinId(supersedes_text) if supersedes_text is not None else None,
+            owner=owner,
+        )
+
+    async def append_note(
+        self,
+        session_id: SessionId | Note | None = None,
+        note: Note | None = None,
+        *,
+        created_at: datetime | None = None,
+        updated_at: datetime | None = None,
+    ) -> Note:
+        if isinstance(session_id, Note):
+            if note is not None:
+                raise ValueError("ambiguous append_note arguments")
+            note = session_id
+            owner_session = note.session_id
+        elif note is None:
+            raise ValueError("append_note requires Note")
+        elif session_id is None:
+            owner_session = note.session_id
+        elif isinstance(session_id, str):
+            owner_session = SessionId(session_id)
+        else:
+            raise ValueError("append_note session_id must be a string or None")
+        if note.session_id != owner_session:
+            raise ArchiveSessionStoreError("note session_id does not match owner session")
+        session = await self.get_session(owner_session)
+        if session is None:
+            raise ArchiveSessionStoreError(f"note owner session {owner_session!r} not found")
+        entity_id = EntityId(str(note.id))
+        existing_entity = await self._engine.get(entity_id)
+        if existing_entity is not None:
+            raise ArchiveSessionStoreError(f"note {note.id!r} already exists")
+        if note.supersedes is not None:
+            target = await self.get_note(owner_session, note.supersedes)
+            if target is None:
+                raise ArchiveSessionStoreError(
+                    f"note supersedes target {note.supersedes!r} not found"
+                )
+            if target.owner != note.owner:
+                raise ArchiveSessionStoreError(
+                    "note cannot supersede a note owned by another owner"
+                )
+        existing_notes = await self._note_entities(owner_session)
+        next_order = (
+            max(
+                (_number(entity, "hellen.agent.note_order") or 0 for entity in existing_notes),
+                default=0,
+            )
+            + 1
+        )
+        now = created_at or note.created_at
+        entity = self._note_entity(
+            note,
+            order=next_order,
+            created_at=note.created_at,
+            updated_at=updated_at or note.updated_at or now,
+        )
+        errors = await self._engine.append(entity, _USER_CONTEXT)
+        _raise_errors(errors, "note")
+        stored = await self._engine.get(entity_id)
+        if stored is None or stored.kind != NOTE_KIND:
+            raise ArchiveSessionStoreError("note disappeared after write")
+        return self._note_from_entity(stored)
+
+    async def get_note(
+        self,
+        session_id: SessionId,
+        note_id: NoteId,
+        *,
+        owner: DynOwner | str | None = None,
+    ) -> Note | None:
+        entity = await self._engine.get(EntityId(str(note_id)))
+        if (
+            entity is None
+            or entity.kind != NOTE_KIND
+            or entity.deleted_at is not None
+            or _reference(entity, "hellen.agent.note_session") != str(session_id)
+        ):
+            return None
+        note = self._note_from_entity(entity)
+        if owner is not None:
+            resolved_owner = DynOwner.coerce(owner)
+            if not note.owner.is_shared and note.owner != resolved_owner:
+                return None
+        return note
+
+    async def list_notes(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+        active_only: bool = False,
+    ) -> tuple[Note, ...]:
+        resolved_owner = None if owner is None else DynOwner.coerce(owner)
+        entities = await self._note_entities(session_id)
+        ordered = sorted(
+            entities,
+            key=lambda entity: (
+                _number(entity, "hellen.agent.note_order") or 0,
+                _date(entity, "hellen.agent.note_created_at") or entity.provenance.at,
+                str(entity.id),
+            ),
+        )
+        notes = tuple(self._note_from_entity(entity) for entity in ordered)
+        if resolved_owner is not None:
+            notes = tuple(note for note in notes if note.owner == resolved_owner)
+        if active_only:
+            superseded = {str(note.supersedes) for note in notes if note.supersedes is not None}
+            notes = tuple(note for note in notes if str(note.id) not in superseded)
+        return notes
+
+    async def update_note(
+        self,
+        session_id: SessionId,
+        note_id: NoteId,
+        text: str | None = None,
+        *,
+        owner: DynOwner | str | None = None,
+        updated_at: datetime | None = None,
+    ) -> Note:
+        if text is not None and (not isinstance(text, str) or not text.strip()):
+            raise ValueError("note text must be non-empty")
+        entity_id = EntityId(str(note_id))
+        entity = await self._engine.get(entity_id)
+        if (
+            entity is None
+            or entity.kind != NOTE_KIND
+            or entity.deleted_at is not None
+            or _reference(entity, "hellen.agent.note_session") != str(session_id)
+        ):
+            raise ArchiveSessionStoreError(f"note {note_id!r} not found")
+        existing = self._note_from_entity(entity)
+        if owner is not None and existing.owner != DynOwner.coerce(owner):
+            raise ArchiveSessionStoreError(f"note {note_id!r} belongs to another owner")
+        if text is None and updated_at is None:
+            return existing
+        now = updated_at or self._clock()
+        updated = replace(
+            existing,
+            text=existing.text if text is None else text,
+            updated_at=now,
+        )
+        order = int(_number(entity, "hellen.agent.note_order") or 0)
+        replacement = self._note_entity(
+            updated,
+            order=order,
+            created_at=existing.created_at,
+            updated_at=now,
+        )
+        errors = await self._engine.put(replacement, _USER_CONTEXT, expected_rev=entity.rev)
+        _raise_errors(errors, "note")
+        stored = await self._engine.get(entity_id)
+        if stored is None or stored.kind != NOTE_KIND:
+            raise ArchiveSessionStoreError("note disappeared after update")
+        return self._note_from_entity(stored)
+
+    async def revise_note(
+        self,
+        session_id: SessionId,
+        note_id: NoteId,
+        text: str,
+        *,
+        new_id: NoteId | None = None,
+        author: NoteAuthor | str | None = None,
+        owner: DynOwner | str | None = None,
+        created_at: datetime | None = None,
+    ) -> Note:
+        target = await self.get_note(session_id, note_id, owner=owner)
+        if target is None:
+            raise ArchiveSessionStoreError(f"note {note_id!r} not found")
+        if owner is not None and target.owner != DynOwner.coerce(owner):
+            raise ArchiveSessionStoreError(f"note {note_id!r} belongs to another owner")
+        now = created_at or self._clock()
+        resolved_author = (
+            target.author
+            if author is None
+            else (author if isinstance(author, NoteAuthor) else NoteAuthor(author))
+        )
+        replacement = Note(
+            id=NoteId(str(new_id)) if new_id is not None else new_note_id(),
+            session_id=session_id,
+            text=text,
+            created_at=now,
+            updated_at=now,
+            author=resolved_author,
+            supersedes=target.id,
+            owner=target.owner,
+        )
+        return await self.append_note(session_id, replacement)
+
+    supersede_note = revise_note
+
+    async def _note_entities(self, session_id: SessionId) -> list[Entity]:
+        return [
+            entity
+            for entity in await self._engine.list()
+            if entity.kind == NOTE_KIND
+            and entity.deleted_at is None
+            and _reference(entity, "hellen.agent.note_session") == str(session_id)
+        ]
+
+    def _note_entity(
+        self,
+        note: Note,
+        *,
+        order: int,
+        created_at: datetime,
+        updated_at: datetime,
+    ) -> Entity:
+        facets: dict[str, tuple[FacetValue, ...]] = {
+            "hellen.agent.note_session": (ReferenceValue(target=EntityId(str(note.session_id))),),
+            "hellen.agent.note_text": (TextValue(value=note.text),),
+            "hellen.agent.note_owner": (TextValue(value=str(note.owner)),),
+            "hellen.agent.note_author": (CategoricalValue(value=note.author.value),),
+            "hellen.agent.note_order": (MeasurableValue(value=float(order)),),
+            "hellen.agent.note_created_at": (DateValue(value=_ms(created_at)),),
+            "hellen.agent.note_updated_at": (DateValue(value=_ms(updated_at)),),
+        }
+        if note.supersedes is not None:
+            facets["hellen.agent.note_supersedes"] = (
+                ReferenceValue(target=EntityId(str(note.supersedes))),
+            )
+        actor = Actor.AGENT if note.author is NoteAuthor.AGENT else Actor.USER
+        return Entity(
+            id=EntityId(str(note.id)),
+            kind=NOTE_KIND,
+            provenance=Provenance(actor=actor, source="harness", at=created_at),
+            capabilities=_EDITABLE,
+            facets=facets,
+        )
+
+    def _note_from_entity(self, entity: Entity) -> Note:
+        session_text = _reference(entity, "hellen.agent.note_session")
+        text = _text(entity, "hellen.agent.note_text")
+        created_at = _date(entity, "hellen.agent.note_created_at") or entity.provenance.at
+        if session_text is None or text is None:
+            raise ArchiveSessionStoreError(f"note {entity.id!r}: missing required axes")
+        owner_text = _text(entity, "hellen.agent.note_owner") or "shared"
+        try:
+            owner = DynOwner(owner_text)
+        except ValueError as error:
+            raise ArchiveSessionStoreError(f"note {entity.id!r}: invalid owner") from error
+        author_text = _categorical(entity, "hellen.agent.note_author") or "user"
+        try:
+            author = NoteAuthor(author_text)
+        except ValueError as error:
+            raise ArchiveSessionStoreError(f"note {entity.id!r}: invalid author") from error
+        updated_at = _date(entity, "hellen.agent.note_updated_at") or created_at
+        supersedes_text = _reference(entity, "hellen.agent.note_supersedes")
+        return Note(
+            id=NoteId(str(entity.id)),
+            session_id=SessionId(session_text),
+            text=text,
+            created_at=created_at,
+            updated_at=updated_at,
+            author=author,
+            supersedes=NoteId(supersedes_text) if supersedes_text is not None else None,
             owner=owner,
         )
 

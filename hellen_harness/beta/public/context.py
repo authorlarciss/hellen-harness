@@ -20,6 +20,7 @@ from hellen_harness.psi.contracts.alpha import (
     DynOwner,
     DynTurn,
     Effect,
+    Note,
     Pin,
     Session,
     SessionProfile,
@@ -73,6 +74,7 @@ def assemble_prompt(
     user_turn: Turn,
     pins: tuple[Pin, ...] = (),
     effects: tuple[Effect, ...] = (),
+    notes: tuple[Note, ...] = (),
     dyn: tuple[DynTurn, ...] = (),
     mode: ContextMode = ContextMode.DYNAMIC,
     raw_tail: int = 0,
@@ -178,6 +180,20 @@ def assemble_prompt(
             suffix = " irreversible" if effect.irreversible else ""
             undo = f" undo={effect.undo_ref}" if effect.undo_ref else ""
             lines.append(f"- {effect.kind.value} {effect.path}{suffix}{undo}")
+    visible_notes = tuple(
+        note for note in notes if note.owner.is_shared or note.owner == context_owner_resolved
+    )
+    superseded_note_ids = {
+        str(note.supersedes) for note in visible_notes if note.supersedes is not None
+    }
+    visible_notes = tuple(note for note in visible_notes if str(note.id) not in superseded_note_ids)
+    if visible_notes:
+        lines.append("notes:")
+        ordered_notes = sorted(
+            visible_notes,
+            key=lambda note: (not note.owner.is_shared, note.created_at),
+        )
+        lines.extend(f"- {note.text}" for note in ordered_notes)
     lines.append("history:")
     tail_start = 0 if mode is ContextMode.STATIC else max(0, len(history) - raw_tail)
     range_at: dict[int, tuple[Summary, int]] = {}
@@ -577,6 +593,7 @@ def assemble_range_prompt(
     ratio: float,
     pins: tuple[Pin, ...] = (),
     effects: tuple[Effect, ...] = (),
+    notes: tuple[Note, ...] = (),
 ) -> str:
     """Полный диалог с маркерами выбранного диапазона и целевым размером."""
     if not selected:
@@ -600,6 +617,10 @@ def assemble_range_prompt(
         lines.append("effects:")
         for effect in effects:
             lines.append(f"- {effect.kind.value} {effect.path}")
+    range_notes = tuple(note for note in notes if note.owner.is_shared)
+    if range_notes:
+        lines.append("notes:")
+        lines.extend(f"- {note.text}" for note in range_notes)
     lines.append("dialog:")
     for index, turn in enumerate(line):
         if index == start:

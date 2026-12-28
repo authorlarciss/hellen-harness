@@ -31,6 +31,8 @@ from hellen_harness.psi.contracts.alpha import (
     Lease,
     LeaseMismatchError,
     LogRecord,
+    Note,
+    NoteId,
     Participant,
     ParticipantStatus,
     Pin,
@@ -197,6 +199,67 @@ class ArchiveSessionLog:
             session_id,
             owner=owner,
             active_only=active_only,
+        )
+
+    async def append_note(
+        self,
+        session_id: SessionId,
+        note: Note,
+        *,
+        client_id: ClientId,
+        now: datetime,
+    ) -> Note:
+        self._require_lease(session_id, client_id)
+        if note.session_id != session_id:
+            raise ValueError("note session_id does not match session")
+        return await self._store.append_note(
+            session_id,
+            note,
+            created_at=now,
+        )
+
+    async def get_note(
+        self,
+        session_id: SessionId,
+        note_id: NoteId,
+        *,
+        owner: DynOwner | str | None = None,
+    ) -> Note | None:
+        await self.session(session_id)
+        return await self._store.get_note(session_id, note_id, owner=owner)
+
+    async def list_notes(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+        active_only: bool = False,
+    ) -> tuple[Note, ...]:
+        await self.session(session_id)
+        return await self._store.list_notes(
+            session_id,
+            owner=owner,
+            active_only=active_only,
+        )
+
+    async def update_note(
+        self,
+        session_id: SessionId,
+        note_id: NoteId,
+        text: str | None = None,
+        *,
+        owner: DynOwner | str | None = None,
+        client_id: ClientId,
+        now: datetime,
+    ) -> Note:
+        self._require_lease(session_id, client_id)
+        await self.session(session_id)
+        return await self._store.update_note(
+            session_id,
+            note_id,
+            text,
+            owner=owner,
+            updated_at=now,
         )
 
     async def read(self, session_id: SessionId) -> tuple[LogRecord, ...]:

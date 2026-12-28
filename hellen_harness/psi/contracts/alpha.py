@@ -163,6 +163,9 @@ from hellen_harness.alpha.public.model import Lease as Lease
 from hellen_harness.alpha.public.model import LeaseEvent as LeaseEvent
 from hellen_harness.alpha.public.model import LeaseMismatchError as LeaseMismatchError
 from hellen_harness.alpha.public.model import LogRecord as LogRecord
+from hellen_harness.alpha.public.model import Note as Note
+from hellen_harness.alpha.public.model import NoteAuthor as NoteAuthor
+from hellen_harness.alpha.public.model import NoteId as NoteId
 from hellen_harness.alpha.public.model import Participant as Participant
 from hellen_harness.alpha.public.model import ParticipantDisabledError as ParticipantDisabledError
 from hellen_harness.alpha.public.model import ParticipantKind as ParticipantKind
@@ -307,6 +310,7 @@ __all__ = [
     "TurnId",
     "DynId",
     "PinId",
+    "NoteId",
     "EffectId",
     "SummaryId",
     "ClientId",
@@ -349,6 +353,8 @@ __all__ = [
     "LeaseEvent",
     "Pin",
     "PinAuthor",
+    "Note",
+    "NoteAuthor",
     "Effect",
     "EffectKind",
     "Snapshot",

@@ -22,6 +22,7 @@ SessionId = NewType("SessionId", str)
 TurnId = NewType("TurnId", str)
 DynId = NewType("DynId", str)
 PinId = NewType("PinId", str)
+NoteId = NewType("NoteId", str)
 EffectId = NewType("EffectId", str)
 SummaryId = NewType("SummaryId", str)
 CompactionId = NewType("CompactionId", str)
@@ -708,6 +709,58 @@ class Pin:
                 raise ValueError(f"invalid pin owner: {self.owner!r}") from error
 
 
+# ---------------------------------------------------------------- note
+class NoteAuthor(StrEnum):
+    USER = "user"
+    AGENT = "agent"
+
+
+@dataclass(frozen=True, slots=True)
+class Note:
+    """Session-scoped agent/user memory note with owner visibility (ADR-0011)."""
+
+    id: NoteId
+    session_id: SessionId
+    text: str
+    created_at: datetime
+    author: NoteAuthor = NoteAuthor.USER
+    supersedes: NoteId | None = None
+    owner: DynOwner = DynOwner.SHARED
+    updated_at: datetime | None = None
+
+    def __post_init__(self) -> None:
+        if not str(self.id) or not str(self.session_id):
+            raise ValueError("note id and session_id must be non-empty")
+        if not isinstance(self.text, str) or not self.text.strip():
+            raise ValueError("note text must be non-empty")
+        if self.created_at.tzinfo is None or self.created_at.utcoffset() is None:
+            raise ValueError("note created_at must be timezone-aware")
+        created_at = self.created_at.astimezone(UTC)
+        object.__setattr__(self, "created_at", created_at)
+        if self.author is None:
+            object.__setattr__(self, "author", NoteAuthor.USER)
+        elif not isinstance(self.author, NoteAuthor):
+            object.__setattr__(self, "author", NoteAuthor(self.author))
+        if self.supersedes == self.id:
+            raise ValueError("note cannot supersede itself")
+        if self.owner is None:
+            object.__setattr__(self, "owner", DynOwner.SHARED)
+        elif not isinstance(self.owner, DynOwner):
+            try:
+                object.__setattr__(self, "owner", DynOwner(self.owner))
+            except ValueError as error:
+                raise ValueError(f"invalid note owner: {self.owner!r}") from error
+        if self.updated_at is None:
+            updated_at = created_at
+        else:
+            if self.updated_at.tzinfo is None or self.updated_at.utcoffset() is None:
+                raise ValueError("note updated_at must be timezone-aware")
+            updated_at = self.updated_at.astimezone(UTC)
+            if updated_at < created_at:
+                raise ValueError("note updated_at cannot precede created_at")
+        object.__setattr__(self, "updated_at", updated_at)
+
+
 # --------------------------------------------------------------- effect
 class EffectKind(StrEnum):
     WRITE = "write"
@@ -968,6 +1021,9 @@ __all__ = [
     "LeaseMismatchError",
     "LogRecord",
     "PIN",
+    "Note",
+    "NoteAuthor",
+    "NoteId",
     "Pin",
     "PinAuthor",
     "PinId",

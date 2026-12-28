@@ -363,6 +363,9 @@ from hellen_harness.psi.contracts.alpha import DynSummaryResult as DynSummaryRes
 from hellen_harness.psi.contracts.alpha import FinishReason as FinishReason
 from hellen_harness.psi.contracts.alpha import GeneratedDynSummary as GeneratedDynSummary
 from hellen_harness.psi.contracts.alpha import InputStep as InputStep
+from hellen_harness.psi.contracts.alpha import Note as Note
+from hellen_harness.psi.contracts.alpha import NoteAuthor as NoteAuthor
+from hellen_harness.psi.contracts.alpha import NoteId as NoteId
 from hellen_harness.psi.contracts.alpha import Participant as Participant
 from hellen_harness.psi.contracts.alpha import ParticipantDisabledError as ParticipantDisabledError
 from hellen_harness.psi.contracts.alpha import ParticipantInvocation as ParticipantInvocation
@@ -509,6 +512,9 @@ __all__ = [
     "ParticipantKind",
     "Participant",
     "DynOwner",
+    "Note",
+    "NoteAuthor",
+    "NoteId",
     "DescriptionSource",
     "ToolStep",
     "UserInputStep",

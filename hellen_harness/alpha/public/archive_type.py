@@ -310,7 +310,14 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
         strict=True,
         values=("agent", "user"),
     ),
+    AxisDefinition(name="note_owner", kind=AxisKind.TEXT, searchable=True),
     AxisDefinition(name="note_text", kind=AxisKind.TEXT, searchable=True),
+    AxisDefinition(
+        name="note_supersedes",
+        kind=AxisKind.REFERENCE,
+        target=Kind("hellen.agent.note"),
+    ),
+    AxisDefinition(name="note_order", kind=AxisKind.MEASURABLE, sortable=True),
     AxisDefinition(name="note_created_at", kind=AxisKind.DATE, sortable=True),
     AxisDefinition(name="note_updated_at", kind=AxisKind.DATE, sortable=True),
     # Summary

@@ -9,6 +9,7 @@ from hellen_harness.psi.contracts.alpha import (
     CompactionId,
     DynId,
     EffectId,
+    NoteId,
     PinId,
     SessionId,
     SummaryId,
@@ -36,6 +37,10 @@ def new_pin_id() -> PinId:
     return PinId(_new("p"))
 
 
+def new_note_id() -> NoteId:
+    return NoteId(_new("n"))
+
+
 def new_effect_id() -> EffectId:
     return EffectId(_new("e"))
 
@@ -57,6 +62,7 @@ __all__ = [
     "new_compaction_id",
     "new_dyn_id",
     "new_effect_id",
+    "new_note_id",
     "new_pin_id",
     "new_session_id",
     "new_summary_id",

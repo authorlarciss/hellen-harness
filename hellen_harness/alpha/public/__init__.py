@@ -73,6 +73,9 @@ from hellen_harness.alpha.public.model import CompactionId as CompactionId
 from hellen_harness.alpha.public.model import CompactionStatus as CompactionStatus
 from hellen_harness.alpha.public.model import DynOwner as DynOwner
 from hellen_harness.alpha.public.model import FinishReason as FinishReason
+from hellen_harness.alpha.public.model import Note as Note
+from hellen_harness.alpha.public.model import NoteAuthor as NoteAuthor
+from hellen_harness.alpha.public.model import NoteId as NoteId
 from hellen_harness.alpha.public.model import Participant as Participant
 from hellen_harness.alpha.public.model import ParticipantDisabledError as ParticipantDisabledError
 from hellen_harness.alpha.public.model import ParticipantKind as ParticipantKind
@@ -182,6 +185,9 @@ __all__ = [
     "ParticipantKind",
     "Participant",
     "DynOwner",
+    "Note",
+    "NoteAuthor",
+    "NoteId",
     "UserInputStep",
     "UserInputStatus",
     "InputStep",

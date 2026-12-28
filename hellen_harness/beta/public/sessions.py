@@ -9,7 +9,7 @@ import socket
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 from hellen_alphabet.psi.contracts.alpha import Actor, Address
@@ -57,6 +57,9 @@ from hellen_harness.psi.contracts.alpha import (
     DynTurn,
     Effect,
     FinishReason,
+    Note,
+    NoteAuthor,
+    NoteId,
     Participant,
     ParticipantDisabledError,
     ParticipantKind,
@@ -101,6 +104,7 @@ from hellen_harness.psi.contracts.iota import (
     line_hash,
     new_client_id,
     new_compaction_id,
+    new_note_id,
     new_pin_id,
     new_session_id,
 )
@@ -335,6 +339,21 @@ class SessionService:
                     pins.append(pin)
                     existing.add(str(pin.id))
         return tuple(pins)
+
+    async def _load_active_notes(
+        self,
+        session_id: SessionId,
+    ) -> tuple[Note, ...]:
+        lister = getattr(self._log, "list_notes", None)
+        if not callable(lister):
+            return ()
+        try:
+            stored = await lister(session_id, active_only=True)
+        except TypeError:
+            stored = await lister(session_id)
+        except UnknownSessionError as error:
+            raise SessionNotFoundError(f"session {session_id!r} not found") from error
+        return tuple(stored)
 
     @property
     def tool_loop(self) -> ToolLoop | None:
@@ -645,6 +664,7 @@ class SessionService:
         effects: tuple[Effect, ...],
         dyn: tuple[DynTurn, ...],
         settings: ContextSettings,
+        notes: tuple[Note, ...] = (),
         summaries: tuple[Summary, ...],
         client_id: ClientId,
         compactions: tuple[CompactionCheckpoint, ...] = (),
@@ -673,6 +693,7 @@ class SessionService:
             user_turn,
             pins=pins,
             effects=effects,
+            notes=notes,
             dyn=dyn,
             mode=settings.mode,
             raw_tail=settings.raw_tail,
@@ -809,6 +830,7 @@ class SessionService:
         history = line(turns, tip=target.parent_id) if target.parent_id is not None else ()
         pins = await self._load_active_pins(records, session_id)
         effects = effects_from(records, session_id)
+        notes = await self._load_active_notes(session_id)
         dyn = await self._log.dyn(session_id)
         settings = await self._context.get(session_id, session.context_mode)
         summaries = await self._summaries.list(session_id)
@@ -836,6 +858,7 @@ class SessionService:
                 new_user,
                 pins=pins,
                 effects=effects,
+                notes=notes,
                 dyn=dyn,
                 settings=settings,
                 summaries=summaries,
@@ -917,6 +940,7 @@ class SessionService:
         )
         pins = await self._load_active_pins(records, session_id)
         effects = effects_from(records, session_id)
+        notes = await self._load_active_notes(session_id)
         dyn = await self._log.dyn(session_id)
         settings = await self._context.get(session_id, session.context_mode)
         summaries = await self._summaries.list(session_id)
@@ -943,6 +967,7 @@ class SessionService:
                 user_turn,
                 pins=pins,
                 effects=effects,
+                notes=notes,
                 dyn=dyn,
                 settings=settings,
                 summaries=summaries,
@@ -1040,6 +1065,7 @@ class SessionService:
         )
         pins = await self._load_active_pins(records, session_id)
         effects = effects_from(records, session_id)
+        notes = await self._load_active_notes(session_id)
         dyn = await self._log.dyn(session_id)
         settings = await self._context.get(session_id, session.context_mode)
         summaries = await self._summaries.list(session_id)
@@ -1086,6 +1112,7 @@ class SessionService:
                 user_turn,
                 pins=pins,
                 effects=effects,
+                notes=notes,
                 dyn=dyn,
                 mode=settings.mode,
                 raw_tail=settings.raw_tail,
@@ -1262,6 +1289,7 @@ class SessionService:
         )
         pins = await self._load_active_pins(records, session_id)
         effects = effects_from(records, session_id)
+        notes = await self._load_active_notes(session_id)
         dyn = await self._log.dyn(session_id)
         settings = await self._context.get(session_id, session.context_mode)
         summaries = await self._summaries.list(session_id)
@@ -1309,6 +1337,7 @@ class SessionService:
                 user_turn,
                 pins=pins,
                 effects=effects,
+                notes=notes,
                 dyn=dyn,
                 mode=settings.mode,
                 raw_tail=settings.raw_tail,
@@ -1668,6 +1697,247 @@ class SessionService:
             return await self._log.get_pin(session_id, pin_id)
         except UnknownSessionError as error:
             raise SessionNotFoundError(f"session {session_id!r} not found") from error
+
+    async def append_note(
+        self,
+        session_id: SessionId,
+        note: Note | str,
+        *,
+        note_id: NoteId | None = None,
+        author: NoteAuthor | str = NoteAuthor.AGENT,
+        supersedes: NoteId | str | None = None,
+        owner: DynOwner | str | None = None,
+        updated_at: datetime | None = None,
+    ) -> Note:
+        try:
+            await self._log.session(session_id)
+        except UnknownSessionError as error:
+            raise SessionNotFoundError(f"session {session_id!r} not found") from error
+        if isinstance(note, Note):
+            if note.session_id != session_id:
+                raise ValueError("note session_id does not match session")
+            if owner is not None and DynOwner.coerce(owner) != note.owner:
+                raise ValueError("note owner conflicts with existing Note")
+            if updated_at is not None and updated_at != note.updated_at:
+                raise ValueError("note updated_at conflicts with existing Note")
+            resolved_note = note
+        else:
+            if not isinstance(note, str) or not note.strip():
+                raise ValueError("note text must be non-empty")
+            resolved_owner = DynOwner.SHARED if owner is None else DynOwner.coerce(owner)
+            resolved_supersedes = None if supersedes is None else NoteId(str(supersedes))
+            resolved_author = author if isinstance(author, NoteAuthor) else NoteAuthor(author)
+            now = self._clock()
+            resolved_note = Note(
+                id=note_id if note_id is not None else new_note_id(),
+                session_id=session_id,
+                text=note,
+                created_at=now,
+                updated_at=updated_at or now,
+                author=resolved_author,
+                supersedes=resolved_supersedes,
+                owner=resolved_owner,
+            )
+        client_id = new_client_id()
+        now = self._clock()
+        async with self._lease_keeper(session_id, client_id):
+            appended = await self._log.append_note(
+                session_id,
+                resolved_note,
+                client_id=client_id,
+                now=now,
+            )
+        return appended
+
+    async def write_note(
+        self,
+        session_id: SessionId,
+        note: Note | str,
+        *,
+        note_id: NoteId | None = None,
+        author: NoteAuthor | str = NoteAuthor.AGENT,
+        supersedes: NoteId | str | None = None,
+        owner: DynOwner | str | None = None,
+        updated_at: datetime | None = None,
+    ) -> Note:
+        return await self.append_note(
+            session_id,
+            note,
+            note_id=note_id,
+            author=author,
+            supersedes=supersedes,
+            owner=owner,
+            updated_at=updated_at,
+        )
+
+    async def create_note(
+        self,
+        session_id: SessionId,
+        note: Note | str,
+        *,
+        note_id: NoteId | None = None,
+        author: NoteAuthor | str = NoteAuthor.AGENT,
+        supersedes: NoteId | str | None = None,
+        owner: DynOwner | str | None = None,
+        updated_at: Any | None = None,
+    ) -> Note:
+        return await self.append_note(
+            session_id,
+            note,
+            note_id=note_id,
+            author=author,
+            supersedes=supersedes,
+            owner=owner,
+            updated_at=updated_at,
+        )
+
+    async def notes(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+        active_only: bool = True,
+    ) -> tuple[Note, ...]:
+        try:
+            lister = getattr(self._log, "list_notes", None)
+            if not callable(lister):
+                return ()
+            return cast(
+                tuple[Note, ...],
+                await lister(
+                    session_id,
+                    owner=owner,
+                    active_only=active_only,
+                ),
+            )
+        except UnknownSessionError as error:
+            raise SessionNotFoundError(f"session {session_id!r} not found") from error
+
+    async def list_notes(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+        active_only: bool = True,
+    ) -> tuple[Note, ...]:
+        return await self.notes(session_id, owner=owner, active_only=active_only)
+
+    async def get_note(
+        self,
+        session_id: SessionId,
+        note_id: NoteId,
+        *,
+        owner: DynOwner | str | None = None,
+    ) -> Note | None:
+        try:
+            getter = getattr(self._log, "get_note", None)
+            if not callable(getter):
+                return None
+            try:
+                return cast(Note | None, await getter(session_id, note_id, owner=owner))
+            except TypeError:
+                return cast(Note | None, await getter(session_id, note_id))
+        except UnknownSessionError as error:
+            raise SessionNotFoundError(f"session {session_id!r} not found") from error
+
+    async def update_note(
+        self,
+        session_id: SessionId,
+        note_id: NoteId,
+        text: str | None = None,
+        *,
+        owner: DynOwner | str | None = None,
+    ) -> Note:
+        try:
+            await self._log.session(session_id)
+        except UnknownSessionError as error:
+            raise SessionNotFoundError(f"session {session_id!r} not found") from error
+        updater = getattr(self._log, "update_note", None)
+        if not callable(updater):
+            raise RoleStoreError("note update is not supported by session log")
+        if text is not None and (not isinstance(text, str) or not text.strip()):
+            raise ValueError("note text must be non-empty")
+        client_id = new_client_id()
+        now = self._clock()
+        async with self._lease_keeper(session_id, client_id):
+            result = cast(
+                Note,
+                await updater(
+                    session_id,
+                    note_id,
+                    text,
+                    owner=owner,
+                    client_id=client_id,
+                    now=now,
+                ),
+            )
+        return result
+
+    async def revise_note(
+        self,
+        session_id: SessionId,
+        note_id: NoteId,
+        text: str,
+        *,
+        new_id: NoteId | None = None,
+        author: NoteAuthor | str | None = None,
+        owner: DynOwner | str | None = None,
+    ) -> Note:
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("note text must be non-empty")
+        try:
+            await self._log.session(session_id)
+        except UnknownSessionError as error:
+            raise SessionNotFoundError(f"session {session_id!r} not found") from error
+        client_id = new_client_id()
+        now = self._clock()
+        async with self._lease_keeper(session_id, client_id):
+            target = await self.get_note(session_id, note_id)
+            if target is None:
+                raise KeyError(f"unknown note: {note_id}")
+            if owner is not None and target.owner != DynOwner.coerce(owner):
+                raise ValueError(f"note {note_id!r} belongs to another owner")
+            resolved_author = (
+                target.author
+                if author is None
+                else (author if isinstance(author, NoteAuthor) else NoteAuthor(author))
+            )
+            replacement = Note(
+                id=new_id if new_id is not None else new_note_id(),
+                session_id=session_id,
+                text=text,
+                created_at=now,
+                updated_at=now,
+                author=resolved_author,
+                supersedes=target.id,
+                owner=target.owner,
+            )
+            appended = await self._log.append_note(
+                session_id,
+                replacement,
+                client_id=client_id,
+                now=now,
+            )
+        return appended
+
+    async def supersede_note(
+        self,
+        session_id: SessionId,
+        note_id: NoteId,
+        text: str,
+        *,
+        new_id: NoteId | None = None,
+        author: NoteAuthor | str | None = None,
+        owner: DynOwner | str | None = None,
+    ) -> Note:
+        return await self.revise_note(
+            session_id,
+            note_id,
+            text,
+            new_id=new_id,
+            author=author,
+            owner=owner,
+        )
 
     async def create_compaction_checkpoint(
         self,

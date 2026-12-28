@@ -40,6 +40,9 @@ from hellen_harness.psi.contracts.alpha import (
     DynOwner,
     DynSummaryGenerator,
     DynTurn,
+    Note,
+    NoteAuthor,
+    NoteId,
     Participant,
     ParticipantStatus,
     Pin,
@@ -475,6 +478,157 @@ class AgentRuntime:
 
     async def get_pin(self, session_id: SessionId, pin_id: PinId) -> Pin | None:
         return await self.sessions.get_pin(session_id, pin_id)
+
+    async def append_note(
+        self,
+        session_id: SessionId,
+        note: Note | str,
+        *,
+        note_id: NoteId | None = None,
+        author: NoteAuthor | str = NoteAuthor.AGENT,
+        supersedes: NoteId | str | None = None,
+        owner: DynOwner | str | None = None,
+        updated_at: Any | None = None,
+    ) -> Note:
+        return await self.sessions.append_note(
+            session_id,
+            note,
+            note_id=note_id,
+            author=author,
+            supersedes=supersedes,
+            owner=owner,
+            updated_at=updated_at,
+        )
+
+    async def write_note(
+        self,
+        session_id: SessionId,
+        note: Note | str,
+        *,
+        note_id: NoteId | None = None,
+        author: NoteAuthor | str = NoteAuthor.AGENT,
+        supersedes: NoteId | str | None = None,
+        owner: DynOwner | str | None = None,
+        updated_at: Any | None = None,
+    ) -> Note:
+        return await self.sessions.write_note(
+            session_id,
+            note,
+            note_id=note_id,
+            author=author,
+            supersedes=supersedes,
+            owner=owner,
+            updated_at=updated_at,
+        )
+
+    async def create_note(
+        self,
+        session_id: SessionId,
+        note: Note | str,
+        *,
+        note_id: NoteId | None = None,
+        author: NoteAuthor | str = NoteAuthor.AGENT,
+        supersedes: NoteId | str | None = None,
+        owner: DynOwner | str | None = None,
+        updated_at: Any | None = None,
+    ) -> Note:
+        return await self.append_note(
+            session_id,
+            note,
+            note_id=note_id,
+            author=author,
+            supersedes=supersedes,
+            owner=owner,
+            updated_at=updated_at,
+        )
+
+    async def notes(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+        active_only: bool = True,
+    ) -> tuple[Note, ...]:
+        return await self.sessions.notes(
+            session_id,
+            owner=owner,
+            active_only=active_only,
+        )
+
+    async def list_notes(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+        active_only: bool = True,
+    ) -> tuple[Note, ...]:
+        return await self.sessions.list_notes(
+            session_id,
+            owner=owner,
+            active_only=active_only,
+        )
+
+    async def get_note(
+        self,
+        session_id: SessionId,
+        note_id: NoteId,
+        *,
+        owner: DynOwner | str | None = None,
+    ) -> Note | None:
+        return await self.sessions.get_note(session_id, note_id, owner=owner)
+
+    async def update_note(
+        self,
+        session_id: SessionId,
+        note_id: NoteId,
+        text: str | None = None,
+        *,
+        owner: DynOwner | str | None = None,
+    ) -> Note:
+        return await self.sessions.update_note(
+            session_id,
+            note_id,
+            text,
+            owner=owner,
+        )
+
+    async def revise_note(
+        self,
+        session_id: SessionId,
+        note_id: NoteId,
+        text: str,
+        *,
+        new_id: NoteId | None = None,
+        author: NoteAuthor | str | None = None,
+        owner: DynOwner | str | None = None,
+    ) -> Note:
+        return await self.sessions.revise_note(
+            session_id,
+            note_id,
+            text,
+            new_id=new_id,
+            author=author,
+            owner=owner,
+        )
+
+    async def supersede_note(
+        self,
+        session_id: SessionId,
+        note_id: NoteId,
+        text: str,
+        *,
+        new_id: NoteId | None = None,
+        author: NoteAuthor | str | None = None,
+        owner: DynOwner | str | None = None,
+    ) -> Note:
+        return await self.sessions.supersede_note(
+            session_id,
+            note_id,
+            text,
+            new_id=new_id,
+            author=author,
+            owner=owner,
+        )
 
     async def create_compaction_checkpoint(
         self,

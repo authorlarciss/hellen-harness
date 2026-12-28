@@ -29,6 +29,9 @@ from hellen_harness.psi.contracts.alpha import (
     FinishReason,
     Lease,
     LogRecord,
+    Note,
+    NoteAuthor,
+    NoteId,
     Participant,
     ParticipantStatus,
     Pin,
@@ -200,6 +203,42 @@ class ISessionLog(Protocol):
         owner: DynOwner | str | None = None,
         active_only: bool = False,
     ) -> tuple[Pin, ...]: ...
+
+    async def append_note(
+        self,
+        session_id: SessionId,
+        note: Note,
+        *,
+        client_id: ClientId,
+        now: datetime,
+    ) -> Note: ...
+
+    async def get_note(
+        self,
+        session_id: SessionId,
+        note_id: NoteId,
+        *,
+        owner: DynOwner | str | None = None,
+    ) -> Note | None: ...
+
+    async def list_notes(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+        active_only: bool = False,
+    ) -> tuple[Note, ...]: ...
+
+    async def update_note(
+        self,
+        session_id: SessionId,
+        note_id: NoteId,
+        text: str | None = None,
+        *,
+        owner: DynOwner | str | None = None,
+        client_id: ClientId,
+        now: datetime,
+    ) -> Note: ...
 
     async def dyn(
         self,
@@ -385,6 +424,97 @@ class IAgentRuntime(Protocol):
     ) -> tuple[Pin, ...]: ...
 
     async def get_pin(self, session_id: SessionId, pin_id: PinId) -> Pin | None: ...
+
+    async def append_note(
+        self,
+        session_id: SessionId,
+        note: Note | str,
+        *,
+        note_id: NoteId | None = None,
+        author: NoteAuthor | str = NoteAuthor.AGENT,
+        supersedes: NoteId | str | None = None,
+        owner: DynOwner | str | None = None,
+        updated_at: datetime | None = None,
+    ) -> Note: ...
+
+    async def write_note(
+        self,
+        session_id: SessionId,
+        note: Note | str,
+        *,
+        note_id: NoteId | None = None,
+        author: NoteAuthor | str = NoteAuthor.AGENT,
+        supersedes: NoteId | str | None = None,
+        owner: DynOwner | str | None = None,
+        updated_at: datetime | None = None,
+    ) -> Note: ...
+
+    async def create_note(
+        self,
+        session_id: SessionId,
+        note: Note | str,
+        *,
+        note_id: NoteId | None = None,
+        author: NoteAuthor | str = NoteAuthor.AGENT,
+        supersedes: NoteId | str | None = None,
+        owner: DynOwner | str | None = None,
+        updated_at: datetime | None = None,
+    ) -> Note: ...
+
+    async def notes(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+        active_only: bool = True,
+    ) -> tuple[Note, ...]: ...
+
+    async def list_notes(
+        self,
+        session_id: SessionId,
+        *,
+        owner: DynOwner | str | None = None,
+        active_only: bool = True,
+    ) -> tuple[Note, ...]: ...
+
+    async def get_note(
+        self,
+        session_id: SessionId,
+        note_id: NoteId,
+        *,
+        owner: DynOwner | str | None = None,
+    ) -> Note | None: ...
+
+    async def update_note(
+        self,
+        session_id: SessionId,
+        note_id: NoteId,
+        text: str | None = None,
+        *,
+        owner: DynOwner | str | None = None,
+    ) -> Note: ...
+
+    async def revise_note(
+        self,
+        session_id: SessionId,
+        note_id: NoteId,
+        text: str,
+        *,
+        new_id: NoteId | None = None,
+        author: NoteAuthor | str | None = None,
+        owner: DynOwner | str | None = None,
+    ) -> Note: ...
+
+    async def supersede_note(
+        self,
+        session_id: SessionId,
+        note_id: NoteId,
+        text: str,
+        *,
+        new_id: NoteId | None = None,
+        author: NoteAuthor | str | None = None,
+        owner: DynOwner | str | None = None,
+    ) -> Note: ...
 
     async def write_summary(
         self,
