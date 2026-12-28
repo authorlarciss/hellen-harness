@@ -18,7 +18,9 @@ from hellen_harness.beta.public.browser import (
 )
 from hellen_harness.beta.public.browser import BrowserBackend as BrowserBackend
 from hellen_harness.beta.public.browser import BrowserError as BrowserError
+from hellen_harness.beta.public.browser import BrowserPinningProxy as BrowserPinningProxy
 from hellen_harness.beta.public.browser import BrowserPolicyError as BrowserPolicyError
+from hellen_harness.beta.public.browser import BrowserProxyConnector as BrowserProxyConnector
 from hellen_harness.beta.public.browser import BrowserResolver as BrowserResolver
 from hellen_harness.beta.public.browser import BrowserRouteGuard as BrowserRouteGuard
 from hellen_harness.beta.public.browser import BrowserSessionError as BrowserSessionError
@@ -392,6 +394,8 @@ from hellen_harness.psi.contracts.alpha import WaitOutcome as WaitOutcome
 from hellen_harness.psi.contracts.alpha import WaitResult as WaitResult
 
 __all__ = [
+    "BrowserPinningProxy",
+    "BrowserProxyConnector",
     "DEFAULT_SECCOMP_DENY_SYSCALLS",
     "SCMP_ACT_ALLOW",
     "SCMP_ACT_ERRNO_EPERM",

@@ -2,9 +2,18 @@
 
 Security note: URL validation resolves DNS at check time but does not pin the
 resolved IP to the browser's later socket connection; DNS rebinding/TOCTOU
-between validation and connect is a documented residual risk. Async paths use
-loop.getaddrinfo / asyncio.to_thread so DNS validation never blocks the event
-loop, and every route/redirect is re-validated with fail-closed DNS errors.
+between validation and connect is documented residual risk unless the optional
+BrowserPinningProxy is enabled. Async paths use loop.getaddrinfo /
+asyncio.to_thread so DNS validation never blocks the event loop, and every
+route/redirect is re-validated with fail-closed DNS errors.
+
+BrowserPinningProxy mitigates TOCTOU for browser HTTP/HTTPS traffic routed via
+--proxy-server by validating each target once and connecting the TCP socket to
+the validated IP (no second DNS lookup). Residual limits: browser features that
+bypass the configured HTTP proxy (QUIC/UDP/WebRTC/direct sockets), proxy
+connection reuse by a misbehaving browser, and DNS changes before the browser
+opens a connection are still governed by route guards and upstream network
+policy; TLS SNI/certificate validation remains browser-side.
 """
 
 from __future__ import annotations
@@ -393,6 +402,868 @@ class BrowserRouteGuard:
     aauthorize = authorize_async
 
 
+BrowserProxyConnector = Callable[[str, int], Any]
+
+
+class BrowserPinningProxy:
+    """Local asyncio HTTP/CONNECT pinning proxy for Playwright browser sessions.
+
+    Listens on 127.0.0.1:ephemeral. Every HTTP absolute-form request and HTTPS
+    CONNECT target is validated with the same allowlist/SSRF/private/credentials
+    policy as BrowserRouteGuard, then the host is resolved exactly once and the
+    upstream TCP connection is opened to that pinned IP. CONNECT stays a raw
+    byte tunnel so TLS SNI and certificate verification remain in the browser.
+    """
+
+    def __init__(
+        self,
+        allowed_domains: Sequence[str] | None = None,
+        *,
+        allow_private: bool = False,
+        resolver: BrowserResolver | None = None,
+        host: str = "127.0.0.1",
+        port: int = 0,
+        timeout_s: float = DEFAULT_BROWSER_TIMEOUT_S,
+        connector: BrowserProxyConnector | None = None,
+        transport_factory: BrowserProxyConnector | None = None,
+        open_connection: BrowserProxyConnector | None = None,
+        owner: str | None = None,
+        session_id: str | None = None,
+        log_sink: Callable[[Mapping[str, Any]], Any] | None = None,
+        logger: Any | None = None,
+    ) -> None:
+        if not isinstance(allow_private, bool):
+            raise ValueError("browser pinning proxy allow_private must be bool")
+        if host != "localhost":
+            try:
+                parsed_host = ipaddress.ip_address(host)
+            except ValueError:
+                raise ValueError("browser pinning proxy must bind a loopback address") from None
+            if not parsed_host.is_loopback:
+                raise ValueError("browser pinning proxy must bind a loopback address")
+        if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
+            raise ValueError("browser pinning proxy port must be between 0 and 65535")
+        connectors = [
+            item for item in (connector, transport_factory, open_connection) if item is not None
+        ]
+        if len(connectors) > 1:
+            raise ValueError("pass connector/transport_factory/open_connection once")
+        if (
+            connectors
+            and not callable(connectors[0])
+            and not callable(getattr(connectors[0], "connect", None))
+        ):
+            raise ValueError("browser pinning proxy connector must be callable")
+        if owner is not None and (not isinstance(owner, str) or not owner.strip()):
+            raise ValueError("browser pinning proxy owner must be non-empty string or None")
+        if session_id is not None and (not isinstance(session_id, str) or not session_id.strip()):
+            raise ValueError("browser pinning proxy session_id must be non-empty string or None")
+        if log_sink is not None and not callable(log_sink):
+            raise ValueError("browser pinning proxy log_sink must be callable or None")
+        self.allowed_domains = _normalize_domains(allowed_domains)
+        self.allow_private = allow_private
+        self.resolver = resolver
+        self.host = host
+        self._requested_port = port
+        self._port = port
+        self.timeout_s = _validate_timeout(timeout_s, what="browser pinning proxy timeout_s")
+        self._connector = connectors[0] if connectors else None
+        self._owner = owner.strip() if owner is not None else None
+        self._session_id = session_id.strip() if session_id is not None else None
+        self._log_sink = log_sink
+        self._logger = logger
+        self._server: asyncio.AbstractServer | None = None
+        self._tasks: set[asyncio.Task[Any]] = set()
+        self._active_writers: set[Any] = set()
+        self._started = False
+        self._closed = False
+        self.requests: list[dict[str, Any]] = []
+        self.logs: list[dict[str, Any]] = self.requests
+        self.denied_requests: list[dict[str, Any]] = []
+        self.errors: list[str] = []
+
+    @property
+    def owner(self) -> str | None:
+        return self._owner
+
+    @property
+    def session_id(self) -> str | None:
+        return self._session_id
+
+    @property
+    def port(self) -> int:
+        return self._port
+
+    @property
+    def started(self) -> bool:
+        return self._started
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    @property
+    def proxy_url(self) -> str:
+        if not self._started:
+            raise BrowserUnavailableError("browser pinning proxy is not started")
+        host = "127.0.0.1" if self.host == "localhost" else self.host
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        return f"http://{host}:{self._port}"
+
+    url = proxy_url
+
+    @property
+    def metadata(self) -> dict[str, Any]:
+        return {
+            "host": self.host,
+            "port": self._port,
+            "running": self._started and not self._closed,
+            "closed": self._closed,
+            "owner": self._owner,
+            "session_id": self._session_id,
+            "requests": len(self.requests),
+            "denied": len(self.denied_requests),
+            "errors": len(self.errors),
+            "allow_private": self.allow_private,
+            "allowed_domains": list(self.allowed_domains),
+        }
+
+    def set_scope(self, owner: str | None, session_id: str | None = None) -> None:
+        if owner is not None and (not isinstance(owner, str) or not owner.strip()):
+            raise ValueError("browser pinning proxy owner must be non-empty string or None")
+        if session_id is not None and (not isinstance(session_id, str) or not session_id.strip()):
+            raise ValueError("browser pinning proxy session_id must be non-empty string or None")
+        self._owner = owner.strip() if owner is not None else None
+        self._session_id = session_id.strip() if session_id is not None else None
+
+    async def start(self) -> None:
+        if self._closed:
+            raise BrowserUnavailableError("browser pinning proxy is closed")
+        if self._server is not None:
+            return
+        try:
+            server = await asyncio.start_server(
+                self._on_client,
+                self.host,
+                self._requested_port,
+                reuse_address=True,
+            )
+        except OSError as error:
+            raise BrowserUnavailableError(
+                f"browser pinning proxy failed to start: {error}"
+            ) from error
+        self._server = server
+        sockets = getattr(server, "sockets", None) or ()
+        if sockets:
+            self._port = int(sockets[0].getsockname()[1])
+        self._started = True
+        self._closed = False
+
+    async def close(self) -> None:
+        if self._closed and self._server is None:
+            return
+        self._closed = True
+        self._started = False
+        server = self._server
+        self._server = None
+        if server is not None:
+            server.close()
+            with contextlib.suppress(Exception):
+                await server.wait_closed()
+        tasks = list(self._tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            with contextlib.suppress(Exception):
+                await asyncio.gather(*tasks, return_exceptions=True)
+        self._tasks.clear()
+        for writer in list(self._active_writers):
+            await self._close_writer(writer)
+        self._active_writers.clear()
+
+    aclose = close
+    shutdown = close
+
+    async def __aenter__(self) -> BrowserPinningProxy:
+        await self.start()
+        return self
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        await self.close()
+
+    @staticmethod
+    async def _maybe(value: Any) -> Any:
+        return await value if inspect.isawaitable(value) else value
+
+    async def _close_writer(self, writer: Any) -> None:
+        if writer is None:
+            return
+        close = getattr(writer, "close", None)
+        if callable(close):
+            with contextlib.suppress(Exception):
+                result = close()
+                if inspect.isawaitable(result):
+                    await result
+        wait_closed = getattr(writer, "wait_closed", None)
+        if callable(wait_closed):
+            with contextlib.suppress(Exception):
+                result = wait_closed()
+                if inspect.isawaitable(result):
+                    await result
+
+    @staticmethod
+    async def _write(writer: Any, data: bytes) -> None:
+        writer.write(data)
+        drain = getattr(writer, "drain", None)
+        if callable(drain):
+            result = drain()
+            if inspect.isawaitable(result):
+                await result
+
+    async def _send_error(
+        self,
+        writer: Any,
+        status: int,
+        reason: str,
+        body: str = "",
+    ) -> None:
+        reason_text = reason if not reason or reason.isprintable() else "error"
+        payload = body.encode("utf-8", "replace") if body else b""
+        try:
+            await self._write(
+                writer,
+                (
+                    f"HTTP/1.1 {status} {reason_text}\r\n"
+                    "Content-Type: text/plain; charset=utf-8\r\n"
+                    f"Content-Length: {len(payload)}\r\n"
+                    "Connection: close\r\n\r\n"
+                ).encode("latin-1", "replace")
+                + payload,
+            )
+        except Exception:  # noqa: BLE001 - client may already be gone
+            return
+
+    def _emit_log(self, record: Mapping[str, Any]) -> None:
+        safe = dict(record)
+        if self._log_sink is not None:
+            with contextlib.suppress(Exception):
+                self._log_sink(safe)
+        if self._logger is not None:
+            log = getattr(self._logger, "info", None)
+            if callable(log):
+                with contextlib.suppress(Exception):
+                    log("browser pinning proxy %s", safe)
+
+    def _record(
+        self,
+        *,
+        kind: str,
+        method: str | None,
+        host: str,
+        port: int | None,
+        status: int | None,
+        allowed: bool,
+        pinned_ip: str | None = None,
+        error: str | None = None,
+        started_at: float | None = None,
+    ) -> dict[str, Any]:
+        record: dict[str, Any] = {
+            "kind": kind,
+            "method": method,
+            "host": host,
+            "port": port,
+            "pinned_ip": pinned_ip,
+            "status": status,
+            "allowed": allowed,
+            "error": error,
+            "owner": self._owner,
+            "session_id": self._session_id,
+            "duration_ms": None
+            if started_at is None
+            else int((time.monotonic() - started_at) * 1000),
+        }
+        self.requests.append(record)
+        if not allowed:
+            self.denied_requests.append(record)
+        if error:
+            self.errors.append(error)
+        self._emit_log(record)
+        return record
+
+    @staticmethod
+    def _status_for_policy_error(error: BrowserPolicyError) -> int:
+        message = str(error).lower()
+        if "dns resolution failed" in message or "resolved to no addresses" in message:
+            return 502
+        return 403
+
+    async def _validate_target(
+        self,
+        host: str,
+        port: int,
+        *,
+        credentials: bool,
+        scheme: str = "http",
+    ) -> str:
+        if credentials:
+            raise BrowserPolicyError("browser URL must not contain credentials")
+        clean_host = host.strip().lower().rstrip(".")
+        if (
+            not clean_host
+            or any(ch.isspace() or ord(ch) < 0x20 for ch in clean_host)
+            or "@" in clean_host
+        ):
+            raise BrowserPolicyError("browser target host is invalid")
+        authority_host = f"[{clean_host}]" if ":" in clean_host else clean_host
+        synthetic_url = f"{scheme}://{authority_host}/"
+        if not browser_host_allowed(synthetic_url, self.allowed_domains):
+            raise BrowserPolicyError(f"browser URL domain is not allowlisted: {clean_host}")
+        addresses = await _resolve_browser_host_async(clean_host, port, self.resolver)
+        if not self.allow_private:
+            for address in addresses:
+                reason = _forbidden_ip_reason(address)
+                if reason is not None:
+                    raise BrowserPolicyError(
+                        f"browser SSRF denied {clean_host!r} -> {address!r}: {reason}"
+                    )
+        return addresses[0]
+
+    @staticmethod
+    def _split_authority(raw: str) -> tuple[str, int] | None:
+        value = raw.strip()
+        if not value or "/" in value or "?" in value or "#" in value or "@" in value:
+            return None
+        host: str
+        port_text: str
+        if value.startswith("["):
+            end = value.find("]")
+            if end == -1:
+                return None
+            host = value[1:end]
+            rest = value[end + 1 :]
+            if not rest.startswith(":") or len(rest) < 2:
+                return None
+            port_text = rest[1:]
+        else:
+            if ":" not in value:
+                return None
+            host, port_text = value.rsplit(":", 1)
+        if not host or not port_text.isdigit():
+            return None
+        port = int(port_text)
+        if not 1 <= port <= 65535:
+            return None
+        return host, port
+
+    @staticmethod
+    def _parse_http_target(target: str) -> tuple[str, int, str, str] | None:
+        try:
+            parsed = urlsplit(target)
+        except ValueError:
+            return None
+        if parsed.scheme.lower() != "http" or not parsed.netloc:
+            return None
+        if parsed.username is not None or parsed.password is not None:
+            raise BrowserPolicyError("browser URL must not contain credentials")
+        host = parsed.hostname
+        if host is None or not host.strip():
+            raise BrowserPolicyError("browser URL requires host")
+        try:
+            raw_port = parsed.port
+        except ValueError as error:
+            raise BrowserPolicyError("browser URL has invalid port") from error
+        if raw_port is None:
+            port = 80
+        elif not 1 <= raw_port <= 65535:
+            raise BrowserPolicyError("browser URL has invalid port")
+        else:
+            port = raw_port
+        path = parsed.path or "/"
+        if parsed.query:
+            path = f"{path}?{parsed.query}"
+        return host, port, path, target
+
+    async def _open_pinned_transport(self, ip: str, port: int) -> tuple[Any, Any]:
+        connector = self._connector
+        if connector is None:
+            raw = await asyncio.open_connection(ip, port)
+        else:
+            connect_method = getattr(connector, "connect", None)
+            if callable(connect_method):
+                raw = await self._maybe(connect_method(ip, port))
+            else:
+                raw = await self._maybe(connector(ip, port))
+        if isinstance(raw, tuple) and len(raw) == 2:
+            reader, writer = raw
+        elif isinstance(raw, Mapping) and "reader" in raw and "writer" in raw:
+            reader, writer = raw["reader"], raw["writer"]
+        elif hasattr(raw, "reader") and hasattr(raw, "writer"):
+            reader, writer = raw.reader, raw.writer
+        elif hasattr(raw, "read") and hasattr(raw, "write"):
+            reader, writer = raw, raw
+        else:
+            raise BrowserUnavailableError(
+                "browser pinning proxy transport must yield (reader, writer)"
+            )
+        self._active_writers.add(writer)
+        return reader, writer
+
+    async def _on_client(self, reader: Any, writer: Any) -> None:
+        if self._closed:
+            await self._close_writer(writer)
+            return
+        task = asyncio.create_task(self._handle_client(reader, writer))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _handle_client(self, reader: Any, writer: Any) -> None:
+        started_at = time.monotonic()
+        state = {"responded": False, "tunnel": False}
+        self._active_writers.add(writer)
+        try:
+            await asyncio.wait_for(
+                self._handle_client_session(reader, writer, state, started_at),
+                timeout=self.timeout_s,
+            )
+        except TimeoutError:
+            if not state["responded"] and not state["tunnel"]:
+                with contextlib.suppress(Exception):
+                    await self._send_error(writer, 502, "Gateway Timeout")
+            error = "browser pinning proxy connection timed out"
+            if error not in self.errors:
+                self.errors.append(error)
+            self._record(
+                kind="timeout",
+                method=None,
+                host="<timeout>",
+                port=None,
+                status=502,
+                allowed=False,
+                error=error,
+                started_at=started_at,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - malformed/unexpected client error closes
+            if not state["responded"] and not state["tunnel"]:
+                with contextlib.suppress(Exception):
+                    await self._send_error(writer, 400, "Bad Request")
+        finally:
+            self._active_writers.discard(writer)
+            await self._close_writer(writer)
+
+    async def _handle_client_session(
+        self,
+        reader: Any,
+        writer: Any,
+        state: dict[str, bool],
+        started_at: float,
+    ) -> None:
+        head, leftover = await self._read_http_head(reader)
+        if not head:
+            return
+        lines = head.split(b"\r\n")
+        if not lines:
+            await self._send_error(writer, 400, "Bad Request")
+            state["responded"] = True
+            return
+        try:
+            request_line = lines[0].decode("latin-1")
+            parts = request_line.split()
+            if len(parts) != 3 or not parts[2].upper().startswith("HTTP/"):
+                raise ValueError("bad request line")
+            method = parts[0].upper()
+            target = parts[1]
+            version = parts[2]
+        except Exception:  # noqa: BLE001
+            await self._send_error(writer, 400, "Bad Request")
+            state["responded"] = True
+            return
+        if method == "CONNECT":
+            await self._handle_connect(reader, writer, target, leftover, state, started_at)
+            return
+        await self._handle_http(
+            reader,
+            writer,
+            method,
+            target,
+            version,
+            lines[1:],
+            leftover,
+            state,
+            started_at,
+        )
+
+    async def _handle_connect(
+        self,
+        client_reader: Any,
+        client_writer: Any,
+        target: str,
+        leftover: bytes,
+        state: dict[str, bool],
+        started_at: float,
+    ) -> None:
+        authority = self._split_authority(target)
+        if authority is None:
+            self._record(
+                kind="connect",
+                method="CONNECT",
+                host="<invalid>",
+                port=None,
+                status=403,
+                allowed=False,
+                error="browser CONNECT target is invalid",
+                started_at=started_at,
+            )
+            await self._send_error(client_writer, 403, "Forbidden")
+            state["responded"] = True
+            return
+        host, port = authority
+        safe_host = host.strip().lower().rstrip(".")
+        try:
+            pinned_ip = await self._validate_target(
+                host,
+                port,
+                credentials=False,
+                scheme="https",
+            )
+        except BrowserPolicyError as error:
+            status = self._status_for_policy_error(error)
+            self._record(
+                kind="connect",
+                method="CONNECT",
+                host=safe_host or "<invalid>",
+                port=port,
+                status=status,
+                allowed=False,
+                error=str(error),
+                started_at=started_at,
+            )
+            await self._send_error(
+                client_writer,
+                status,
+                "Forbidden" if status == 403 else "Bad Gateway",
+            )
+            state["responded"] = True
+            return
+        origin_reader: Any = None
+        origin_writer: Any = None
+        try:
+            origin_reader, origin_writer = await self._open_pinned_transport(pinned_ip, port)
+        except Exception:  # noqa: BLE001
+            err = f"browser pinning proxy upstream connect failed for {safe_host}:{port}"
+            self._record(
+                kind="connect",
+                method="CONNECT",
+                host=safe_host,
+                port=port,
+                pinned_ip=pinned_ip,
+                status=502,
+                allowed=False,
+                error=err,
+                started_at=started_at,
+            )
+            await self._send_error(client_writer, 502, "Bad Gateway")
+            state["responded"] = True
+            return
+        self._record(
+            kind="connect",
+            method="CONNECT",
+            host=safe_host,
+            port=port,
+            pinned_ip=pinned_ip,
+            status=200,
+            allowed=True,
+            started_at=started_at,
+        )
+        try:
+            await self._write(
+                client_writer,
+                (
+                    "HTTP/1.1 200 Connection Established\r\n"
+                    "Proxy-Agent: Hellen-BrowserPinningProxy\r\n\r\n"
+                ).encode("latin-1"),
+            )
+            state["responded"] = True
+            state["tunnel"] = True
+            if leftover:
+                await self._write(origin_writer, leftover)
+            await self._tunnel(client_reader, client_writer, origin_reader, origin_writer)
+        finally:
+            await self._close_writer(origin_writer)
+            self._active_writers.discard(origin_writer)
+
+    async def _handle_http(
+        self,
+        client_reader: Any,
+        client_writer: Any,
+        method: str,
+        target: str,
+        version: str,
+        header_lines: list[bytes],
+        leftover: bytes,
+        state: dict[str, bool],
+        started_at: float,
+    ) -> None:
+        try:
+            parsed = self._parse_http_target(target)
+        except BrowserPolicyError as error:
+            safe_host = "<invalid>"
+            with contextlib.suppress(Exception):
+                parsed_bad = urlsplit(target)
+                if parsed_bad.hostname:
+                    safe_host = parsed_bad.hostname.strip().lower().rstrip(".")
+            self._record(
+                kind="http",
+                method=method,
+                host=safe_host,
+                port=None,
+                status=403,
+                allowed=False,
+                error=str(error),
+                started_at=started_at,
+            )
+            await self._send_error(client_writer, 403, "Forbidden")
+            state["responded"] = True
+            return
+        if parsed is None:
+            self._record(
+                kind="http",
+                method=method,
+                host="<invalid>",
+                port=None,
+                status=400,
+                allowed=False,
+                error="browser proxy requires absolute http URL",
+                started_at=started_at,
+            )
+            await self._send_error(client_writer, 400, "Bad Request")
+            state["responded"] = True
+            return
+        host, port, path, _raw_url = parsed
+        safe_host = host.strip().lower().rstrip(".")
+        try:
+            pinned_ip = await self._validate_target(host, port, credentials=False)
+        except BrowserPolicyError as error:
+            status = self._status_for_policy_error(error)
+            self._record(
+                kind="http",
+                method=method,
+                host=safe_host,
+                port=port,
+                status=status,
+                allowed=False,
+                error=str(error),
+                started_at=started_at,
+            )
+            await self._send_error(
+                client_writer,
+                status,
+                "Forbidden" if status == 403 else "Bad Gateway",
+            )
+            state["responded"] = True
+            return
+        origin_reader: Any = None
+        origin_writer: Any = None
+        try:
+            origin_reader, origin_writer = await self._open_pinned_transport(pinned_ip, port)
+        except Exception:  # noqa: BLE001
+            err = f"browser pinning proxy upstream connect failed for {safe_host}:{port}"
+            self._record(
+                kind="http",
+                method=method,
+                host=safe_host,
+                port=port,
+                pinned_ip=pinned_ip,
+                status=502,
+                allowed=False,
+                error=err,
+                started_at=started_at,
+            )
+            await self._send_error(client_writer, 502, "Bad Gateway")
+            state["responded"] = True
+            return
+        header_values: list[str] = []
+        has_host = False
+        for raw_line in header_lines:
+            if not raw_line:
+                continue
+            line = raw_line.decode("latin-1", "replace")
+            if ":" not in line:
+                continue
+            name, value = line.split(":", 1)
+            lower = name.strip().lower()
+            if lower in {"proxy-connection", "proxy-authorization", "connection", "host"}:
+                if lower == "host":
+                    has_host = True
+                continue
+            header_values.append(f"{name.strip()}: {value.strip()}")
+        authority = f"[{safe_host}]" if ":" in safe_host else safe_host
+        if port != 80:
+            authority = f"{authority}:{port}"
+        if not has_host:
+            header_values.append(f"Host: {authority}")
+        else:
+            header_values.append(f"Host: {authority}")
+        header_values.append("Connection: close")
+        request_head = (
+            f"{method} {path} {version}\r\n" + "\r\n".join(header_values) + "\r\n\r\n"
+        ).encode("latin-1", "replace")
+        record = self._record(
+            kind="http",
+            method=method,
+            host=safe_host,
+            port=port,
+            pinned_ip=pinned_ip,
+            status=200,
+            allowed=True,
+            started_at=started_at,
+        )
+        try:
+            await self._write(origin_writer, request_head)
+            if leftover:
+                await self._write(origin_writer, leftover)
+            await self._http_pump(
+                client_reader,
+                client_writer,
+                origin_reader,
+                origin_writer,
+                record=record,
+            )
+            state["responded"] = True
+        except Exception:  # noqa: BLE001
+            record["status"] = 502
+            forward_error = f"browser pinning proxy forwarding failed for {safe_host}:{port}"
+            record["error"] = forward_error
+            self.errors.append(forward_error)
+            if not state["responded"]:
+                with contextlib.suppress(Exception):
+                    await self._send_error(client_writer, 502, "Bad Gateway")
+        finally:
+            await self._close_writer(origin_writer)
+            self._active_writers.discard(origin_writer)
+
+    async def _http_pump(
+        self,
+        client_reader: Any,
+        client_writer: Any,
+        origin_reader: Any,
+        origin_writer: Any,
+        *,
+        record: dict[str, Any] | None = None,
+    ) -> None:
+        async def forward(
+            source: Any,
+            destination: Any,
+            *,
+            inspect_status: bool = False,
+        ) -> None:
+            first = True
+            try:
+                while True:
+                    chunk = await source.read(65536)
+                    if not chunk:
+                        break
+                    if inspect_status and first and record is not None:
+                        first = False
+                        first_line = chunk.split(b"\r\n", 1)[0]
+                        parts = first_line.decode("latin-1", "replace").split()
+                        if (
+                            len(parts) >= 2
+                            and parts[0].upper().startswith("HTTP/")
+                            and parts[1].isdigit()
+                        ):
+                            record["status"] = int(parts[1])
+                    await self._write(destination, chunk)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                return
+
+        client_to_origin = asyncio.create_task(forward(client_reader, origin_writer))
+        origin_to_client = asyncio.create_task(
+            forward(origin_reader, client_writer, inspect_status=True)
+        )
+        try:
+            done, pending = await asyncio.wait(
+                {client_to_origin, origin_to_client},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if origin_to_client in done:
+                for task in pending:
+                    task.cancel()
+            else:
+                # Client closed first; allow a short drain window for a final response.
+                try:
+                    await asyncio.wait_for(asyncio.shield(origin_to_client), timeout=2.0)
+                except (TimeoutError, Exception):  # noqa: BLE001
+                    for task in pending:
+                        task.cancel()
+            for task in pending:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+        finally:
+            for task in (client_to_origin, origin_to_client):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(client_to_origin, origin_to_client, return_exceptions=True)
+
+    async def _tunnel(
+        self,
+        client_reader: Any,
+        client_writer: Any,
+        origin_reader: Any,
+        origin_writer: Any,
+    ) -> None:
+        async def forward(source: Any, destination: Any) -> None:
+            try:
+                while True:
+                    chunk = await source.read(65536)
+                    if not chunk:
+                        break
+                    await self._write(destination, chunk)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                return
+
+        client_to_origin = asyncio.create_task(forward(client_reader, origin_writer))
+        origin_to_client = asyncio.create_task(forward(origin_reader, client_writer))
+        try:
+            done, pending = await asyncio.wait(
+                {client_to_origin, origin_to_client},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            for task in done:
+                with contextlib.suppress(Exception):
+                    task.result()
+        finally:
+            for task in (client_to_origin, origin_to_client):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(client_to_origin, origin_to_client, return_exceptions=True)
+
+    async def _read_http_head(self, reader: Any) -> tuple[bytes, bytes]:
+        data = bytearray()
+        delimiter = b"\r\n\r\n"
+        while delimiter not in data:
+            if len(data) > 65536:
+                raise BrowserPolicyError("browser proxy request headers too large")
+            chunk = await reader.read(4096)
+            if not chunk:
+                if data:
+                    raise BrowserPolicyError("browser proxy request headers truncated")
+                return b"", b""
+            data.extend(chunk)
+        head, leftover = bytes(data).split(delimiter, 1)
+        return head, leftover
+
+
 def _request_url_from_route(route: Any, request: Any = None) -> str | None:
     if request is not None:
         raw = getattr(request, "url", None)
@@ -579,6 +1450,7 @@ class _PlaywrightDriver:
         self._factory = factory
         self._headless = headless
         self._launch_args = list(launch_args) if launch_args is not None else []
+        self._proxy_server_url: str | None = None
         self._playwright: Any | None = None
         self._browser: Any | None = None
         self._owned_playwright = False
@@ -591,6 +1463,33 @@ class _PlaywrightDriver:
 
     def set_route_guard(self, session_id: str, guard: BrowserRouteGuard) -> None:
         self._route_guards[session_id] = guard
+
+    def set_proxy_server(self, proxy_url: str | None) -> None:
+        if self._browser is not None and proxy_url != self._proxy_server_url:
+            raise BrowserUnavailableError(
+                "browser pinning proxy must be configured before browser launch"
+            )
+        self._proxy_server_url = proxy_url
+
+    @property
+    def proxy_server_url(self) -> str | None:
+        return self._proxy_server_url
+
+    def _effective_launch_args(self) -> list[str]:
+        args = list(self._launch_args)
+        if self._proxy_server_url is None:
+            return args
+        args = [
+            item
+            for item in args
+            if not item.startswith("--proxy-server=")
+            and not item.startswith("--proxy-bypass-list=")
+        ]
+        args.append(f"--proxy-server={self._proxy_server_url}")
+        # Chromium implicitly bypasses localhost; <-loopback> disables that so
+        # loopback targets still go through pinned validation/deny policy.
+        args.append("--proxy-bypass-list=<-loopback>")
+        return args
 
     async def start(self) -> None:
         if self._browser is not None:
@@ -644,7 +1543,7 @@ class _PlaywrightDriver:
             await self._stop_playwright()
             raise BrowserUnavailableError("playwright chromium launcher is unavailable")
         try:
-            browser = launch(headless=self._headless, args=list(self._launch_args))
+            browser = launch(headless=self._headless, args=self._effective_launch_args())
             self._browser = await browser if inspect.isawaitable(browser) else browser
         except Exception as error:  # noqa: BLE001
             await self._stop_playwright()
@@ -1025,6 +1924,9 @@ class PlaywrightBrowserBackend(BrowserBackend):
         launch_args: Sequence[str] | None = None,
         allow_private: bool = False,
         resolver: BrowserResolver | None = None,
+        pinning_proxy: bool | BrowserPinningProxy | None = None,
+        use_pinning_proxy: bool | None = None,
+        proxy: BrowserPinningProxy | None = None,
     ) -> None:
         if not isinstance(allow_private, bool):
             raise ValueError("browser allow_private must be bool")
@@ -1032,6 +1934,15 @@ class PlaywrightBrowserBackend(BrowserBackend):
         self.allow_private = allow_private
         self.resolver = resolver
         self.timeout_s = _validate_timeout(timeout_s, what="browser timeout_s")
+        self._started = False
+        self._closed = False
+        self._pinning_proxy: BrowserPinningProxy | None = None
+        self._owns_pinning_proxy = False
+        self._configure_pinning_proxy(
+            pinning_proxy,
+            use_pinning_proxy=use_pinning_proxy,
+            proxy=proxy,
+        )
         self._driver: Any
         if driver is None:
             self._driver = _PlaywrightDriver(
@@ -1052,6 +1963,79 @@ class PlaywrightBrowserBackend(BrowserBackend):
         self._started = False
         self._closed = False
         self._current_urls: dict[str, str] = {}
+
+    @property
+    def pinning_proxy(self) -> BrowserPinningProxy | None:
+        return self._pinning_proxy
+
+    @property
+    def use_pinning_proxy(self) -> bool:
+        return self._pinning_proxy is not None
+
+    def _configure_pinning_proxy(
+        self,
+        pinning_proxy: bool | BrowserPinningProxy | None,
+        *,
+        use_pinning_proxy: bool | None = None,
+        proxy: BrowserPinningProxy | None = None,
+    ) -> None:
+        if use_pinning_proxy is not None and not isinstance(use_pinning_proxy, bool):
+            raise ValueError("browser use_pinning_proxy must be bool or None")
+        if pinning_proxy is not None and not isinstance(pinning_proxy, (bool, BrowserPinningProxy)):
+            raise ValueError("browser pinning_proxy must be bool, BrowserPinningProxy or None")
+        if proxy is not None and not isinstance(proxy, BrowserPinningProxy):
+            raise ValueError("browser proxy must be BrowserPinningProxy or None")
+        if (
+            proxy is not None
+            and isinstance(pinning_proxy, BrowserPinningProxy)
+            and proxy is not pinning_proxy
+        ):
+            raise ValueError("browser pinning_proxy and proxy conflict")
+        if isinstance(pinning_proxy, BrowserPinningProxy):
+            selected: BrowserPinningProxy | None = pinning_proxy
+            owns = False
+        elif proxy is not None:
+            selected = proxy
+            owns = False
+        else:
+            enabled = bool(pinning_proxy) or bool(use_pinning_proxy)
+            if pinning_proxy is False and use_pinning_proxy is True:
+                enabled = True
+            if enabled:
+                selected = BrowserPinningProxy(
+                    self.allowed_domains,
+                    allow_private=self.allow_private,
+                    resolver=self.resolver,
+                    timeout_s=self.timeout_s,
+                )
+                owns = True
+            else:
+                selected = None
+                owns = False
+        if selected is not None and self._started:
+            raise BrowserUnavailableError(
+                "browser pinning proxy must be configured before backend start"
+            )
+        old_proxy = self._pinning_proxy
+        old_owned = self._owns_pinning_proxy
+        self._pinning_proxy = selected
+        self._owns_pinning_proxy = owns
+        if old_proxy is not None and old_owned and old_proxy is not selected:
+            with contextlib.suppress(Exception):
+                asyncio.get_running_loop().create_task(old_proxy.close())
+
+    def set_pinning_proxy(
+        self,
+        pinning_proxy: bool | BrowserPinningProxy | None,
+        *,
+        use_pinning_proxy: bool | None = None,
+        proxy: BrowserPinningProxy | None = None,
+    ) -> None:
+        self._configure_pinning_proxy(
+            pinning_proxy,
+            use_pinning_proxy=use_pinning_proxy,
+            proxy=proxy,
+        )
 
     @staticmethod
     def _is_high_level_driver(driver: Any) -> bool:
@@ -1098,7 +2082,22 @@ class PlaywrightBrowserBackend(BrowserBackend):
         if self._started:
             return
         driver = self._driver
+        proxy_started = False
+        proxy = self._pinning_proxy
         try:
+            if proxy is not None:
+                if not isinstance(driver, _PlaywrightDriver):
+                    raise BrowserUnavailableError(
+                        "browser pinning proxy requires Playwright browser driver"
+                    )
+                if self._owns_pinning_proxy:
+                    proxy.allowed_domains = _normalize_domains(self.allowed_domains)
+                    proxy.allow_private = self.allow_private
+                    proxy.resolver = self.resolver
+                    proxy.timeout_s = self.timeout_s
+                await proxy.start()
+                proxy_started = True
+                driver.set_proxy_server(proxy.proxy_url)
             if driver is not None:
                 probe = getattr(driver, "available", None)
                 if callable(probe):
@@ -1114,8 +2113,14 @@ class PlaywrightBrowserBackend(BrowserBackend):
                         await value
             self._started = True
         except BrowserUnavailableError:
+            if proxy_started and proxy is not None and self._owns_pinning_proxy:
+                with contextlib.suppress(Exception):
+                    await proxy.close()
             raise
         except Exception as error:  # noqa: BLE001
+            if proxy_started and proxy is not None and self._owns_pinning_proxy:
+                with contextlib.suppress(Exception):
+                    await proxy.close()
             raise BrowserUnavailableError(f"browser unavailable: {error}") from error
 
     async def _configure_route_guard(
@@ -1433,6 +2438,10 @@ class PlaywrightBrowserBackend(BrowserBackend):
                     value = close()
                     if inspect.isawaitable(value):
                         await value
+        proxy = self._pinning_proxy
+        if proxy is not None and self._owns_pinning_proxy:
+            with contextlib.suppress(Exception):
+                await proxy.close()
         self._closed = True
         self._started = False
 
@@ -1604,6 +2613,9 @@ class BrowserTool:
         max_sessions: int = 8,
         allow_private: bool | None = None,
         resolver: BrowserResolver | None = None,
+        pinning_proxy: bool | BrowserPinningProxy | None = None,
+        use_pinning_proxy: bool | None = None,
+        proxy: BrowserPinningProxy | None = None,
     ) -> None:
         if backend is not None and driver is not None:
             raise ValueError("pass backend or driver, not both")
@@ -1616,7 +2628,19 @@ class BrowserTool:
                 timeout_s=timeout_s,
                 allow_private=bool(allow_private) if allow_private is not None else False,
                 resolver=resolver,
+                pinning_proxy=pinning_proxy,
+                use_pinning_proxy=use_pinning_proxy,
+                proxy=proxy,
             )
+        elif any(item is not None for item in (pinning_proxy, use_pinning_proxy, proxy)):
+            if isinstance(backend, PlaywrightBrowserBackend):
+                backend.set_pinning_proxy(
+                    pinning_proxy,
+                    use_pinning_proxy=use_pinning_proxy,
+                    proxy=proxy,
+                )
+            elif pinning_proxy is True or use_pinning_proxy is True or proxy is not None:
+                raise ValueError("browser pinning_proxy requires PlaywrightBrowserBackend backend")
         self._backend: BrowserBackend = backend
         if allowed_domains is None:
             backend_domains = getattr(backend, "allowed_domains", None)
@@ -2268,7 +3292,9 @@ __all__ = [
     "BrowserResolver",
     "BrowserRouteGuard",
     "async_validate_browser_url",
+    "BrowserPinningProxy",
     "BrowserPolicyError",
+    "BrowserProxyConnector",
     "BrowserSessionError",
     "BrowserTool",
     "BrowserUnavailableError",
