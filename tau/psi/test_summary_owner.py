@@ -151,8 +151,8 @@ def test_summary_dto_owner_default_validation_and_axes() -> None:
             owner=cast(Any, "bad-owner"),
         )
     assert any(axis.name == "owner" for axis in SUMMARY_AXES)
-    assert "hellen.agent.compaction_owner" in manifest().canonical_axis_ids
-    assert "hellen.agent.summary_owner" in manifest().canonical_axis_ids
+    assert "hellen.session.compaction_owner" in manifest().canonical_axis_ids
+    assert "hellen.session.summary_owner" in manifest().canonical_axis_ids
 
 
 async def test_summary_repository_owner_roundtrip_filters_and_legacy(tmp_path: Path) -> None:

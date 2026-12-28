@@ -233,9 +233,9 @@ async def test_user_input_archive_roundtrip_reopen_ordering_and_legacy(
     # Archive entity axes: user_input kind, actor, safe text/JSON input, attachments.
     entities = await store._step_entities(session.id)  # noqa: SLF001
     by_message = {
-        e.facets["hellen.agent.step_message_id"][0].value: e  # type: ignore[union-attr]
+        e.facets["hellen.session.step_message_id"][0].value: e  # type: ignore[union-attr]
         for e in entities
-        if "hellen.agent.step_message_id" in e.facets
+        if "hellen.session.step_message_id" in e.facets
     }
 
     def facet_value(entity: object, axis: str) -> object:
@@ -245,16 +245,16 @@ async def test_user_input_archive_roundtrip_reopen_ordering_and_legacy(
         return entity.facets[axis][0].value  # type: ignore[union-attr]
 
     text_entity = by_message["m-text"]
-    assert facet_value(text_entity, "hellen.agent.step_kind") == "user_input"
-    assert facet_value(text_entity, "hellen.agent.step_actor") == "user"
-    assert facet_value(text_entity, "hellen.agent.step_input") == "please check this"
-    assert facet_value(text_entity, "hellen.agent.step_input_format") == "text"
+    assert facet_value(text_entity, "hellen.session.step_kind") == "user_input"
+    assert facet_value(text_entity, "hellen.session.step_actor") == "user"
+    assert facet_value(text_entity, "hellen.session.step_input") == "please check this"
+    assert facet_value(text_entity, "hellen.session.step_input_format") == "text"
     json_entity = by_message["m-json"]
-    assert facet_value(json_entity, "hellen.agent.step_input") == (
+    assert facet_value(json_entity, "hellen.session.step_input") == (
         '{"n": 2, "payload": {"ok": true}}'
     )
-    assert facet_value(json_entity, "hellen.agent.step_input_format") == "json"
-    assert "hellen.agent.step_attachments" in by_message["m-attach"].facets
+    assert facet_value(json_entity, "hellen.session.step_input_format") == "json"
+    assert "hellen.session.step_attachments" in by_message["m-attach"].facets
 
     # JSON reopen preserves read API; runtime reopen sees same steps.
     reopened = _store(tmp_path)

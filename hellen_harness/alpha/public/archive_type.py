@@ -1,4 +1,4 @@
-"""Archive type plugin: hellen.agent.
+"""Archive type plugin: hellen.session.
 
 Манифест — данные для Agora archive engine. Рантайм ledger не переносится:
 здесь описаны namespace, type, object kinds, оси и KindPolicy.
@@ -19,7 +19,7 @@ from hellen_axis.psi.contracts.alpha import (
     MutationMode,
 )
 
-AGENT_OBJECT_KINDS: tuple[str, ...] = (
+SESSION_OBJECT_KINDS: tuple[str, ...] = (
     "session",
     "participant",
     "agent",
@@ -35,7 +35,7 @@ AGENT_OBJECT_KINDS: tuple[str, ...] = (
     "tool_effect",
 )
 
-AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
+SESSION_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
     # Session
     AxisDefinition(
         name="session_title",
@@ -56,12 +56,12 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
     AxisDefinition(
         name="session_parent",
         kind=AxisKind.REFERENCE,
-        target=Kind("hellen.agent.session"),
+        target=Kind("hellen.session.session"),
     ),
     AxisDefinition(
         name="session_model_profile",
         kind=AxisKind.REFERENCE,
-        target=Kind("hellen.agent.model_profile"),
+        target=Kind("hellen.session.model_profile"),
     ),
     AxisDefinition(name="session_role_rev", kind=AxisKind.MEASURABLE),
     AxisDefinition(name="session_budget_turns", kind=AxisKind.MEASURABLE),
@@ -75,7 +75,7 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
     AxisDefinition(
         name="participant_session",
         kind=AxisKind.REFERENCE,
-        target=Kind("hellen.agent.session"),
+        target=Kind("hellen.session.session"),
     ),
     AxisDefinition(
         name="participant_kind",
@@ -101,12 +101,12 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
     AxisDefinition(
         name="agent_session",
         kind=AxisKind.REFERENCE,
-        target=Kind("hellen.agent.session"),
+        target=Kind("hellen.session.session"),
     ),
     AxisDefinition(
         name="agent_parent",
         kind=AxisKind.REFERENCE,
-        target=Kind("hellen.agent.session"),
+        target=Kind("hellen.session.session"),
     ),
     AxisDefinition(name="agent_role", kind=AxisKind.TEXT),
     AxisDefinition(
@@ -134,12 +134,12 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
     AxisDefinition(
         name="exchange_session",
         kind=AxisKind.REFERENCE,
-        target=Kind("hellen.agent.session"),
+        target=Kind("hellen.session.session"),
     ),
     AxisDefinition(
         name="exchange_parent",
         kind=AxisKind.REFERENCE,
-        target=Kind("hellen.agent.exchange"),
+        target=Kind("hellen.session.exchange"),
     ),
     AxisDefinition(name="exchange_branch", kind=AxisKind.TEXT),
     AxisDefinition(name="exchange_created_at", kind=AxisKind.DATE, sortable=True),
@@ -147,17 +147,17 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
     AxisDefinition(
         name="turn_session",
         kind=AxisKind.REFERENCE,
-        target=Kind("hellen.agent.session"),
+        target=Kind("hellen.session.session"),
     ),
     AxisDefinition(
         name="turn_exchange",
         kind=AxisKind.REFERENCE,
-        target=Kind("hellen.agent.exchange"),
+        target=Kind("hellen.session.exchange"),
     ),
     AxisDefinition(
         name="turn_parent",
         kind=AxisKind.REFERENCE,
-        target=Kind("hellen.agent.turn"),
+        target=Kind("hellen.session.turn"),
     ),
     AxisDefinition(
         name="turn_author",
@@ -198,17 +198,17 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
     AxisDefinition(
         name="step_session",
         kind=AxisKind.REFERENCE,
-        target=Kind("hellen.agent.session"),
+        target=Kind("hellen.session.session"),
     ),
     AxisDefinition(
         name="step_exchange",
         kind=AxisKind.REFERENCE,
-        target=Kind("hellen.agent.exchange"),
+        target=Kind("hellen.session.exchange"),
     ),
     AxisDefinition(
         name="step_turn",
         kind=AxisKind.REFERENCE,
-        target=Kind("hellen.agent.turn"),
+        target=Kind("hellen.session.turn"),
     ),
     AxisDefinition(name="step_index", kind=AxisKind.MEASURABLE, sortable=True),
     AxisDefinition(name="step_iteration", kind=AxisKind.MEASURABLE),
@@ -274,12 +274,12 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
     AxisDefinition(
         name="pin_session",
         kind=AxisKind.REFERENCE,
-        target=Kind("hellen.agent.session"),
+        target=Kind("hellen.session.session"),
     ),
     AxisDefinition(
         name="pin_target",
         kind=AxisKind.REFERENCE,
-        target=Kind("hellen.agent.turn"),
+        target=Kind("hellen.session.turn"),
     ),
     AxisDefinition(name="pin_text", kind=AxisKind.TEXT, searchable=True),
     AxisDefinition(name="pin_owner", kind=AxisKind.TEXT, searchable=True),
@@ -292,7 +292,7 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
     AxisDefinition(
         name="pin_supersedes",
         kind=AxisKind.REFERENCE,
-        target=Kind("hellen.agent.pin"),
+        target=Kind("hellen.session.pin"),
     ),
     AxisDefinition(name="pin_priority", kind=AxisKind.MEASURABLE, sortable=True),
     AxisDefinition(name="pin_order", kind=AxisKind.MEASURABLE, sortable=True),
@@ -302,7 +302,7 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
     AxisDefinition(
         name="note_session",
         kind=AxisKind.REFERENCE,
-        target=Kind("hellen.agent.session"),
+        target=Kind("hellen.session.session"),
     ),
     AxisDefinition(
         name="note_author",
@@ -315,7 +315,7 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
     AxisDefinition(
         name="note_supersedes",
         kind=AxisKind.REFERENCE,
-        target=Kind("hellen.agent.note"),
+        target=Kind("hellen.session.note"),
     ),
     AxisDefinition(name="note_order", kind=AxisKind.MEASURABLE, sortable=True),
     AxisDefinition(name="note_created_at", kind=AxisKind.DATE, sortable=True),
@@ -324,7 +324,7 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
     AxisDefinition(
         name="summary_session",
         kind=AxisKind.REFERENCE,
-        target=Kind("hellen.agent.session"),
+        target=Kind("hellen.session.session"),
     ),
     AxisDefinition(
         name="summary_kind",
@@ -344,12 +344,12 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
     AxisDefinition(
         name="summary_start_turn",
         kind=AxisKind.REFERENCE,
-        target=Kind("hellen.agent.turn"),
+        target=Kind("hellen.session.turn"),
     ),
     AxisDefinition(
         name="summary_end_turn",
         kind=AxisKind.REFERENCE,
-        target=Kind("hellen.agent.turn"),
+        target=Kind("hellen.session.turn"),
     ),
     AxisDefinition(
         name="summary_status",
@@ -368,13 +368,13 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
     AxisDefinition(
         name="summary_dyn_parent",
         kind=AxisKind.REFERENCE,
-        target=Kind("hellen.agent.summary"),
+        target=Kind("hellen.session.summary"),
     ),
     AxisDefinition(
         name="summary_covers",
         kind=AxisKind.REFERENCE,
         multi=True,
-        target=Kind("hellen.agent.turn"),
+        target=Kind("hellen.session.turn"),
     ),
     AxisDefinition(name="summary_source", kind=AxisKind.TEXT, searchable=True),
     AxisDefinition(name="summary_usage_prompt_tokens", kind=AxisKind.MEASURABLE),
@@ -384,19 +384,19 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
     AxisDefinition(
         name="summary_supersedes",
         kind=AxisKind.REFERENCE,
-        target=Kind("hellen.agent.summary"),
+        target=Kind("hellen.session.summary"),
     ),
     AxisDefinition(name="summary_created_at", kind=AxisKind.DATE, sortable=True),
     # CompactionCheckpoint
     AxisDefinition(
         name="compaction_session",
         kind=AxisKind.REFERENCE,
-        target=Kind("hellen.agent.session"),
+        target=Kind("hellen.session.session"),
     ),
     AxisDefinition(
         name="compaction_tip",
         kind=AxisKind.REFERENCE,
-        target=Kind("hellen.agent.turn"),
+        target=Kind("hellen.session.turn"),
     ),
     AxisDefinition(name="compaction_line_hash", kind=AxisKind.TEXT),
     AxisDefinition(
@@ -415,7 +415,7 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
     AxisDefinition(
         name="compaction_supersedes",
         kind=AxisKind.REFERENCE,
-        target=Kind("hellen.agent.compaction_checkpoint"),
+        target=Kind("hellen.session.compaction_checkpoint"),
     ),
     AxisDefinition(
         name="compaction_sealed",
@@ -427,7 +427,7 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
         name="compaction_covers",
         kind=AxisKind.REFERENCE,
         multi=True,
-        target=Kind("hellen.agent.turn"),
+        target=Kind("hellen.session.turn"),
     ),
     AxisDefinition(name="compaction_owner", kind=AxisKind.TEXT, searchable=True),
     AxisDefinition(name="compaction_text", kind=AxisKind.TEXT, searchable=True),
@@ -435,7 +435,7 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
     AxisDefinition(
         name="compaction_previous",
         kind=AxisKind.REFERENCE,
-        target=Kind("hellen.agent.compaction_checkpoint"),
+        target=Kind("hellen.session.compaction_checkpoint"),
     ),
     AxisDefinition(
         name="compaction_orphaned",
@@ -469,12 +469,12 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
     AxisDefinition(
         name="tool_effect_session",
         kind=AxisKind.REFERENCE,
-        target=Kind("hellen.agent.session"),
+        target=Kind("hellen.session.session"),
     ),
     AxisDefinition(
         name="tool_effect_step",
         kind=AxisKind.REFERENCE,
-        target=Kind("hellen.agent.step"),
+        target=Kind("hellen.session.step"),
     ),
     AxisDefinition(name="tool_effect_tool_id", kind=AxisKind.TEXT),
     AxisDefinition(
@@ -509,7 +509,7 @@ AGENT_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
     AxisDefinition(name="tool_effect_created_at", kind=AxisKind.DATE, sortable=True),
 )
 
-AGENT_KIND_POLICIES: tuple[KindPolicy, ...] = (
+SESSION_KIND_POLICIES: tuple[KindPolicy, ...] = (
     KindPolicy(kind=Kind("session"), mutation=MutationMode.MUTABLE, delete=DeleteMode.TOMBSTONE),
     KindPolicy(
         kind=Kind("participant"),
@@ -553,24 +553,34 @@ AGENT_KIND_POLICIES: tuple[KindPolicy, ...] = (
     ),
 )
 
-AGENT_ARCHIVE_TYPE = ArchiveTypeManifest(
+SESSION_ARCHIVE_TYPE = ArchiveTypeManifest(
     namespace="hellen",
-    type_id="agent",
+    type_id="session",
     version="1",
     requires_contract=ARCHIVE_TYPE_CONTRACT_RANGE,
-    object_kinds=AGENT_OBJECT_KINDS,
-    axes=AGENT_ARCHIVE_AXES,
-    kind_policies=AGENT_KIND_POLICIES,
+    object_kinds=SESSION_OBJECT_KINDS,
+    axes=SESSION_ARCHIVE_AXES,
+    kind_policies=SESSION_KIND_POLICIES,
     description=(
-        "Hellen agent archive: sessions, exchanges, memory, model profiles and tool effects."
+        "Hellen session archive: sessions, exchanges, memory, model profiles and tool effects."
     ),
     first_party=True,
 )
 
+# Compatibility symbol aliases: canonical type_id is now ``session``.
+AGENT_OBJECT_KINDS = SESSION_OBJECT_KINDS
+AGENT_ARCHIVE_AXES = SESSION_ARCHIVE_AXES
+AGENT_KIND_POLICIES = SESSION_KIND_POLICIES
+AGENT_ARCHIVE_TYPE = SESSION_ARCHIVE_TYPE
+
 
 def manifest() -> ArchiveTypeManifest:
     """Entry point factory: Agora registry calls it on discovery."""
-    return AGENT_ARCHIVE_TYPE
+    return SESSION_ARCHIVE_TYPE
+
+
+session_archive_manifest = manifest
+agent_archive_manifest = manifest
 
 
 __all__ = [
@@ -578,5 +588,11 @@ __all__ = [
     "AGENT_ARCHIVE_TYPE",
     "AGENT_KIND_POLICIES",
     "AGENT_OBJECT_KINDS",
+    "SESSION_ARCHIVE_AXES",
+    "SESSION_ARCHIVE_TYPE",
+    "SESSION_KIND_POLICIES",
+    "SESSION_OBJECT_KINDS",
+    "agent_archive_manifest",
     "manifest",
+    "session_archive_manifest",
 ]

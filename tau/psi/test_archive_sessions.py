@@ -126,7 +126,7 @@ async def test_json_store_persists_after_reopen(tmp_path: Path) -> None:
 def test_manifest_has_session_and_turn_axes() -> None:
     item = manifest()
     assert isinstance(item, ArchiveTypeManifest)
-    assert "hellen.agent.session_parent" in item.canonical_axis_ids
-    assert "hellen.agent.session_role_rev" in item.canonical_axis_ids
-    assert "hellen.agent.turn_frame_id" in item.canonical_axis_ids
-    assert "hellen.agent.tool_effect" in item.canonical_kind_ids
+    assert "hellen.session.session_parent" in item.canonical_axis_ids
+    assert "hellen.session.session_role_rev" in item.canonical_axis_ids
+    assert "hellen.session.turn_frame_id" in item.canonical_axis_ids
+    assert "hellen.session.tool_effect" in item.canonical_kind_ids

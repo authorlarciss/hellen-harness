@@ -7,6 +7,10 @@ from hellen_harness.alpha.public import AGENT_OBJECT_KINDS as AGENT_OBJECT_KINDS
 from hellen_harness.alpha.public import MODEL_CONTRACT as MODEL_CONTRACT
 from hellen_harness.alpha.public import MODEL_CONTRACT_RANGE as MODEL_CONTRACT_RANGE
 from hellen_harness.alpha.public import MODEL_ENTRY_GROUP as MODEL_ENTRY_GROUP
+from hellen_harness.alpha.public import SESSION_ARCHIVE_AXES as SESSION_ARCHIVE_AXES
+from hellen_harness.alpha.public import SESSION_ARCHIVE_TYPE as SESSION_ARCHIVE_TYPE
+from hellen_harness.alpha.public import SESSION_KIND_POLICIES as SESSION_KIND_POLICIES
+from hellen_harness.alpha.public import SESSION_OBJECT_KINDS as SESSION_OBJECT_KINDS
 from hellen_harness.alpha.public import TOOL_CONTRACT as TOOL_CONTRACT
 from hellen_harness.alpha.public import TOOL_CONTRACT_RANGE as TOOL_CONTRACT_RANGE
 from hellen_harness.alpha.public import TOOL_ENTRY_GROUP as TOOL_ENTRY_GROUP
@@ -113,6 +117,7 @@ from hellen_harness.alpha.public import (
     resolve_tool_step_description as resolve_tool_step_description,
 )
 from hellen_harness.alpha.public import serialize_blocks as serialize_blocks
+from hellen_harness.alpha.public import session_archive_manifest as session_archive_manifest
 from hellen_harness.alpha.public.dyn_generator import (
     AUTO_DYN_SUMMARY_STATUSES as AUTO_DYN_SUMMARY_STATUSES,
 )
@@ -207,6 +212,11 @@ from hellen_harness.alpha.public.participant_invoke import (
 from hellen_harness.alpha.public.participant_invoke import ParticipantInvoker as ParticipantInvoker
 
 __all__ = [
+    "SESSION_ARCHIVE_AXES",
+    "SESSION_ARCHIVE_TYPE",
+    "SESSION_KIND_POLICIES",
+    "SESSION_OBJECT_KINDS",
+    "session_archive_manifest",
     "WaitResult",
     "WaitOutcome",
     "AgentWaitResult",

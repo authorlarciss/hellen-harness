@@ -28,7 +28,7 @@ dev = [
 ]
 
 [project.entry-points."hellen.archive.type"]
-"hellen.agent" = "hellen_harness.alpha.public.archive_type:manifest"
+"hellen.session" = "hellen_harness.alpha.public.archive_type:manifest"
 
 [tool.uv.sources]
 hellen-agora = { path = "../hellen-agora", editable = true }

@@ -37,7 +37,7 @@ KIND_COMPACTION_CHECKPOINT = Kind("compaction_checkpoint")
 _LEGACY_COMPACTION_KINDS = frozenset(
     {
         str(KIND_COMPACTION_CHECKPOINT),
-        "hellen.agent.compaction_checkpoint",
+        "hellen.session.compaction_checkpoint",
         "compaction",
     }
 )
@@ -153,7 +153,7 @@ class CompactionCheckpointRepository:
         for kind_value in (
             "compaction_checkpoint",
             "summary",
-            "hellen.agent.summary",
+            "hellen.session.summary",
         ):
             result = await self._storage.query(
                 Query(
@@ -297,7 +297,7 @@ class CompactionCheckpointRepository:
         kind = str(entity.kind)
         if kind in _LEGACY_COMPACTION_KINDS:
             return True
-        if kind not in {"summary", "hellen.agent.summary"}:
+        if kind not in {"summary", "hellen.session.summary"}:
             return False
         for axis in ("summary_kind", "compaction_kind"):
             for value in entity.facets.get(axis, ()):

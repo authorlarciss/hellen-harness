@@ -1,4 +1,4 @@
-"""AgentStore: чекпоинты агентов в archive.type: agent (kind hellen.agent.agent)."""
+"""AgentStore: чекпоинты агентов в archive.type: session (kind hellen.session.agent)."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ from hellen_harness.psi.contracts.alpha import (
     TokenUsage,
 )
 
-AGENT_KIND = Kind("hellen.agent.agent")
+AGENT_KIND = Kind("hellen.session.agent")
 _EDITABLE = frozenset({Capability.EDITABLE})
 _CONTEXT = CommandContext(
     actor=ArchiveActor.USER,
@@ -170,31 +170,35 @@ def _entity_for_agent(
     updated_at: datetime,
 ) -> Entity:
     facets: dict[str, tuple[FacetValue, ...]] = {
-        "hellen.agent.agent_id": (TextValue(value=record.agent_id),),
-        "hellen.agent.agent_session": (ReferenceValue(target=EntityId(str(record.session_id))),),
-        "hellen.agent.agent_parent": (
+        "hellen.session.agent_id": (TextValue(value=record.agent_id),),
+        "hellen.session.agent_session": (ReferenceValue(target=EntityId(str(record.session_id))),),
+        "hellen.session.agent_parent": (
             ReferenceValue(target=EntityId(str(record.parent_session_id))),
         ),
-        "hellen.agent.agent_role": (TextValue(value=record.role_id),),
-        "hellen.agent.agent_mode": (CategoricalValue(value=record.kind.value),),
-        "hellen.agent.agent_cwd": (TextValue(value=record.cwd),),
-        "hellen.agent.agent_status": (CategoricalValue(value=record.status.value),),
-        "hellen.agent.agent_inbox": (TextValue(value=_json(list(record.inbox))),),
-        "hellen.agent.agent_created_at": (DateValue(value=_ms(created_at)),),
-        "hellen.agent.agent_updated_at": (DateValue(value=_ms(updated_at)),),
+        "hellen.session.agent_role": (TextValue(value=record.role_id),),
+        "hellen.session.agent_mode": (CategoricalValue(value=record.kind.value),),
+        "hellen.session.agent_cwd": (TextValue(value=record.cwd),),
+        "hellen.session.agent_status": (CategoricalValue(value=record.status.value),),
+        "hellen.session.agent_inbox": (TextValue(value=_json(list(record.inbox))),),
+        "hellen.session.agent_created_at": (DateValue(value=_ms(created_at)),),
+        "hellen.session.agent_updated_at": (DateValue(value=_ms(updated_at)),),
     }
     if record.project:
-        facets["hellen.agent.agent_project"] = (TextValue(value=record.project),)
+        facets["hellen.session.agent_project"] = (TextValue(value=record.project),)
     if record.profile is not None:
-        facets["hellen.agent.agent_profile"] = (
+        facets["hellen.session.agent_profile"] = (
             TextValue(value=_json(_profile_data(record.profile))),
         )
     if record.result is not None:
-        facets["hellen.agent.agent_result"] = (TextValue(value=_json(_result_data(record.result))),)
+        facets["hellen.session.agent_result"] = (
+            TextValue(value=_json(_result_data(record.result))),
+        )
     if record.report is not None:
-        facets["hellen.agent.agent_report"] = (TextValue(value=_json(_report_data(record.report))),)
+        facets["hellen.session.agent_report"] = (
+            TextValue(value=_json(_report_data(record.report))),
+        )
     if record.timeout_sec is not None:
-        facets["hellen.agent.agent_timeout_sec"] = (
+        facets["hellen.session.agent_timeout_sec"] = (
             MeasurableValue(value=float(record.timeout_sec)),
         )
     return Entity(
@@ -209,15 +213,15 @@ def _entity_for_agent(
 def _agent_from_entity(entity: Entity) -> AgentRecordData:
     if entity.kind != AGENT_KIND or entity.deleted_at is not None:
         raise AgentStoreError(f"{entity.id!r} is not an agent checkpoint")
-    agent_id = _text(entity, "hellen.agent.agent_id") or str(entity.id)
-    session = _reference(entity, "hellen.agent.agent_session")
-    parent = _reference(entity, "hellen.agent.agent_parent")
-    role = _text(entity, "hellen.agent.agent_role")
-    mode = _categorical(entity, "hellen.agent.agent_mode")
-    status = _categorical(entity, "hellen.agent.agent_status")
-    cwd = _text(entity, "hellen.agent.agent_cwd")
-    created = _date(entity, "hellen.agent.agent_created_at")
-    updated = _date(entity, "hellen.agent.agent_updated_at")
+    agent_id = _text(entity, "hellen.session.agent_id") or str(entity.id)
+    session = _reference(entity, "hellen.session.agent_session")
+    parent = _reference(entity, "hellen.session.agent_parent")
+    role = _text(entity, "hellen.session.agent_role")
+    mode = _categorical(entity, "hellen.session.agent_mode")
+    status = _categorical(entity, "hellen.session.agent_status")
+    cwd = _text(entity, "hellen.session.agent_cwd")
+    created = _date(entity, "hellen.session.agent_created_at")
+    updated = _date(entity, "hellen.session.agent_updated_at")
     if (
         session is None
         or parent is None
@@ -239,9 +243,9 @@ def _agent_from_entity(entity: Entity) -> AgentRecordData:
         except json.JSONDecodeError as error:
             raise AgentStoreError(f"agent {entity.id!r}: invalid JSON in {axis}") from error
 
-    profile_raw = raw_json("hellen.agent.agent_profile")
+    profile_raw = raw_json("hellen.session.agent_profile")
     profile = None if profile_raw is None else SessionProfile(**profile_raw)
-    result_raw = raw_json("hellen.agent.agent_result")
+    result_raw = raw_json("hellen.session.agent_result")
     result = None
     if result_raw is not None:
         result = AgentResult(
@@ -260,7 +264,7 @@ def _agent_from_entity(entity: Entity) -> AgentRecordData:
             ),
             error=None if result_raw.get("error") is None else str(result_raw["error"]),
         )
-    report_raw = raw_json("hellen.agent.agent_report")
+    report_raw = raw_json("hellen.session.agent_report")
     report = None
     if report_raw is not None:
         report = ReviewReport(
@@ -277,10 +281,10 @@ def _agent_from_entity(entity: Entity) -> AgentRecordData:
                 for item in report_raw.get("findings", [])
             ),
         )
-    inbox_raw = raw_json("hellen.agent.agent_inbox") or []
+    inbox_raw = raw_json("hellen.session.agent_inbox") or []
     if not isinstance(inbox_raw, list) or any(not isinstance(item, dict) for item in inbox_raw):
         raise AgentStoreError(f"agent {entity.id!r}: inbox must be a list of objects")
-    timeout = _number(entity, "hellen.agent.agent_timeout_sec")
+    timeout = _number(entity, "hellen.session.agent_timeout_sec")
     return AgentRecordData(
         agent_id=agent_id,
         session_id=SessionId(session),
@@ -288,7 +292,7 @@ def _agent_from_entity(entity: Entity) -> AgentRecordData:
         role_id=role,
         kind=AgentKind(mode),
         profile=profile,
-        project=_text(entity, "hellen.agent.agent_project"),
+        project=_text(entity, "hellen.session.agent_project"),
         cwd=cwd,
         timeout_sec=timeout,
         status=AgentStatus(status),

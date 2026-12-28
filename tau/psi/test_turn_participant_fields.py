@@ -234,24 +234,26 @@ async def test_turn_participant_archive_roundtrip_legacy_and_reopen(tmp_path: Pa
     turn_entities = {
         str(entity.id): entity
         for entity in entities
-        if isinstance(entity, Entity) and str(entity.kind) == "hellen.agent.turn"
+        if isinstance(entity, Entity) and str(entity.kind) == "hellen.session.turn"
     }
     agent_entity = turn_entities["a1"]
-    assert cast(Any, agent_entity.facets["hellen.agent.turn_kind"][0]).value == "agent_run"
-    assert cast(Any, agent_entity.facets["hellen.agent.turn_owner"][0]).value == (
+    assert cast(Any, agent_entity.facets["hellen.session.turn_kind"][0]).value == "agent_run"
+    assert cast(Any, agent_entity.facets["hellen.session.turn_owner"][0]).value == (
         "participant:agent-1"
     )
-    assert cast(Any, agent_entity.facets["hellen.agent.turn_sender_participant_id"][0]).value == (
+    assert cast(Any, agent_entity.facets["hellen.session.turn_sender_participant_id"][0]).value == (
         "agent-1"
     )
-    assert cast(Any, agent_entity.facets["hellen.agent.turn_target_participant_id"][0]).value == (
+    assert cast(Any, agent_entity.facets["hellen.session.turn_target_participant_id"][0]).value == (
         "user"
     )
-    assert cast(Any, agent_entity.facets["hellen.agent.turn_exchange"][0]).target == ("exchange-1")
-    assert "hellen.agent.turn_owner" in manifest().canonical_axis_ids
-    assert "hellen.agent.turn_kind" in manifest().canonical_axis_ids
-    assert "hellen.agent.turn_sender_participant_id" in manifest().canonical_axis_ids
-    assert "hellen.agent.turn_target_participant_id" in manifest().canonical_axis_ids
+    assert cast(Any, agent_entity.facets["hellen.session.turn_exchange"][0]).target == (
+        "exchange-1"
+    )
+    assert "hellen.session.turn_owner" in manifest().canonical_axis_ids
+    assert "hellen.session.turn_kind" in manifest().canonical_axis_ids
+    assert "hellen.session.turn_sender_participant_id" in manifest().canonical_axis_ids
+    assert "hellen.session.turn_target_participant_id" in manifest().canonical_axis_ids
 
     # JSON reopen preserves all participant/ownership fields and exchange refs.
     reopened = _store(tmp_path)
@@ -275,11 +277,11 @@ async def test_turn_participant_archive_roundtrip_legacy_and_reopen(tmp_path: Pa
     legacy_entity = replace(legacy_entity, id=EntityId("legacy-turn-id"))
     legacy_facets = dict(legacy_entity.facets)
     for axis in (
-        "hellen.agent.turn_kind",
-        "hellen.agent.turn_owner",
-        "hellen.agent.turn_sender_participant_id",
-        "hellen.agent.turn_target_participant_id",
-        "hellen.agent.turn_exchange",
+        "hellen.session.turn_kind",
+        "hellen.session.turn_owner",
+        "hellen.session.turn_sender_participant_id",
+        "hellen.session.turn_target_participant_id",
+        "hellen.session.turn_exchange",
     ):
         legacy_facets.pop(axis, None)
     parsed_legacy = store._turn_from_entity(  # noqa: SLF001
@@ -295,11 +297,11 @@ async def test_turn_participant_archive_roundtrip_legacy_and_reopen(tmp_path: Pa
     legacy_agent_entity = replace(legacy_agent_entity, id=EntityId("legacy-agent-turn-id"))
     legacy_agent_facets = dict(legacy_agent_entity.facets)
     for axis in (
-        "hellen.agent.turn_kind",
-        "hellen.agent.turn_owner",
-        "hellen.agent.turn_sender_participant_id",
-        "hellen.agent.turn_target_participant_id",
-        "hellen.agent.turn_exchange",
+        "hellen.session.turn_kind",
+        "hellen.session.turn_owner",
+        "hellen.session.turn_sender_participant_id",
+        "hellen.session.turn_target_participant_id",
+        "hellen.session.turn_exchange",
     ):
         legacy_agent_facets.pop(axis, None)
     parsed_agent = store._turn_from_entity(  # noqa: SLF001

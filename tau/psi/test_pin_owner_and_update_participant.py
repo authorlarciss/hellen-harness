@@ -111,9 +111,9 @@ def _participant(
 async def test_pin_archive_owner_supersedes_reopen_and_legacy(tmp_path: Path) -> None:
     item = manifest()
     for axis in (
-        "hellen.agent.pin_owner",
-        "hellen.agent.pin_author",
-        "hellen.agent.pin_supersedes",
+        "hellen.session.pin_owner",
+        "hellen.session.pin_author",
+        "hellen.session.pin_supersedes",
     ):
         assert axis in item.canonical_axis_ids
 
@@ -202,9 +202,9 @@ async def test_pin_archive_owner_supersedes_reopen_and_legacy(tmp_path: Path) ->
     )
     legacy_facets = dict(legacy_entity.facets)
     for axis in (
-        "hellen.agent.pin_owner",
-        "hellen.agent.pin_author",
-        "hellen.agent.pin_supersedes",
+        "hellen.session.pin_owner",
+        "hellen.session.pin_author",
+        "hellen.session.pin_supersedes",
     ):
         legacy_facets.pop(axis, None)
     parsed = store._pin_from_entity(  # noqa: SLF001

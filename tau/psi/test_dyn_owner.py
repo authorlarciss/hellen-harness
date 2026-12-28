@@ -136,7 +136,7 @@ def test_dyn_owner_validation_helpers_and_legacy_default() -> None:
 
 
 async def test_owner_archive_reopen_range_and_overlap_by_owner(tmp_path: Path) -> None:
-    assert "hellen.agent.summary_owner" in manifest().canonical_axis_ids
+    assert "hellen.session.summary_owner" in manifest().canonical_axis_ids
     capture = Capture()
     runtime = await build_runtime(
         tmp_path / "ledger",
@@ -236,9 +236,9 @@ async def test_owner_archive_reopen_range_and_overlap_by_owner(tmp_path: Path) -
     archived_store = cast(Any, reopened.sessions._log)._store
     entities = list(await archived_store._engine.list())
     owner_facets = [
-        e.facets.get("hellen.agent.summary_owner")
+        e.facets.get("hellen.session.summary_owner")
         for e in entities
-        if e.facets.get("hellen.agent.summary_owner")
+        if e.facets.get("hellen.session.summary_owner")
     ]
     assert owner_facets
     assert any(
@@ -249,7 +249,7 @@ async def test_owner_archive_reopen_range_and_overlap_by_owner(tmp_path: Path) -
     store = archived_store
     entity = store._dyn_entity(legacy_dyn)  # noqa: SLF001
     legacy_facets = dict(entity.facets)
-    legacy_facets.pop("hellen.agent.summary_owner", None)
+    legacy_facets.pop("hellen.session.summary_owner", None)
     legacy_entity = replace(entity, facets=legacy_facets)
     parsed = store._dyn_from_entity(legacy_entity)  # noqa: SLF001
     assert parsed.owner == "shared"

@@ -165,23 +165,23 @@ def test_participant_dto_validation_and_session_additive_field() -> None:
 
 def test_participant_manifest_axes_and_policy() -> None:
     item = manifest()
-    assert "hellen.agent.participant" in item.canonical_kind_ids
+    assert "hellen.session.participant" in item.canonical_kind_ids
     for axis in (
-        "hellen.agent.participant_id",
-        "hellen.agent.participant_session",
-        "hellen.agent.participant_kind",
-        "hellen.agent.participant_role_id",
-        "hellen.agent.participant_profile_key",
-        "hellen.agent.participant_display_name",
-        "hellen.agent.participant_status",
-        "hellen.agent.participant_metadata",
-        "hellen.agent.participant_order",
-        "hellen.agent.participant_created_at",
-        "hellen.agent.participant_updated_at",
+        "hellen.session.participant_id",
+        "hellen.session.participant_session",
+        "hellen.session.participant_kind",
+        "hellen.session.participant_role_id",
+        "hellen.session.participant_profile_key",
+        "hellen.session.participant_display_name",
+        "hellen.session.participant_status",
+        "hellen.session.participant_metadata",
+        "hellen.session.participant_order",
+        "hellen.session.participant_created_at",
+        "hellen.session.participant_updated_at",
     ):
         assert axis in item.canonical_axis_ids
     policies = {str(policy.kind): policy for policy in item.canonical_kind_policies}
-    assert "hellen.agent.participant" in policies
+    assert "hellen.session.participant" in policies
 
 
 async def test_participant_roundtrip_order_update_and_json_reopen(tmp_path: Path) -> None:
@@ -271,16 +271,16 @@ async def test_participant_roundtrip_order_update_and_json_reopen(tmp_path: Path
     participant_entities = [
         entity
         for entity in entities
-        if isinstance(entity, Entity) and str(entity.kind) == "hellen.agent.participant"
+        if isinstance(entity, Entity) and str(entity.kind) == "hellen.session.participant"
     ]
     assert len(participant_entities) == 3
     by_id = {
-        entity.facets["hellen.agent.participant_id"][0].value: entity  # type: ignore[union-attr]
+        entity.facets["hellen.session.participant_id"][0].value: entity  # type: ignore[union-attr]
         for entity in participant_entities
     }
-    assert by_id["agent-2"].facets["hellen.agent.participant_status"][0].value == ("disabled")  # type: ignore[union-attr]
-    assert by_id["agent-2"].facets["hellen.agent.participant_kind"][0].value == "agent"  # type: ignore[union-attr]
-    assert by_id["agent-2"].facets["hellen.agent.participant_session"][0].target == session.id  # type: ignore[union-attr]
+    assert by_id["agent-2"].facets["hellen.session.participant_status"][0].value == ("disabled")  # type: ignore[union-attr]
+    assert by_id["agent-2"].facets["hellen.session.participant_kind"][0].value == "agent"  # type: ignore[union-attr]
+    assert by_id["agent-2"].facets["hellen.session.participant_session"][0].target == session.id  # type: ignore[union-attr]
     # Order is preserved after status update/reopen.
     reopened = _store(tmp_path)
     reopened_list = await reopened.list_participants(session.id)

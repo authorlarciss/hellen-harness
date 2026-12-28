@@ -145,9 +145,9 @@ def test_turn_status_dto_legacy_and_empty_text_rules() -> None:
 
 def test_archive_manifest_and_json_roundtrip_legacy_and_statuses(tmp_path: Path) -> None:
     item = manifest()
-    assert "hellen.agent.turn_status" in item.canonical_axis_ids
-    assert "hellen.agent.turn_finish_reason" in item.canonical_axis_ids
-    assert "hellen.agent.turn_error_code" in item.canonical_axis_ids
+    assert "hellen.session.turn_status" in item.canonical_axis_ids
+    assert "hellen.session.turn_finish_reason" in item.canonical_axis_ids
+    assert "hellen.session.turn_error_code" in item.canonical_axis_ids
 
     storage = StorageResolver().make_json_storage(tmp_path / "ledger")
     registry = ArchiveTypeRegistry(builtins=[manifest()])

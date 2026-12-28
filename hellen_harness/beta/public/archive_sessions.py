@@ -68,16 +68,16 @@ from hellen_harness.psi.contracts.alpha import (
 )
 from hellen_harness.psi.contracts.iota import new_note_id
 
-SESSION_KIND = Kind("hellen.agent.session")
-PARTICIPANT_KIND = Kind("hellen.agent.participant")
-PIN_KIND = Kind("hellen.agent.pin")
-NOTE_KIND = Kind("hellen.agent.note")
-TURN_KIND = Kind("hellen.agent.turn")
-SUMMARY_KIND = Kind("hellen.agent.summary")
-STEP_KIND = Kind("hellen.agent.step")
-EXCHANGE_KIND = Kind("hellen.agent.exchange")
-_SESSION = "hellen.agent.session"
-_TURN = "hellen.agent.turn"
+SESSION_KIND = Kind("hellen.session.session")
+PARTICIPANT_KIND = Kind("hellen.session.participant")
+PIN_KIND = Kind("hellen.session.pin")
+NOTE_KIND = Kind("hellen.session.note")
+TURN_KIND = Kind("hellen.session.turn")
+SUMMARY_KIND = Kind("hellen.session.summary")
+STEP_KIND = Kind("hellen.session.step")
+EXCHANGE_KIND = Kind("hellen.session.exchange")
+_SESSION = "hellen.session.session"
+_TURN = "hellen.session.turn"
 _EDITABLE = frozenset({Capability.EDITABLE})
 _USER_CONTEXT = CommandContext(
     actor=ArchiveActor.USER,
@@ -164,7 +164,7 @@ class ArchiveSessionStore:
     """Session/Turn поверх ArchiveEngine + hellen-storage.
 
     Не заменяет SessionService: это отдельный адаптер для
-    постепенной миграции harness на canonical `hellen.agent.*` axes.
+    постепенной миграции harness на canonical `hellen.session.*` axes.
     """
 
     def __init__(self, engine: ArchiveEngine, *, clock: Callable[[], datetime] = _clock) -> None:
@@ -229,7 +229,7 @@ class ArchiveSessionStore:
         ordered = sorted(
             entities,
             key=lambda entity: (
-                _number(entity, "hellen.agent.participant_order") or 0,
+                _number(entity, "hellen.session.participant_order") or 0,
                 entity.provenance.at,
                 str(entity.id),
             ),
@@ -267,7 +267,7 @@ class ArchiveSessionStore:
             participant = replace(participant, metadata=sanitized_metadata)
         existing = await self._participant_entities(owner_session)
         if any(
-            _text(entity, "hellen.agent.participant_id") == participant.participant_id
+            _text(entity, "hellen.session.participant_id") == participant.participant_id
             for entity in existing
         ):
             raise ArchiveSessionStoreError(
@@ -275,7 +275,7 @@ class ArchiveSessionStore:
             )
         next_order = (
             max(
-                (_number(entity, "hellen.agent.participant_order") or 0 for entity in existing),
+                (_number(entity, "hellen.session.participant_order") or 0 for entity in existing),
                 default=0,
             )
             + 1
@@ -310,7 +310,7 @@ class ArchiveSessionStore:
     ) -> Participant | None:
         entities = await self._participant_entities(session_id)
         for entity in entities:
-            if _text(entity, "hellen.agent.participant_id") == participant_id:
+            if _text(entity, "hellen.session.participant_id") == participant_id:
                 return self._participant_from_entity(entity)
         if not entities and participant_id == "user":
             session = await self.get_session(session_id)
@@ -368,7 +368,7 @@ class ArchiveSessionStore:
             (
                 entity
                 for entity in entities
-                if _text(entity, "hellen.agent.participant_id") == participant_id
+                if _text(entity, "hellen.session.participant_id") == participant_id
             ),
             None,
         )
@@ -377,8 +377,8 @@ class ArchiveSessionStore:
         existing = self._participant_from_entity(target)
         if resolved_status is None and sanitized_metadata is None:
             return existing
-        order = int(_number(target, "hellen.agent.participant_order") or 0)
-        created_at = _date(target, "hellen.agent.participant_created_at") or target.provenance.at
+        order = int(_number(target, "hellen.session.participant_order") or 0)
+        created_at = _date(target, "hellen.session.participant_created_at") or target.provenance.at
         now = updated_at or self._clock()
         updated = replace(
             existing,
@@ -449,7 +449,7 @@ class ArchiveSessionStore:
             for entity in await self._engine.list()
             if entity.kind == PARTICIPANT_KIND
             and entity.deleted_at is None
-            and _reference(entity, "hellen.agent.participant_session") == str(session_id)
+            and _reference(entity, "hellen.session.participant_session") == str(session_id)
         ]
 
     def _participant_entity(
@@ -461,22 +461,24 @@ class ArchiveSessionStore:
         updated_at: datetime,
     ) -> Entity:
         facets: dict[str, tuple[FacetValue, ...]] = {
-            "hellen.agent.participant_id": (TextValue(value=participant.participant_id),),
-            "hellen.agent.participant_session": (
+            "hellen.session.participant_id": (TextValue(value=participant.participant_id),),
+            "hellen.session.participant_session": (
                 ReferenceValue(target=EntityId(str(participant.session_id))),
             ),
-            "hellen.agent.participant_kind": (CategoricalValue(value=participant.kind.value),),
-            "hellen.agent.participant_display_name": (TextValue(value=participant.display_name),),
-            "hellen.agent.participant_status": (CategoricalValue(value=participant.status.value),),
-            "hellen.agent.participant_metadata": (TextValue(value=_json(participant.metadata)),),
-            "hellen.agent.participant_order": (MeasurableValue(value=float(order)),),
-            "hellen.agent.participant_created_at": (DateValue(value=_ms(created_at)),),
-            "hellen.agent.participant_updated_at": (DateValue(value=_ms(updated_at)),),
+            "hellen.session.participant_kind": (CategoricalValue(value=participant.kind.value),),
+            "hellen.session.participant_display_name": (TextValue(value=participant.display_name),),
+            "hellen.session.participant_status": (
+                CategoricalValue(value=participant.status.value),
+            ),
+            "hellen.session.participant_metadata": (TextValue(value=_json(participant.metadata)),),
+            "hellen.session.participant_order": (MeasurableValue(value=float(order)),),
+            "hellen.session.participant_created_at": (DateValue(value=_ms(created_at)),),
+            "hellen.session.participant_updated_at": (DateValue(value=_ms(updated_at)),),
         }
         if participant.role_id is not None:
-            facets["hellen.agent.participant_role_id"] = (TextValue(value=participant.role_id),)
+            facets["hellen.session.participant_role_id"] = (TextValue(value=participant.role_id),)
         if participant.profile_key is not None:
-            facets["hellen.agent.participant_profile_key"] = (
+            facets["hellen.session.participant_profile_key"] = (
                 TextValue(value=participant.profile_key),
             )
         return Entity(
@@ -488,10 +490,10 @@ class ArchiveSessionStore:
         )
 
     def _participant_from_entity(self, entity: Entity) -> Participant:
-        participant_id = _text(entity, "hellen.agent.participant_id")
-        session_text = _reference(entity, "hellen.agent.participant_session")
-        kind_text = _categorical(entity, "hellen.agent.participant_kind")
-        display_name = _text(entity, "hellen.agent.participant_display_name")
+        participant_id = _text(entity, "hellen.session.participant_id")
+        session_text = _reference(entity, "hellen.session.participant_session")
+        kind_text = _categorical(entity, "hellen.session.participant_kind")
+        display_name = _text(entity, "hellen.session.participant_display_name")
         if (
             participant_id is None
             or session_text is None
@@ -504,14 +506,14 @@ class ArchiveSessionStore:
         except ValueError as error:
             raise ArchiveSessionStoreError(f"participant {entity.id!r}: invalid kind") from error
         status_text = (
-            _categorical(entity, "hellen.agent.participant_status")
+            _categorical(entity, "hellen.session.participant_status")
             or ParticipantStatus.ACTIVE.value
         )
         try:
             status = ParticipantStatus(status_text)
         except ValueError as error:
             raise ArchiveSessionStoreError(f"participant {entity.id!r}: invalid status") from error
-        metadata_raw = _text(entity, "hellen.agent.participant_metadata") or "{}"
+        metadata_raw = _text(entity, "hellen.session.participant_metadata") or "{}"
         try:
             metadata = json.loads(metadata_raw)
         except json.JSONDecodeError as error:
@@ -525,8 +527,8 @@ class ArchiveSessionStore:
             session_id=SessionId(session_text),
             kind=kind,
             display_name=display_name,
-            role_id=_text(entity, "hellen.agent.participant_role_id"),
-            profile_key=_text(entity, "hellen.agent.participant_profile_key"),
+            role_id=_text(entity, "hellen.session.participant_role_id"),
+            profile_key=_text(entity, "hellen.session.participant_profile_key"),
             status=status,
             metadata=metadata,
         )
@@ -571,7 +573,7 @@ class ArchiveSessionStore:
         existing_pins = await self._pin_entities(owner_session)
         next_order = (
             max(
-                (_number(entity, "hellen.agent.pin_order") or 0 for entity in existing_pins),
+                (_number(entity, "hellen.session.pin_order") or 0 for entity in existing_pins),
                 default=0,
             )
             + 1
@@ -596,7 +598,7 @@ class ArchiveSessionStore:
             entity is None
             or entity.kind != PIN_KIND
             or entity.deleted_at is not None
-            or _reference(entity, "hellen.agent.pin_session") != str(session_id)
+            or _reference(entity, "hellen.session.pin_session") != str(session_id)
         ):
             return None
         return self._pin_from_entity(entity)
@@ -613,8 +615,8 @@ class ArchiveSessionStore:
         ordered = sorted(
             entities,
             key=lambda entity: (
-                _number(entity, "hellen.agent.pin_order") or 0,
-                _date(entity, "hellen.agent.pin_created_at") or entity.provenance.at,
+                _number(entity, "hellen.session.pin_order") or 0,
+                _date(entity, "hellen.session.pin_created_at") or entity.provenance.at,
                 str(entity.id),
             ),
         )
@@ -632,7 +634,7 @@ class ArchiveSessionStore:
             for entity in await self._engine.list()
             if entity.kind == PIN_KIND
             and entity.deleted_at is None
-            and _reference(entity, "hellen.agent.pin_session") == str(session_id)
+            and _reference(entity, "hellen.session.pin_session") == str(session_id)
         ]
 
     def _pin_entity(
@@ -644,16 +646,16 @@ class ArchiveSessionStore:
         updated_at: datetime,
     ) -> Entity:
         facets: dict[str, tuple[FacetValue, ...]] = {
-            "hellen.agent.pin_session": (ReferenceValue(target=EntityId(str(pin.session_id))),),
-            "hellen.agent.pin_text": (TextValue(value=pin.text),),
-            "hellen.agent.pin_owner": (TextValue(value=str(pin.owner)),),
-            "hellen.agent.pin_author": (CategoricalValue(value=pin.author.value),),
-            "hellen.agent.pin_order": (MeasurableValue(value=float(order)),),
-            "hellen.agent.pin_created_at": (DateValue(value=_ms(created_at)),),
-            "hellen.agent.pin_updated_at": (DateValue(value=_ms(updated_at)),),
+            "hellen.session.pin_session": (ReferenceValue(target=EntityId(str(pin.session_id))),),
+            "hellen.session.pin_text": (TextValue(value=pin.text),),
+            "hellen.session.pin_owner": (TextValue(value=str(pin.owner)),),
+            "hellen.session.pin_author": (CategoricalValue(value=pin.author.value),),
+            "hellen.session.pin_order": (MeasurableValue(value=float(order)),),
+            "hellen.session.pin_created_at": (DateValue(value=_ms(created_at)),),
+            "hellen.session.pin_updated_at": (DateValue(value=_ms(updated_at)),),
         }
         if pin.supersedes is not None:
-            facets["hellen.agent.pin_supersedes"] = (
+            facets["hellen.session.pin_supersedes"] = (
                 ReferenceValue(target=EntityId(str(pin.supersedes))),
             )
         return Entity(
@@ -665,22 +667,22 @@ class ArchiveSessionStore:
         )
 
     def _pin_from_entity(self, entity: Entity) -> Pin:
-        session_text = _reference(entity, "hellen.agent.pin_session")
-        text = _text(entity, "hellen.agent.pin_text")
-        created_at = _date(entity, "hellen.agent.pin_created_at") or entity.provenance.at
+        session_text = _reference(entity, "hellen.session.pin_session")
+        text = _text(entity, "hellen.session.pin_text")
+        created_at = _date(entity, "hellen.session.pin_created_at") or entity.provenance.at
         if session_text is None or text is None:
             raise ArchiveSessionStoreError(f"pin {entity.id!r}: missing required axes")
-        owner_text = _text(entity, "hellen.agent.pin_owner") or "shared"
+        owner_text = _text(entity, "hellen.session.pin_owner") or "shared"
         try:
             owner = DynOwner(owner_text)
         except ValueError as error:
             raise ArchiveSessionStoreError(f"pin {entity.id!r}: invalid owner") from error
-        author_text = _categorical(entity, "hellen.agent.pin_author") or "user"
+        author_text = _categorical(entity, "hellen.session.pin_author") or "user"
         try:
             author = PinAuthor(author_text)
         except ValueError as error:
             raise ArchiveSessionStoreError(f"pin {entity.id!r}: invalid author") from error
-        supersedes_text = _reference(entity, "hellen.agent.pin_supersedes")
+        supersedes_text = _reference(entity, "hellen.session.pin_supersedes")
         return Pin(
             id=PinId(str(entity.id)),
             session_id=SessionId(session_text),
@@ -734,7 +736,7 @@ class ArchiveSessionStore:
         existing_notes = await self._note_entities(owner_session)
         next_order = (
             max(
-                (_number(entity, "hellen.agent.note_order") or 0 for entity in existing_notes),
+                (_number(entity, "hellen.session.note_order") or 0 for entity in existing_notes),
                 default=0,
             )
             + 1
@@ -765,7 +767,7 @@ class ArchiveSessionStore:
             entity is None
             or entity.kind != NOTE_KIND
             or entity.deleted_at is not None
-            or _reference(entity, "hellen.agent.note_session") != str(session_id)
+            or _reference(entity, "hellen.session.note_session") != str(session_id)
         ):
             return None
         note = self._note_from_entity(entity)
@@ -787,8 +789,8 @@ class ArchiveSessionStore:
         ordered = sorted(
             entities,
             key=lambda entity: (
-                _number(entity, "hellen.agent.note_order") or 0,
-                _date(entity, "hellen.agent.note_created_at") or entity.provenance.at,
+                _number(entity, "hellen.session.note_order") or 0,
+                _date(entity, "hellen.session.note_created_at") or entity.provenance.at,
                 str(entity.id),
             ),
         )
@@ -817,7 +819,7 @@ class ArchiveSessionStore:
             entity is None
             or entity.kind != NOTE_KIND
             or entity.deleted_at is not None
-            or _reference(entity, "hellen.agent.note_session") != str(session_id)
+            or _reference(entity, "hellen.session.note_session") != str(session_id)
         ):
             raise ArchiveSessionStoreError(f"note {note_id!r} not found")
         existing = self._note_from_entity(entity)
@@ -831,7 +833,7 @@ class ArchiveSessionStore:
             text=existing.text if text is None else text,
             updated_at=now,
         )
-        order = int(_number(entity, "hellen.agent.note_order") or 0)
+        order = int(_number(entity, "hellen.session.note_order") or 0)
         replacement = self._note_entity(
             updated,
             order=order,
@@ -887,7 +889,7 @@ class ArchiveSessionStore:
             for entity in await self._engine.list()
             if entity.kind == NOTE_KIND
             and entity.deleted_at is None
-            and _reference(entity, "hellen.agent.note_session") == str(session_id)
+            and _reference(entity, "hellen.session.note_session") == str(session_id)
         ]
 
     def _note_entity(
@@ -899,16 +901,16 @@ class ArchiveSessionStore:
         updated_at: datetime,
     ) -> Entity:
         facets: dict[str, tuple[FacetValue, ...]] = {
-            "hellen.agent.note_session": (ReferenceValue(target=EntityId(str(note.session_id))),),
-            "hellen.agent.note_text": (TextValue(value=note.text),),
-            "hellen.agent.note_owner": (TextValue(value=str(note.owner)),),
-            "hellen.agent.note_author": (CategoricalValue(value=note.author.value),),
-            "hellen.agent.note_order": (MeasurableValue(value=float(order)),),
-            "hellen.agent.note_created_at": (DateValue(value=_ms(created_at)),),
-            "hellen.agent.note_updated_at": (DateValue(value=_ms(updated_at)),),
+            "hellen.session.note_session": (ReferenceValue(target=EntityId(str(note.session_id))),),
+            "hellen.session.note_text": (TextValue(value=note.text),),
+            "hellen.session.note_owner": (TextValue(value=str(note.owner)),),
+            "hellen.session.note_author": (CategoricalValue(value=note.author.value),),
+            "hellen.session.note_order": (MeasurableValue(value=float(order)),),
+            "hellen.session.note_created_at": (DateValue(value=_ms(created_at)),),
+            "hellen.session.note_updated_at": (DateValue(value=_ms(updated_at)),),
         }
         if note.supersedes is not None:
-            facets["hellen.agent.note_supersedes"] = (
+            facets["hellen.session.note_supersedes"] = (
                 ReferenceValue(target=EntityId(str(note.supersedes))),
             )
         actor = Actor.AGENT if note.author is NoteAuthor.AGENT else Actor.USER
@@ -921,23 +923,23 @@ class ArchiveSessionStore:
         )
 
     def _note_from_entity(self, entity: Entity) -> Note:
-        session_text = _reference(entity, "hellen.agent.note_session")
-        text = _text(entity, "hellen.agent.note_text")
-        created_at = _date(entity, "hellen.agent.note_created_at") or entity.provenance.at
+        session_text = _reference(entity, "hellen.session.note_session")
+        text = _text(entity, "hellen.session.note_text")
+        created_at = _date(entity, "hellen.session.note_created_at") or entity.provenance.at
         if session_text is None or text is None:
             raise ArchiveSessionStoreError(f"note {entity.id!r}: missing required axes")
-        owner_text = _text(entity, "hellen.agent.note_owner") or "shared"
+        owner_text = _text(entity, "hellen.session.note_owner") or "shared"
         try:
             owner = DynOwner(owner_text)
         except ValueError as error:
             raise ArchiveSessionStoreError(f"note {entity.id!r}: invalid owner") from error
-        author_text = _categorical(entity, "hellen.agent.note_author") or "user"
+        author_text = _categorical(entity, "hellen.session.note_author") or "user"
         try:
             author = NoteAuthor(author_text)
         except ValueError as error:
             raise ArchiveSessionStoreError(f"note {entity.id!r}: invalid author") from error
-        updated_at = _date(entity, "hellen.agent.note_updated_at") or created_at
-        supersedes_text = _reference(entity, "hellen.agent.note_supersedes")
+        updated_at = _date(entity, "hellen.session.note_updated_at") or created_at
+        supersedes_text = _reference(entity, "hellen.session.note_supersedes")
         return Note(
             id=NoteId(str(entity.id)),
             session_id=SessionId(session_text),
@@ -971,10 +973,10 @@ class ArchiveSessionStore:
         for entity in entities:
             if entity.kind != TURN_KIND:
                 continue
-            if _reference(entity, "hellen.agent.turn_session") != str(session_id):
+            if _reference(entity, "hellen.session.turn_session") != str(session_id):
                 continue
             indexed.append(
-                (_number(entity, "hellen.agent.turn_seq") or 0, self._turn_from_entity(entity))
+                (_number(entity, "hellen.session.turn_seq") or 0, self._turn_from_entity(entity))
             )
         indexed.sort(key=lambda item: (item[0], item[1].created_at, str(item[1].id)))
         return tuple(turn for _, turn in indexed)
@@ -1001,9 +1003,9 @@ class ArchiveSessionStore:
         for entity in entities:
             if entity.kind != SUMMARY_KIND:
                 continue
-            if _categorical(entity, "hellen.agent.summary_kind") != "dyn":
+            if _categorical(entity, "hellen.session.summary_kind") != "dyn":
                 continue
-            if _reference(entity, "hellen.agent.summary_session") != str(session_id):
+            if _reference(entity, "hellen.session.summary_session") != str(session_id):
                 continue
             dyn = self._dyn_from_entity(entity)
             if resolved_owner is None or dyn.owner == resolved_owner:
@@ -1020,7 +1022,7 @@ class ArchiveSessionStore:
         created_at: datetime | None = None,
         exchange_id: str | None = None,
     ) -> tuple[Step, ...]:
-        """Привязать шаги (tool/user_input) к session/turn как kind=hellen.agent.step."""
+        """Привязать шаги (tool/user_input) к session/turn как kind=hellen.session.step."""
         items = tuple(steps)
         if not items:
             return ()
@@ -1043,7 +1045,7 @@ class ArchiveSessionStore:
         existing = await self._step_entities(session_id)
         next_index = (
             max(
-                (_number(entity, "hellen.agent.step_index") or 0 for entity in existing),
+                (_number(entity, "hellen.session.step_index") or 0 for entity in existing),
                 default=0,
             )
             + 1
@@ -1127,7 +1129,7 @@ class ArchiveSessionStore:
     ) -> None:
         exchange = await self._engine.get(EntityId(exchange_id))
         if exchange is not None:
-            owner = _reference(exchange, "hellen.agent.exchange_session")
+            owner = _reference(exchange, "hellen.session.exchange_session")
             if exchange.kind != EXCHANGE_KIND or owner != str(session_id):
                 raise ArchiveSessionStoreError(
                     f"exchange {exchange_id!r} is not owned by session {session_id!r}"
@@ -1139,11 +1141,11 @@ class ArchiveSessionStore:
             provenance=Provenance(actor=Actor.USER, source="harness", at=created_at),
             capabilities=_EDITABLE,
             facets={
-                "hellen.agent.exchange_session": (
+                "hellen.session.exchange_session": (
                     ReferenceValue(target=EntityId(str(session_id))),
                 ),
-                "hellen.agent.exchange_branch": (TextValue(value="0"),),
-                "hellen.agent.exchange_created_at": (DateValue(value=_ms(created_at)),),
+                "hellen.session.exchange_branch": (TextValue(value="0"),),
+                "hellen.session.exchange_created_at": (DateValue(value=_ms(created_at)),),
             },
         )
         errors = await self._engine.append(entity, _USER_CONTEXT)
@@ -1186,18 +1188,18 @@ class ArchiveSessionStore:
             entities = [
                 entity
                 for entity in entities
-                if _reference(entity, "hellen.agent.step_turn") == str(turn_id)
+                if _reference(entity, "hellen.session.step_turn") == str(turn_id)
             ]
         if kind is not None:
             entities = [
                 entity
                 for entity in entities
-                if (_categorical(entity, "hellen.agent.step_kind") or StepKind.TOOL_CALL.value)
+                if (_categorical(entity, "hellen.session.step_kind") or StepKind.TOOL_CALL.value)
                 == kind.value
             ]
         indexed = [
             (
-                _number(entity, "hellen.agent.step_index") or 0,
+                _number(entity, "hellen.session.step_index") or 0,
                 entity.provenance.at,
                 str(entity.id),
                 self._step_from_entity(entity),
@@ -1268,7 +1270,7 @@ class ArchiveSessionStore:
             entity
             for entity in await self._engine.list()
             if entity.kind == STEP_KIND
-            and _reference(entity, "hellen.agent.step_session") == str(session_id)
+            and _reference(entity, "hellen.session.step_session") == str(session_id)
         ]
 
     def _step_entity(
@@ -1293,35 +1295,35 @@ class ArchiveSessionStore:
         call = step.tool_call
         result = step.tool_result
         facets: dict[str, tuple[FacetValue, ...]] = {
-            "hellen.agent.step_session": (ReferenceValue(target=EntityId(str(session_id))),),
-            "hellen.agent.step_turn": (ReferenceValue(target=EntityId(str(turn_id))),),
-            "hellen.agent.step_index": (MeasurableValue(value=float(index)),),
-            "hellen.agent.step_iteration": (MeasurableValue(value=float(step.iteration)),),
-            "hellen.agent.step_kind": (CategoricalValue(value=step.kind.value),),
-            "hellen.agent.step_call_id": (TextValue(value=call.id),),
-            "hellen.agent.step_tool": (TextValue(value=call.name),),
-            "hellen.agent.step_input": (TextValue(value=_json(call.arguments)),),
-            "hellen.agent.step_input_format": (TextValue(value="json"),),
-            "hellen.agent.step_ok": (CategoricalValue(value="true" if result.ok else "false"),),
-            "hellen.agent.step_output": (TextValue(value=_json(result.output)),),
-            "hellen.agent.step_created_at": (DateValue(value=_ms(created_at)),),
+            "hellen.session.step_session": (ReferenceValue(target=EntityId(str(session_id))),),
+            "hellen.session.step_turn": (ReferenceValue(target=EntityId(str(turn_id))),),
+            "hellen.session.step_index": (MeasurableValue(value=float(index)),),
+            "hellen.session.step_iteration": (MeasurableValue(value=float(step.iteration)),),
+            "hellen.session.step_kind": (CategoricalValue(value=step.kind.value),),
+            "hellen.session.step_call_id": (TextValue(value=call.id),),
+            "hellen.session.step_tool": (TextValue(value=call.name),),
+            "hellen.session.step_input": (TextValue(value=_json(call.arguments)),),
+            "hellen.session.step_input_format": (TextValue(value="json"),),
+            "hellen.session.step_ok": (CategoricalValue(value="true" if result.ok else "false"),),
+            "hellen.session.step_output": (TextValue(value=_json(result.output)),),
+            "hellen.session.step_created_at": (DateValue(value=_ms(created_at)),),
         }
         if result.call_id:
-            facets["hellen.agent.step_result_call_id"] = (TextValue(value=result.call_id),)
+            facets["hellen.session.step_result_call_id"] = (TextValue(value=result.call_id),)
         if result.name:
-            facets["hellen.agent.step_result_name"] = (TextValue(value=result.name),)
+            facets["hellen.session.step_result_name"] = (TextValue(value=result.name),)
         if result.error:
-            facets["hellen.agent.step_error"] = (TextValue(value=result.error),)
+            facets["hellen.session.step_error"] = (TextValue(value=result.error),)
         if step.model_text.strip():
-            facets["hellen.agent.step_model_text"] = (TextValue(value=step.model_text),)
-        facets["hellen.agent.step_description_source"] = (
+            facets["hellen.session.step_model_text"] = (TextValue(value=step.model_text),)
+        facets["hellen.session.step_description_source"] = (
             CategoricalValue(value=step.description_source.value),
         )
-        facets["hellen.agent.step_status"] = (CategoricalValue(value=result.status.value),)
+        facets["hellen.session.step_status"] = (CategoricalValue(value=result.status.value),)
         if result.error_code is not None:
-            facets["hellen.agent.step_error_code"] = (TextValue(value=result.error_code),)
+            facets["hellen.session.step_error_code"] = (TextValue(value=result.error_code),)
         if step.description is not None:
-            facets["hellen.agent.step_description"] = (TextValue(value=step.description),)
+            facets["hellen.session.step_description"] = (TextValue(value=step.description),)
         return Entity(
             id=EntityId(f"step_{uuid4().hex}"),
             kind=STEP_KIND,
@@ -1351,26 +1353,26 @@ class ArchiveSessionStore:
             input_text = "{}"
             input_format = "json"
         facets: dict[str, tuple[FacetValue, ...]] = {
-            "hellen.agent.step_session": (ReferenceValue(target=EntityId(str(session_id))),),
-            "hellen.agent.step_turn": (ReferenceValue(target=EntityId(str(turn_id))),),
-            "hellen.agent.step_index": (MeasurableValue(value=float(index)),),
-            "hellen.agent.step_iteration": (MeasurableValue(value=float(step.iteration)),),
-            "hellen.agent.step_kind": (CategoricalValue(value=step.kind.value),),
-            "hellen.agent.step_actor": (CategoricalValue(value=step.actor.value),),
-            "hellen.agent.step_message_id": (TextValue(value=step.message_id),),
-            "hellen.agent.step_input": (TextValue(value=input_text),),
-            "hellen.agent.step_input_format": (TextValue(value=input_format),),
-            "hellen.agent.step_input_status": (CategoricalValue(value=step.status.value),),
-            "hellen.agent.step_created_at": (DateValue(value=_ms(created_at)),),
+            "hellen.session.step_session": (ReferenceValue(target=EntityId(str(session_id))),),
+            "hellen.session.step_turn": (ReferenceValue(target=EntityId(str(turn_id))),),
+            "hellen.session.step_index": (MeasurableValue(value=float(index)),),
+            "hellen.session.step_iteration": (MeasurableValue(value=float(step.iteration)),),
+            "hellen.session.step_kind": (CategoricalValue(value=step.kind.value),),
+            "hellen.session.step_actor": (CategoricalValue(value=step.actor.value),),
+            "hellen.session.step_message_id": (TextValue(value=step.message_id),),
+            "hellen.session.step_input": (TextValue(value=input_text),),
+            "hellen.session.step_input_format": (TextValue(value=input_format),),
+            "hellen.session.step_input_status": (CategoricalValue(value=step.status.value),),
+            "hellen.session.step_created_at": (DateValue(value=_ms(created_at)),),
         }
         if effective_exchange is not None:
-            facets["hellen.agent.step_exchange"] = (
+            facets["hellen.session.step_exchange"] = (
                 ReferenceValue(target=EntityId(effective_exchange)),
             )
         if step.inbox_id is not None:
-            facets["hellen.agent.step_inbox_id"] = (TextValue(value=step.inbox_id),)
+            facets["hellen.session.step_inbox_id"] = (TextValue(value=step.inbox_id),)
         if step.attachments:
-            facets["hellen.agent.step_attachments"] = (
+            facets["hellen.session.step_attachments"] = (
                 TextValue(
                     value=_json(
                         [
@@ -1393,18 +1395,18 @@ class ArchiveSessionStore:
         )
 
     def _step_from_entity(self, entity: Entity) -> Step:
-        kind_text = _categorical(entity, "hellen.agent.step_kind") or StepKind.TOOL_CALL.value
+        kind_text = _categorical(entity, "hellen.session.step_kind") or StepKind.TOOL_CALL.value
         try:
             kind = StepKind(kind_text)
         except ValueError as error:
             raise ArchiveSessionStoreError(f"step {entity.id!r}: invalid step_kind") from error
         if kind is StepKind.USER_INPUT:
             return self._user_input_from_entity(entity)
-        call_id = _text(entity, "hellen.agent.step_call_id")
-        tool = _text(entity, "hellen.agent.step_tool")
-        input_text = _text(entity, "hellen.agent.step_input")
-        output_text = _text(entity, "hellen.agent.step_output")
-        created_at = _date(entity, "hellen.agent.step_created_at")
+        call_id = _text(entity, "hellen.session.step_call_id")
+        tool = _text(entity, "hellen.session.step_tool")
+        input_text = _text(entity, "hellen.session.step_input")
+        output_text = _text(entity, "hellen.session.step_output")
+        created_at = _date(entity, "hellen.session.step_created_at")
         if (
             call_id is None
             or tool is None
@@ -1420,23 +1422,23 @@ class ArchiveSessionStore:
             raise ArchiveSessionStoreError(f"step {entity.id!r}: invalid JSON payload") from error
         if not isinstance(arguments, dict):
             raise ArchiveSessionStoreError(f"step {entity.id!r}: input must be object")
-        ok = (_categorical(entity, "hellen.agent.step_ok") or "false") == "true"
-        status_text = _categorical(entity, "hellen.agent.step_status") or "ok"
+        ok = (_categorical(entity, "hellen.session.step_ok") or "false") == "true"
+        status_text = _categorical(entity, "hellen.session.step_status") or "ok"
         try:
             result_status = ToolResultStatus(status_text)
         except ValueError as error:
             raise ArchiveSessionStoreError(f"step {entity.id!r}: invalid status") from error
         result = ToolResult(
-            call_id=_text(entity, "hellen.agent.step_result_call_id") or call_id,
-            name=_text(entity, "hellen.agent.step_result_name") or tool,
+            call_id=_text(entity, "hellen.session.step_result_call_id") or call_id,
+            name=_text(entity, "hellen.session.step_result_name") or tool,
             ok=ok,
             output=output,
-            error=_text(entity, "hellen.agent.step_error"),
+            error=_text(entity, "hellen.session.step_error"),
             status=result_status,
-            error_code=_text(entity, "hellen.agent.step_error_code"),
+            error_code=_text(entity, "hellen.session.step_error_code"),
         )
-        description = _text(entity, "hellen.agent.step_description")
-        source_text = _categorical(entity, "hellen.agent.step_description_source") or "none"
+        description = _text(entity, "hellen.session.step_description")
+        source_text = _categorical(entity, "hellen.session.step_description_source") or "none"
         try:
             description_source = DescriptionSource(source_text)
         except ValueError as error:
@@ -1445,7 +1447,7 @@ class ArchiveSessionStore:
             ) from error
         call_description = description if description_source is DescriptionSource.AGENT else None
         return ToolStep(
-            iteration=_number(entity, "hellen.agent.step_iteration") or 1,
+            iteration=_number(entity, "hellen.session.step_iteration") or 1,
             tool_call=ToolCall(
                 id=call_id,
                 name=tool,
@@ -1453,33 +1455,33 @@ class ArchiveSessionStore:
                 description=call_description,
             ),
             tool_result=result,
-            model_text=_text(entity, "hellen.agent.step_model_text") or "",
+            model_text=_text(entity, "hellen.session.step_model_text") or "",
             description=description,
             description_source=description_source,
             kind=kind,
         )
 
     def _user_input_from_entity(self, entity: Entity) -> UserInputStep:
-        message_id = _text(entity, "hellen.agent.step_message_id")
-        input_text = _text(entity, "hellen.agent.step_input")
-        created_at = _date(entity, "hellen.agent.step_created_at")
+        message_id = _text(entity, "hellen.session.step_message_id")
+        input_text = _text(entity, "hellen.session.step_input")
+        created_at = _date(entity, "hellen.session.step_created_at")
         if message_id is None or input_text is None or created_at is None:
             raise ArchiveSessionStoreError(f"step {entity.id!r}: missing required axes")
-        actor_text = _categorical(entity, "hellen.agent.step_actor") or "user"
+        actor_text = _categorical(entity, "hellen.session.step_actor") or "user"
         try:
             actor = Actor(actor_text)
         except ValueError as error:
             raise ArchiveSessionStoreError(f"step {entity.id!r}: invalid actor") from error
         status_text = (
-            _categorical(entity, "hellen.agent.step_input_status")
+            _categorical(entity, "hellen.session.step_input_status")
             or UserInputStatus.DELIVERED.value
         )
         try:
             status = UserInputStatus(status_text)
         except ValueError as error:
             raise ArchiveSessionStoreError(f"step {entity.id!r}: invalid input status") from error
-        input_format = _text(entity, "hellen.agent.step_input_format") or "text"
-        attachments = _attachments_from_text(_text(entity, "hellen.agent.step_attachments"))
+        input_format = _text(entity, "hellen.session.step_input_format") or "text"
+        attachments = _attachments_from_text(_text(entity, "hellen.session.step_attachments"))
         text: str | None = None
         parsed_input: Any = None
         if input_format == "json":
@@ -1498,18 +1500,18 @@ class ArchiveSessionStore:
             raise ArchiveSessionStoreError(
                 f"step {entity.id!r}: invalid input format {input_format!r}"
             )
-        session_text = _reference(entity, "hellen.agent.step_session")
-        turn_text = _reference(entity, "hellen.agent.step_turn")
-        exchange_text = _reference(entity, "hellen.agent.step_exchange")
+        session_text = _reference(entity, "hellen.session.step_session")
+        turn_text = _reference(entity, "hellen.session.step_turn")
+        exchange_text = _reference(entity, "hellen.session.step_exchange")
         return UserInputStep(
             message_id=message_id,
             text=text,
-            inbox_id=_text(entity, "hellen.agent.step_inbox_id"),
+            inbox_id=_text(entity, "hellen.session.step_inbox_id"),
             attachments=attachments,
             input=parsed_input,
             actor=actor,
             status=status,
-            iteration=_number(entity, "hellen.agent.step_iteration") or 1,
+            iteration=_number(entity, "hellen.session.step_iteration") or 1,
             kind=StepKind.USER_INPUT,
             session_id=SessionId(session_text) if session_text is not None else None,
             turn_id=TurnId(turn_text) if turn_text is not None else None,
@@ -1518,33 +1520,33 @@ class ArchiveSessionStore:
 
     def _session_entity(self, session: Session) -> Entity:
         facets: dict[str, tuple[FacetValue, ...]] = {
-            "hellen.agent.session_role": (TextValue(value=session.role),),
-            "hellen.agent.session_cwd": (TextValue(value=session.cwd),),
-            "hellen.agent.session_context_mode": (
+            "hellen.session.session_role": (TextValue(value=session.role),),
+            "hellen.session.session_cwd": (TextValue(value=session.cwd),),
+            "hellen.session.session_context_mode": (
                 CategoricalValue(value=session.context_mode.value),
             ),
-            "hellen.agent.session_created_at": (DateValue(value=_ms(session.created_at)),),
-            "hellen.agent.session_updated_at": (DateValue(value=_ms(self._clock())),),
+            "hellen.session.session_created_at": (DateValue(value=_ms(session.created_at)),),
+            "hellen.session.session_updated_at": (DateValue(value=_ms(self._clock())),),
         }
         if session.project:
-            facets["hellen.agent.session_project"] = (TextValue(value=session.project),)
+            facets["hellen.session.session_project"] = (TextValue(value=session.project),)
         if session.parent_session is not None:
-            facets["hellen.agent.session_parent"] = (
+            facets["hellen.session.session_parent"] = (
                 ReferenceValue(target=EntityId(str(session.parent_session))),
             )
         if session.role_rev is not None:
-            facets["hellen.agent.session_role_rev"] = (
+            facets["hellen.session.session_role_rev"] = (
                 MeasurableValue(value=float(session.role_rev)),
             )
         if session.profile is not None:
-            facets["hellen.agent.session_profile"] = (
+            facets["hellen.session.session_profile"] = (
                 TextValue(value=_json(_profile_data(session.profile))),
             )
         if session.budget is not None:
             for axis, value in (
-                ("hellen.agent.session_budget_turns", session.budget.turns),
-                ("hellen.agent.session_budget_tokens_in", session.budget.tokens_in),
-                ("hellen.agent.session_budget_minutes", session.budget.minutes),
+                ("hellen.session.session_budget_turns", session.budget.turns),
+                ("hellen.session.session_budget_tokens_in", session.budget.tokens_in),
+                ("hellen.session.session_budget_minutes", session.budget.minutes),
             ):
                 if value is not None:
                     facets[axis] = (MeasurableValue(value=float(value)),)
@@ -1557,57 +1559,57 @@ class ArchiveSessionStore:
         )
 
     def _session_from_entity(self, entity: Entity) -> Session:
-        role = _text(entity, "hellen.agent.session_role")
-        cwd = _text(entity, "hellen.agent.session_cwd")
-        created_at = _date(entity, "hellen.agent.session_created_at")
+        role = _text(entity, "hellen.session.session_role")
+        cwd = _text(entity, "hellen.session.session_cwd")
+        created_at = _date(entity, "hellen.session.session_created_at")
         if role is None or cwd is None or created_at is None:
             raise ArchiveSessionStoreError(f"session {entity.id!r}: missing required axes")
         mode = (
-            _categorical(entity, "hellen.agent.session_context_mode") or ContextMode.DYNAMIC.value
+            _categorical(entity, "hellen.session.session_context_mode") or ContextMode.DYNAMIC.value
         )
         budget_values = {
-            "turns": _number(entity, "hellen.agent.session_budget_turns"),
-            "tokens_in": _number(entity, "hellen.agent.session_budget_tokens_in"),
-            "minutes": _number(entity, "hellen.agent.session_budget_minutes"),
+            "turns": _number(entity, "hellen.session.session_budget_turns"),
+            "tokens_in": _number(entity, "hellen.session.session_budget_tokens_in"),
+            "minutes": _number(entity, "hellen.session.session_budget_minutes"),
         }
         budget = (
             Budget(**budget_values)
             if any(value is not None for value in budget_values.values())
             else None
         )
-        parent_text = _reference(entity, "hellen.agent.session_parent")
+        parent_text = _reference(entity, "hellen.session.session_parent")
         return Session(
             id=SessionId(str(entity.id)),
             role=role,
             cwd=cwd,
-            project=_text(entity, "hellen.agent.session_project"),
+            project=_text(entity, "hellen.session.session_project"),
             context_mode=ContextMode(mode),
             parent_session=SessionId(parent_text) if parent_text is not None else None,
-            role_rev=_number(entity, "hellen.agent.session_role_rev"),
+            role_rev=_number(entity, "hellen.session.session_role_rev"),
             budget=budget,
             created_at=created_at,
-            profile=_profile_from_text(_text(entity, "hellen.agent.session_profile")),
+            profile=_profile_from_text(_text(entity, "hellen.session.session_profile")),
         )
 
     def _turn_entity(self, turn: Turn, *, seq: int) -> Entity:
         author = turn.author.value
         facets: dict[str, tuple[FacetValue, ...]] = {
-            "hellen.agent.turn_session": (ReferenceValue(target=EntityId(str(turn.session_id))),),
-            "hellen.agent.turn_author": (CategoricalValue(value=author),),
-            "hellen.agent.turn_seq": (MeasurableValue(value=float(seq)),),
-            "hellen.agent.turn_branch": (TextValue(value=str(turn.branch)),),
-            "hellen.agent.turn_created_at": (DateValue(value=_ms(turn.created_at)),),
+            "hellen.session.turn_session": (ReferenceValue(target=EntityId(str(turn.session_id))),),
+            "hellen.session.turn_author": (CategoricalValue(value=author),),
+            "hellen.session.turn_seq": (MeasurableValue(value=float(seq)),),
+            "hellen.session.turn_branch": (TextValue(value=str(turn.branch)),),
+            "hellen.session.turn_created_at": (DateValue(value=_ms(turn.created_at)),),
         }
         if turn.text.strip():
-            facets["hellen.agent.turn_text"] = (TextValue(value=turn.text),)
+            facets["hellen.session.turn_text"] = (TextValue(value=turn.text),)
         if turn.parent_id is not None:
-            facets["hellen.agent.turn_parent"] = (
+            facets["hellen.session.turn_parent"] = (
                 ReferenceValue(target=EntityId(str(turn.parent_id))),
             )
         if turn.frame_id is not None:
-            facets["hellen.agent.turn_frame_id"] = (TextValue(value=turn.frame_id),)
+            facets["hellen.session.turn_frame_id"] = (TextValue(value=turn.frame_id),)
         if turn.attachments:
-            facets["hellen.agent.turn_attachments"] = (
+            facets["hellen.session.turn_attachments"] = (
                 TextValue(
                     value=_json(
                         [
@@ -1621,28 +1623,28 @@ class ArchiveSessionStore:
                     )
                 ),
             )
-        facets["hellen.agent.turn_status"] = (CategoricalValue(value=turn.status.value),)
+        facets["hellen.session.turn_status"] = (CategoricalValue(value=turn.status.value),)
         assert turn.kind is not None
-        facets["hellen.agent.turn_kind"] = (CategoricalValue(value=turn.kind.value),)
-        facets["hellen.agent.turn_owner"] = (TextValue(value=str(turn.owner)),)
+        facets["hellen.session.turn_kind"] = (CategoricalValue(value=turn.kind.value),)
+        facets["hellen.session.turn_owner"] = (TextValue(value=str(turn.owner)),)
         if turn.sender_participant_id is not None:
-            facets["hellen.agent.turn_sender_participant_id"] = (
+            facets["hellen.session.turn_sender_participant_id"] = (
                 TextValue(value=turn.sender_participant_id),
             )
         if turn.target_participant_id is not None:
-            facets["hellen.agent.turn_target_participant_id"] = (
+            facets["hellen.session.turn_target_participant_id"] = (
                 TextValue(value=turn.target_participant_id),
             )
         if turn.exchange_id is not None:
-            facets["hellen.agent.turn_exchange"] = (
+            facets["hellen.session.turn_exchange"] = (
                 ReferenceValue(target=EntityId(turn.exchange_id)),
             )
         if turn.finish_reason is not None:
-            facets["hellen.agent.turn_finish_reason"] = (
+            facets["hellen.session.turn_finish_reason"] = (
                 CategoricalValue(value=turn.finish_reason.value),
             )
         if turn.error_code is not None:
-            facets["hellen.agent.turn_error_code"] = (TextValue(value=turn.error_code),)
+            facets["hellen.session.turn_error_code"] = (TextValue(value=turn.error_code),)
         actor = Actor.USER if turn.author is TurnAuthor.USER else Actor.AGENT
         return Entity(
             id=EntityId(str(turn.id)),
@@ -1653,41 +1655,43 @@ class ArchiveSessionStore:
         )
 
     def _turn_from_entity(self, entity: Entity) -> Turn:
-        session_text = _reference(entity, "hellen.agent.turn_session")
-        author = _categorical(entity, "hellen.agent.turn_author")
-        created_at = _date(entity, "hellen.agent.turn_created_at")
-        status_text = _categorical(entity, "hellen.agent.turn_status") or TurnStatus.COMPLETE.value
+        session_text = _reference(entity, "hellen.session.turn_session")
+        author = _categorical(entity, "hellen.session.turn_author")
+        created_at = _date(entity, "hellen.session.turn_created_at")
+        status_text = (
+            _categorical(entity, "hellen.session.turn_status") or TurnStatus.COMPLETE.value
+        )
         try:
             status = TurnStatus(status_text)
         except ValueError as error:
             raise ArchiveSessionStoreError(f"turn {entity.id!r}: invalid status") from error
-        text = _text(entity, "hellen.agent.turn_text")
+        text = _text(entity, "hellen.session.turn_text")
         if text is None:
             if status is TurnStatus.COMPLETE:
                 raise ArchiveSessionStoreError(f"turn {entity.id!r}: missing required axes")
             text = ""
         if session_text is None or author is None or created_at is None:
             raise ArchiveSessionStoreError(f"turn {entity.id!r}: missing required axes")
-        branch_text = _text(entity, "hellen.agent.turn_branch") or "0"
-        parent_text = _reference(entity, "hellen.agent.turn_parent")
+        branch_text = _text(entity, "hellen.session.turn_branch") or "0"
+        parent_text = _reference(entity, "hellen.session.turn_parent")
         default_kind = "user_message" if author == TurnAuthor.USER.value else "agent_run"
-        kind_text = _categorical(entity, "hellen.agent.turn_kind") or default_kind
+        kind_text = _categorical(entity, "hellen.session.turn_kind") or default_kind
         try:
             kind = TurnKind(kind_text)
         except ValueError as error:
             raise ArchiveSessionStoreError(f"turn {entity.id!r}: invalid kind") from error
-        owner_text = _text(entity, "hellen.agent.turn_owner") or "shared"
+        owner_text = _text(entity, "hellen.session.turn_owner") or "shared"
         try:
             owner = DynOwner(owner_text)
         except ValueError as error:
             raise ArchiveSessionStoreError(f"turn {entity.id!r}: invalid owner") from error
         default_sender = "user" if author == TurnAuthor.USER.value else "agent"
         sender_participant_id = (
-            _text(entity, "hellen.agent.turn_sender_participant_id") or default_sender
+            _text(entity, "hellen.session.turn_sender_participant_id") or default_sender
         )
-        target_participant_id = _text(entity, "hellen.agent.turn_target_participant_id")
-        exchange_id = _reference(entity, "hellen.agent.turn_exchange")
-        finish_text = _categorical(entity, "hellen.agent.turn_finish_reason")
+        target_participant_id = _text(entity, "hellen.session.turn_target_participant_id")
+        exchange_id = _reference(entity, "hellen.session.turn_exchange")
+        finish_text = _categorical(entity, "hellen.session.turn_finish_reason")
         finish_reason: FinishReason | None = None
         if finish_text is not None:
             try:
@@ -1704,11 +1708,11 @@ class ArchiveSessionStore:
             created_at=created_at,
             parent_id=TurnId(parent_text) if parent_text is not None else None,
             branch=int(branch_text),
-            frame_id=_text(entity, "hellen.agent.turn_frame_id"),
-            attachments=_attachments_from_text(_text(entity, "hellen.agent.turn_attachments")),
+            frame_id=_text(entity, "hellen.session.turn_frame_id"),
+            attachments=_attachments_from_text(_text(entity, "hellen.session.turn_attachments")),
             status=status,
             finish_reason=finish_reason,
-            error_code=_text(entity, "hellen.agent.turn_error_code"),
+            error_code=_text(entity, "hellen.session.turn_error_code"),
             kind=kind,
             owner=owner,
             sender_participant_id=sender_participant_id,
@@ -1718,41 +1722,45 @@ class ArchiveSessionStore:
 
     def _dyn_entity(self, dyn: DynTurn) -> Entity:
         facets: dict[str, tuple[FacetValue, ...]] = {
-            "hellen.agent.summary_kind": (CategoricalValue(value="dyn"),),
-            "hellen.agent.summary_owner": (TextValue(value=str(dyn.owner)),),
-            "hellen.agent.summary_session": (ReferenceValue(target=EntityId(str(dyn.session_id))),),
-            "hellen.agent.summary_covers": (
+            "hellen.session.summary_kind": (CategoricalValue(value="dyn"),),
+            "hellen.session.summary_owner": (TextValue(value=str(dyn.owner)),),
+            "hellen.session.summary_session": (
+                ReferenceValue(target=EntityId(str(dyn.session_id))),
+            ),
+            "hellen.session.summary_covers": (
                 ReferenceValue(target=EntityId(str(dyn.static_turn_id))),
             ),
-            "hellen.agent.summary_covers_from": (MeasurableValue(value=float(dyn.covers_from)),),
-            "hellen.agent.summary_covers_to": (MeasurableValue(value=float(dyn.covers_to)),),
-            "hellen.agent.summary_text": (TextValue(value=dyn.text),),
-            "hellen.agent.summary_author": (CategoricalValue(value=dyn.author.value),),
-            "hellen.agent.summary_created_at": (DateValue(value=_ms(dyn.created_at)),),
-            "hellen.agent.summary_start_turn": (
+            "hellen.session.summary_covers_from": (MeasurableValue(value=float(dyn.covers_from)),),
+            "hellen.session.summary_covers_to": (MeasurableValue(value=float(dyn.covers_to)),),
+            "hellen.session.summary_text": (TextValue(value=dyn.text),),
+            "hellen.session.summary_author": (CategoricalValue(value=dyn.author.value),),
+            "hellen.session.summary_created_at": (DateValue(value=_ms(dyn.created_at)),),
+            "hellen.session.summary_start_turn": (
                 ReferenceValue(target=EntityId(str(dyn.start_turn))),
             ),
-            "hellen.agent.summary_end_turn": (ReferenceValue(target=EntityId(str(dyn.end_turn))),),
-            "hellen.agent.summary_status": (CategoricalValue(value=dyn.status.value),),
+            "hellen.session.summary_end_turn": (
+                ReferenceValue(target=EntityId(str(dyn.end_turn))),
+            ),
+            "hellen.session.summary_status": (CategoricalValue(value=dyn.status.value),),
         }
         if dyn.supersedes is not None:
-            facets["hellen.agent.summary_supersedes"] = (
+            facets["hellen.session.summary_supersedes"] = (
                 ReferenceValue(target=EntityId(str(dyn.supersedes))),
             )
         if dyn.dyn_parent is not None:
-            facets["hellen.agent.summary_dyn_parent"] = (
+            facets["hellen.session.summary_dyn_parent"] = (
                 ReferenceValue(target=EntityId(str(dyn.dyn_parent))),
             )
         if dyn.source is not None:
-            facets["hellen.agent.summary_source"] = (TextValue(value=dyn.source),)
+            facets["hellen.session.summary_source"] = (TextValue(value=dyn.source),)
         if dyn.usage is not None:
-            facets["hellen.agent.summary_usage_prompt_tokens"] = (
+            facets["hellen.session.summary_usage_prompt_tokens"] = (
                 MeasurableValue(value=float(dyn.usage.prompt_tokens)),
             )
-            facets["hellen.agent.summary_usage_completion_tokens"] = (
+            facets["hellen.session.summary_usage_completion_tokens"] = (
                 MeasurableValue(value=float(dyn.usage.completion_tokens)),
             )
-            facets["hellen.agent.summary_usage_total_tokens"] = (
+            facets["hellen.session.summary_usage_total_tokens"] = (
                 MeasurableValue(value=float(dyn.usage.total_tokens)),
             )
         return Entity(
@@ -1764,11 +1772,11 @@ class ArchiveSessionStore:
         )
 
     def _dyn_from_entity(self, entity: Entity) -> DynTurn:
-        session_text = _reference(entity, "hellen.agent.summary_session")
-        static_text = _reference(entity, "hellen.agent.summary_covers")
-        text = _text(entity, "hellen.agent.summary_text")
-        author = _categorical(entity, "hellen.agent.summary_author")
-        created_at = _date(entity, "hellen.agent.summary_created_at")
+        session_text = _reference(entity, "hellen.session.summary_session")
+        static_text = _reference(entity, "hellen.session.summary_covers")
+        text = _text(entity, "hellen.session.summary_text")
+        author = _categorical(entity, "hellen.session.summary_author")
+        created_at = _date(entity, "hellen.session.summary_created_at")
         if (
             session_text is None
             or static_text is None
@@ -1777,23 +1785,25 @@ class ArchiveSessionStore:
             or created_at is None
         ):
             raise ArchiveSessionStoreError(f"dyn {entity.id!r}: missing required axes")
-        start_text = _reference(entity, "hellen.agent.summary_start_turn")
-        end_text = _reference(entity, "hellen.agent.summary_end_turn")
-        status_text = _categorical(entity, "hellen.agent.summary_status") or DynStatus.ACTIVE.value
+        start_text = _reference(entity, "hellen.session.summary_start_turn")
+        end_text = _reference(entity, "hellen.session.summary_end_turn")
+        status_text = (
+            _categorical(entity, "hellen.session.summary_status") or DynStatus.ACTIVE.value
+        )
         try:
             status = DynStatus(status_text)
         except ValueError as error:
             raise ArchiveSessionStoreError(f"dyn {entity.id!r}: invalid status") from error
-        owner_text = _text(entity, "hellen.agent.summary_owner") or "shared"
+        owner_text = _text(entity, "hellen.session.summary_owner") or "shared"
         try:
             owner = DynOwner(owner_text)
         except ValueError as error:
             raise ArchiveSessionStoreError(f"dyn {entity.id!r}: invalid owner") from error
-        source = _text(entity, "hellen.agent.summary_source")
+        source = _text(entity, "hellen.session.summary_source")
         usage: TokenUsage | None = None
-        prompt_tokens = _number(entity, "hellen.agent.summary_usage_prompt_tokens")
-        completion_tokens = _number(entity, "hellen.agent.summary_usage_completion_tokens")
-        total_tokens = _number(entity, "hellen.agent.summary_usage_total_tokens")
+        prompt_tokens = _number(entity, "hellen.session.summary_usage_prompt_tokens")
+        completion_tokens = _number(entity, "hellen.session.summary_usage_completion_tokens")
+        total_tokens = _number(entity, "hellen.session.summary_usage_total_tokens")
         if prompt_tokens is not None or completion_tokens is not None or total_tokens is not None:
             prompt_value = prompt_tokens or 0
             completion_value = completion_tokens or 0
@@ -1809,19 +1819,20 @@ class ArchiveSessionStore:
             id=DynId(str(entity.id)),
             session_id=SessionId(session_text),
             static_turn_id=TurnId(static_text),
-            covers_from=_number(entity, "hellen.agent.summary_covers_from") or 0,
-            covers_to=_number(entity, "hellen.agent.summary_covers_to") or 0,
+            covers_from=_number(entity, "hellen.session.summary_covers_from") or 0,
+            covers_to=_number(entity, "hellen.session.summary_covers_to") or 0,
             text=text,
             author=DynAuthor(author),
             created_at=created_at,
             supersedes=(
                 DynId(supersedes)
-                if (supersedes := _reference(entity, "hellen.agent.summary_supersedes")) is not None
+                if (supersedes := _reference(entity, "hellen.session.summary_supersedes"))
+                is not None
                 else None
             ),
             dyn_parent=(
                 DynId(parent)
-                if (parent := _reference(entity, "hellen.agent.summary_dyn_parent")) is not None
+                if (parent := _reference(entity, "hellen.session.summary_dyn_parent")) is not None
                 else None
             ),
             start_turn_id=TurnId(start_text) if start_text is not None else TurnId(static_text),

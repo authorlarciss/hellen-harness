@@ -60,7 +60,7 @@ async def test_send_with_blob_attachment_and_history(tmp_path: Path) -> None:
     assert history[1].attachments == ()
     line = await runtime.line(session.id)
     assert line[0].attachments == (ref,)
-    assert "hellen.agent.turn_attachments" in manifest().canonical_axis_ids
+    assert "hellen.session.turn_attachments" in manifest().canonical_axis_ids
 
 
 async def test_send_blocks_derives_attachments(tmp_path: Path) -> None:

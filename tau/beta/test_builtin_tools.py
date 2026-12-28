@@ -125,13 +125,13 @@ async def test_archive_tool_get_list_search_and_scopes() -> None:
     assert got.ok is True
     assert isinstance(got.output, dict)
     assert got.output["id"] == str(session.id)
-    assert got.output["kind"] == "hellen.agent.session"
+    assert got.output["kind"] == "hellen.session.session"
 
     listed = await dispatcher.execute(
         ToolCall(
             id="a2",
             name="archive",
-            arguments={"op": "list", "kind": "hellen.agent.session"},
+            arguments={"op": "list", "kind": "hellen.session.session"},
         ),
         ctx,
     )
@@ -145,8 +145,8 @@ async def test_archive_tool_get_list_search_and_scopes() -> None:
             name="archive",
             arguments={
                 "op": "search",
-                "kind": "hellen.agent.session",
-                "axis": "hellen.agent.session_role",
+                "kind": "hellen.session.session",
+                "axis": "hellen.session.session_role",
                 "value": "role-dev",
             },
         ),
@@ -180,7 +180,7 @@ async def test_archive_tool_in_tool_loop() -> None:
                     ToolCall(
                         id="c1",
                         name="archive",
-                        arguments={"op": "search", "kind": "hellen.agent.session"},
+                        arguments={"op": "search", "kind": "hellen.session.session"},
                     ),
                 ),
             ),

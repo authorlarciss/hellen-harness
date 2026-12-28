@@ -206,12 +206,12 @@ def test_compaction_checkpoint_dto_validation_and_archive_axes() -> None:
         CompactionCheckpoint(**{**base, "source_hash": " "})
     assert any(axis.name == "compaction_sealed" for axis in COMPACTION_CHECKPOINT_AXES)
     canonical = manifest().canonical_axis_ids
-    assert "hellen.agent.compaction_owner" in canonical
-    assert "hellen.agent.compaction_source_hash" in canonical
-    assert "hellen.agent.compaction_status" in canonical
-    assert "hellen.agent.compaction_sealed" in canonical
-    assert "hellen.agent.compaction_context_mode" in canonical
-    assert "hellen.agent.compaction_supersedes" in canonical
+    assert "hellen.session.compaction_owner" in canonical
+    assert "hellen.session.compaction_source_hash" in canonical
+    assert "hellen.session.compaction_status" in canonical
+    assert "hellen.session.compaction_sealed" in canonical
+    assert "hellen.session.compaction_context_mode" in canonical
+    assert "hellen.session.compaction_supersedes" in canonical
 
 
 async def test_compaction_repository_owner_filters_reopen_legacy_sealed(

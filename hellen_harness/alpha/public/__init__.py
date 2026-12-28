@@ -8,7 +8,22 @@ from hellen_harness.alpha.public.approvals import Approval as Approval
 from hellen_harness.alpha.public.approvals import ApprovalStatus as ApprovalStatus
 from hellen_harness.alpha.public.archive_type import AGENT_ARCHIVE_TYPE as AGENT_ARCHIVE_TYPE
 from hellen_harness.alpha.public.archive_type import AGENT_OBJECT_KINDS as AGENT_OBJECT_KINDS
+from hellen_harness.alpha.public.archive_type import (
+    SESSION_ARCHIVE_AXES as SESSION_ARCHIVE_AXES,
+)
+from hellen_harness.alpha.public.archive_type import (
+    SESSION_ARCHIVE_TYPE as SESSION_ARCHIVE_TYPE,
+)
+from hellen_harness.alpha.public.archive_type import (
+    SESSION_KIND_POLICIES as SESSION_KIND_POLICIES,
+)
+from hellen_harness.alpha.public.archive_type import (
+    SESSION_OBJECT_KINDS as SESSION_OBJECT_KINDS,
+)
 from hellen_harness.alpha.public.archive_type import manifest as agent_archive_manifest
+from hellen_harness.alpha.public.archive_type import (
+    session_archive_manifest as session_archive_manifest,
+)
 from hellen_harness.alpha.public.chat import ChatRequest as ChatRequest
 from hellen_harness.alpha.public.chat import ChatResult as ChatResult
 from hellen_harness.alpha.public.chat import ResponderReply as ResponderReply
@@ -161,6 +176,11 @@ from hellen_harness.alpha.public.web import WebSearchItem as WebSearchItem
 from hellen_harness.alpha.public.web import WebSearchProvider as WebSearchProvider
 
 __all__ = [
+    "SESSION_ARCHIVE_AXES",
+    "SESSION_ARCHIVE_TYPE",
+    "SESSION_KIND_POLICIES",
+    "SESSION_OBJECT_KINDS",
+    "session_archive_manifest",
     "WaitResult",
     "WaitOutcome",
     "AgentWaitResult",

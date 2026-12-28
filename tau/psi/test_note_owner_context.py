@@ -112,16 +112,16 @@ def _participant(participant_id: str, *, session_id: str) -> Participant:
 def test_note_dto_validation_and_archive_axes() -> None:
     item = manifest()
     for axis in (
-        "hellen.agent.note_owner",
-        "hellen.agent.note_author",
-        "hellen.agent.note_supersedes",
-        "hellen.agent.note_order",
-        "hellen.agent.note_created_at",
-        "hellen.agent.note_updated_at",
+        "hellen.session.note_owner",
+        "hellen.session.note_author",
+        "hellen.session.note_supersedes",
+        "hellen.session.note_order",
+        "hellen.session.note_created_at",
+        "hellen.session.note_updated_at",
     ):
         assert axis in item.canonical_axis_ids
     policies = {str(policy.kind): policy for policy in item.canonical_kind_policies}
-    assert policies["hellen.agent.note"].mutation.value == "mutable"
+    assert policies["hellen.session.note"].mutation.value == "mutable"
 
     note = Note(
         id=NoteId("n1"),
@@ -341,11 +341,11 @@ async def test_note_store_owner_isolation_legacy_reopen_update_and_supersede(
     )
     legacy_facets = dict(legacy_entity.facets)
     for axis in (
-        "hellen.agent.note_owner",
-        "hellen.agent.note_author",
-        "hellen.agent.note_supersedes",
-        "hellen.agent.note_order",
-        "hellen.agent.note_updated_at",
+        "hellen.session.note_owner",
+        "hellen.session.note_author",
+        "hellen.session.note_supersedes",
+        "hellen.session.note_order",
+        "hellen.session.note_updated_at",
     ):
         legacy_facets.pop(axis, None)
     parsed = store._note_from_entity(  # noqa: SLF001
