@@ -643,10 +643,18 @@ class Lease:
     acquired_at: datetime
     heartbeat_at: datetime
     ttl_seconds: int
+    participant_id: str | None = None
 
     def __post_init__(self) -> None:
         if not str(self.client_id):
             raise ValueError("lease client_id must be non-empty")
+        if self.participant_id is not None:
+            if not isinstance(self.participant_id, str) or not self.participant_id.strip():
+                raise ValueError("lease participant_id must be a non-empty string or None")
+            if self.participant_id != self.participant_id.strip() or any(
+                character.isspace() for character in self.participant_id
+            ):
+                raise ValueError("lease participant_id must not contain whitespace")
         if not self.host.strip():
             raise ValueError("lease host must be non-empty")
         for name, number in (("pid", self.pid), ("ttl_seconds", self.ttl_seconds)):

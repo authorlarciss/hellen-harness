@@ -75,6 +75,7 @@ class ISessionLog(Protocol):
         pid: int,
         ttl_seconds: int,
         now: datetime,
+        participant_id: str | None = None,
     ) -> Lease: ...
 
     async def heartbeat(
@@ -83,6 +84,7 @@ class ISessionLog(Protocol):
         *,
         client_id: ClientId,
         now: datetime,
+        participant_id: str | None = None,
     ) -> Lease: ...
 
     async def append_turn(
@@ -274,6 +276,7 @@ class ISessionLog(Protocol):
         *,
         client_id: ClientId,
         now: datetime,
+        participant_id: str | None = None,
     ) -> None: ...
 
 
@@ -293,6 +296,7 @@ class ISessionLeaseBackend(Protocol):
         pid: int,
         ttl_seconds: int,
         now: datetime,
+        participant_id: str | None = None,
     ) -> Lease: ...
 
     async def heartbeat(
@@ -301,6 +305,7 @@ class ISessionLeaseBackend(Protocol):
         *,
         client_id: ClientId,
         now: datetime,
+        participant_id: str | None = None,
     ) -> Lease: ...
 
     async def release(
@@ -309,6 +314,7 @@ class ISessionLeaseBackend(Protocol):
         *,
         client_id: ClientId,
         now: datetime,
+        participant_id: str | None = None,
     ) -> None: ...
 
 

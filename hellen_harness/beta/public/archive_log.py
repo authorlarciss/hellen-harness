@@ -10,8 +10,8 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
-from datetime import datetime
-from typing import Any
+from datetime import UTC, datetime
+from typing import Any, cast
 
 from hellen_storage.psi.contracts.alpha import BlobRef
 
@@ -55,6 +55,18 @@ from hellen_harness.psi.contracts.delta import ISessionLeaseBackend
 from hellen_harness.psi.contracts.iota import new_dyn_id, new_turn_id
 
 
+def _validate_lease_participant_id(participant_id: str | None) -> str | None:
+    if participant_id is None:
+        return None
+    if not isinstance(participant_id, str) or not participant_id.strip():
+        raise ValueError("participant_id must be a non-empty string or None")
+    if participant_id != participant_id.strip() or any(
+        character.isspace() for character in participant_id
+    ):
+        raise ValueError("participant_id must not contain whitespace")
+    return participant_id
+
+
 #: TODO: lease пока in-memory; dyn уже хранится в ArchiveEngine/storage.
 class ArchiveSessionLog:
     """ISessionLog поверх ArchiveSessionStore.
@@ -74,7 +86,7 @@ class ArchiveSessionLog:
         self._store = store
         self._clock = clock
         self._lease_backend = lease_backend
-        self._leases: dict[SessionId, Lease] = {}
+        self._leases: dict[tuple[SessionId, str | None], Lease] = {}
 
     async def ensure_schema(self) -> tuple[str, ...]:
         return await self._store.ensure_schema()
@@ -330,8 +342,10 @@ class ArchiveSessionLog:
         pid: int,
         ttl_seconds: int,
         now: datetime,
+        participant_id: str | None = None,
     ) -> Lease:
         await self.session(session_id)
+        participant = _validate_lease_participant_id(participant_id)
         if self._lease_backend is not None:
             lease = await self._lease_backend.acquire(
                 session_id,
@@ -340,15 +354,31 @@ class ArchiveSessionLog:
                 pid=pid,
                 ttl_seconds=ttl_seconds,
                 now=now,
+                participant_id=participant,
             )
-            self._leases[session_id] = lease
+            self._leases[(session_id, lease.participant_id)] = lease
             return lease
-        current = self._leases.get(session_id)
-        if current is not None and current.client_id != client_id and not current.expired(now):
-            raise SessionBusyError(str(current.client_id), current.heartbeat_at.isoformat())
-        if current is not None and current.client_id == client_id:
-            lease = replace(current, heartbeat_at=now)
-        else:
+        for key, existing in list(self._leases.items()):
+            if key[0] == session_id and existing.expired(now):
+                self._leases.pop(key, None)
+        if participant is None:
+            default_key = (session_id, None)
+            default_current = self._leases.get(default_key)
+            if default_current is not None and default_current.client_id == client_id:
+                lease = replace(default_current, heartbeat_at=now)
+                self._leases[default_key] = lease
+                return lease
+            active = [
+                lease
+                for (lease_session, _), lease in self._leases.items()
+                if lease_session == session_id and not lease.expired(now)
+            ]
+            if active:
+                conflict = active[0]
+                raise SessionBusyError(
+                    str(conflict.client_id),
+                    conflict.heartbeat_at.isoformat(),
+                )
             lease = Lease(
                 client_id=client_id,
                 host=host,
@@ -356,8 +386,38 @@ class ArchiveSessionLog:
                 acquired_at=now,
                 heartbeat_at=now,
                 ttl_seconds=ttl_seconds,
+                participant_id=None,
             )
-        self._leases[session_id] = lease
+            self._leases[default_key] = lease
+            return lease
+        default_key = (session_id, None)
+        default_lease = self._leases.get(default_key)
+        if default_lease is not None and not default_lease.expired(now):
+            raise SessionBusyError(
+                str(default_lease.client_id),
+                default_lease.heartbeat_at.isoformat(),
+            )
+        lane_key = (session_id, participant)
+        lane_current = self._leases.get(lane_key)
+        if lane_current is not None and lane_current.client_id == client_id:
+            lease = replace(lane_current, heartbeat_at=now)
+            self._leases[lane_key] = lease
+            return lease
+        if lane_current is not None:
+            raise SessionBusyError(
+                str(lane_current.client_id),
+                lane_current.heartbeat_at.isoformat(),
+            )
+        lease = Lease(
+            client_id=client_id,
+            host=host,
+            pid=pid,
+            acquired_at=now,
+            heartbeat_at=now,
+            ttl_seconds=ttl_seconds,
+            participant_id=participant,
+        )
+        self._leases[lane_key] = lease
         return lease
 
     async def heartbeat(
@@ -366,19 +426,53 @@ class ArchiveSessionLog:
         *,
         client_id: ClientId,
         now: datetime,
+        participant_id: str | None = None,
     ) -> Lease:
+        participant = _validate_lease_participant_id(participant_id)
         if self._lease_backend is not None:
             lease = await self._lease_backend.heartbeat(
                 session_id,
                 client_id=client_id,
                 now=now,
+                participant_id=participant,
             )
-            self._leases[session_id] = lease
+            self._leases[(session_id, lease.participant_id)] = lease
             return lease
-        current = self._require_lease(session_id, client_id)
+        current = self._require_lease(
+            session_id,
+            client_id,
+            participant_id=participant,
+            any_lane=False,
+        )
         lease = replace(current, heartbeat_at=now)
-        self._leases[session_id] = lease
+        self._leases[(session_id, current.participant_id)] = lease
         return lease
+
+    async def lease_status(
+        self,
+        session_id: SessionId,
+        *,
+        participant_id: str | None = None,
+    ) -> Lease | None:
+        participant = _validate_lease_participant_id(participant_id)
+        if self._lease_backend is not None:
+            status = getattr(self._lease_backend, "status", None)
+            if callable(status):
+                raw = status(session_id, participant_id=participant)
+                if hasattr(raw, "__await__"):
+                    raw = await raw
+                return cast(Lease | None, raw)
+            return self._leases.get((session_id, participant))
+        lease = self._leases.get((session_id, participant))
+        if lease is None:
+            return None
+        now = self._clock() if self._clock is not None else datetime.now(UTC)
+        if lease.expired(now):
+            self._leases.pop((session_id, participant), None)
+            return None
+        return lease
+
+    status = lease_status
 
     async def append_turn(
         self,
@@ -651,23 +745,51 @@ class ArchiveSessionLog:
         *,
         client_id: ClientId,
         now: datetime,
+        participant_id: str | None = None,
     ) -> None:
+        participant = _validate_lease_participant_id(participant_id)
         if self._lease_backend is not None:
             await self._lease_backend.release(
                 session_id,
                 client_id=client_id,
                 now=now,
+                participant_id=participant,
             )
-            self._leases.pop(session_id, None)
+            self._leases.pop((session_id, participant), None)
             return
-        self._require_lease(session_id, client_id)
-        del self._leases[session_id]
+        self._require_lease(
+            session_id,
+            client_id,
+            participant_id=participant,
+            any_lane=False,
+        )
+        del self._leases[(session_id, participant)]
 
-    def _require_lease(self, session_id: SessionId, client_id: ClientId) -> Lease:
-        current = self._leases.get(session_id)
-        if current is None or current.client_id != client_id:
-            raise LeaseMismatchError("operation requires the lease holder")
-        return current
+    def _require_lease(
+        self,
+        session_id: SessionId,
+        client_id: ClientId,
+        *,
+        participant_id: str | None = None,
+        any_lane: bool = True,
+    ) -> Lease:
+        if participant_id is not None:
+            current = self._leases.get((session_id, participant_id))
+            if current is None or current.client_id != client_id:
+                raise LeaseMismatchError("operation requires the lease holder")
+            return current
+        current = self._leases.get((session_id, None))
+        if current is not None and current.client_id == client_id:
+            return current
+        if any_lane:
+            for (lease_session, lease_participant), lease in self._leases.items():
+                if (
+                    lease_session == session_id
+                    and lease_participant is not None
+                    and lease.client_id == client_id
+                ):
+                    return lease
+        raise LeaseMismatchError("operation requires the lease holder")
 
 
 __all__ = ["ArchiveSessionLog"]

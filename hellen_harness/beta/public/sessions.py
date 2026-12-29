@@ -455,7 +455,12 @@ class SessionService:
             exchange_id=resolved_exchange,
         )
 
-    def _lease_keeper(self, session_id: SessionId, client_id: ClientId) -> SessionLeaseKeeper:
+    def _lease_keeper(
+        self,
+        session_id: SessionId,
+        client_id: ClientId,
+        participant_id: str | None = None,
+    ) -> SessionLeaseKeeper:
         return SessionLeaseKeeper(
             self._log,
             session_id,
@@ -465,6 +470,7 @@ class SessionService:
             lease_ttl=self._lease_ttl,
             heartbeat_interval_s=self._heartbeat_interval_s,
             clock=self._clock,
+            participant_id=participant_id,
         )
 
     async def create_session(
@@ -953,7 +959,13 @@ class SessionService:
             resolved_exchange = user_turn.exchange_id
 
         client_id = new_client_id()
-        async with self._lease_keeper(session_id, client_id):
+        async with self._lease_keeper(
+            session_id,
+            client_id,
+            participant_id=(
+                selection.participant.participant_id if selection.participant is not None else None
+            ),
+        ):
             (
                 agent_turn,
                 frame,
@@ -1087,7 +1099,11 @@ class SessionService:
 
         now = self._clock()
         client_id = new_client_id()
-        async with self._lease_keeper(session_id, client_id):
+        async with self._lease_keeper(
+            session_id,
+            client_id,
+            participant_id=(participant.participant_id if participant is not None else None),
+        ):
             parent = turns[-1].id if turns else None
             user_turn = await self._log.append_turn(
                 session_id,
@@ -1312,7 +1328,11 @@ class SessionService:
 
         now = self._clock()
         client_id = new_client_id()
-        async with self._lease_keeper(session_id, client_id):
+        async with self._lease_keeper(
+            session_id,
+            client_id,
+            participant_id=(participant.participant_id if participant is not None else None),
+        ):
             parent = turns[-1].id if turns else None
             user_turn = await self._log.append_turn(
                 session_id,

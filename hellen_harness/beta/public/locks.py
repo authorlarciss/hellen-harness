@@ -34,7 +34,15 @@ class SessionLeaseKeeper:
         lease_ttl: int = 900,
         heartbeat_interval_s: float = 60.0,
         clock: Callable[[], datetime] = _clock,
+        participant_id: str | None = None,
     ) -> None:
+        if participant_id is not None:
+            if not isinstance(participant_id, str) or not participant_id.strip():
+                raise ValueError("participant_id must be a non-empty string or None")
+            if participant_id != participant_id.strip() or any(
+                character.isspace() for character in participant_id
+            ):
+                raise ValueError("participant_id must not contain whitespace")
         if isinstance(lease_ttl, bool) or not isinstance(lease_ttl, int) or lease_ttl <= 0:
             raise ValueError("lease_ttl must be a positive integer")
         if heartbeat_interval_s <= 0:
@@ -49,6 +57,7 @@ class SessionLeaseKeeper:
         self._lease_ttl = lease_ttl
         self._heartbeat_interval_s = heartbeat_interval_s
         self._clock = clock
+        self._participant_id = participant_id
         self._lease: Lease | None = None
         self._task: asyncio.Task[None] | None = None
         self._heartbeat_error: BaseException | None = None
@@ -56,6 +65,10 @@ class SessionLeaseKeeper:
     @property
     def lease(self) -> Lease | None:
         return self._lease
+
+    @property
+    def participant_id(self) -> str | None:
+        return self._participant_id
 
     async def __aenter__(self) -> SessionLeaseKeeper:
         self._lease = await self._log.acquire(
@@ -65,6 +78,7 @@ class SessionLeaseKeeper:
             pid=self._pid,
             ttl_seconds=self._lease_ttl,
             now=self._clock(),
+            participant_id=self._participant_id,
         )
         self._task = asyncio.create_task(self._heartbeat_loop())
         return self
@@ -88,6 +102,7 @@ class SessionLeaseKeeper:
                 self._session_id,
                 client_id=self._client_id,
                 now=self._clock(),
+                participant_id=self._participant_id,
             )
         except BaseException as error:  # noqa: BLE001 - сохраняем для диагностики
             release_error = error
@@ -107,6 +122,7 @@ class SessionLeaseKeeper:
                     self._session_id,
                     client_id=self._client_id,
                     now=self._clock(),
+                    participant_id=self._participant_id,
                 )
         except asyncio.CancelledError:
             raise
