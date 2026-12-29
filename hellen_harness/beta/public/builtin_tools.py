@@ -37,6 +37,7 @@ from hellen_harness.beta.public.sandbox import (
     DEFAULT_MAX_OUTPUT_BYTES,
     DEFAULT_RLIMITS,
     DEFAULT_SANDBOX_TIMEOUT_S,
+    MAX_STDIN_BYTES,
     BwrapSandbox,
     SandboxBackend,
     SandboxCommand,
@@ -49,6 +50,7 @@ from hellen_harness.beta.public.sandbox import (
     context_allows_danger_full_access,
     minimal_sandbox_env,
     resolve_sandbox_mode,
+    validate_sandbox_stdin,
 )
 from hellen_harness.beta.public.web_tools import WebFetchPolicy as WebFetchPolicy
 from hellen_harness.beta.public.web_tools import WebFetchTool as WebFetchTool
@@ -1788,7 +1790,8 @@ class ShellExecTool:
 
     Без доступного sandbox handler не запускает процесс. Args: command,
     cwd/workdir (относительно session cwd/root), timeout/timeout_s,
-    max_output_bytes.
+    max_output_bytes, optional UTF-8 stdin (max 1 MiB). stdin is not echoed
+    in output; persistent job stdin/PTY is out of scope for shell.job_start.
     """
 
     manifest = ToolManifest(
@@ -1804,6 +1807,11 @@ class ShellExecTool:
                 "timeout": {"type": "number", "minimum": 0.01},
                 "timeout_s": {"type": "number", "minimum": 0.01},
                 "max_output_bytes": {"type": "integer", "minimum": 1},
+                "stdin": {
+                    "type": "string",
+                    "maxLength": MAX_STDIN_BYTES,
+                    "description": "Optional UTF-8 stdin string (max 1 MiB)",
+                },
                 "sandbox_permissions": {
                     "type": "string",
                     "enum": [
@@ -1918,6 +1926,7 @@ class ShellExecTool:
         root, cwd = self._resolve_cwd(arguments, context)
         timeout_s = self._parse_timeout(arguments)
         max_output_bytes = self._parse_max_bytes(arguments)
+        stdin = self._parse_stdin(arguments)
         mode = resolve_sandbox_mode(
             default=self._mode,
             arguments=arguments,
@@ -1948,6 +1957,7 @@ class ShellExecTool:
             max_output_bytes=max_output_bytes,
             mode=mode,
             rlimits=self._rlimits,
+            stdin=stdin,
         )
         method = getattr(sandbox, "run", None)
         if not callable(method):
@@ -2136,6 +2146,16 @@ class ShellExecTool:
         if not math.isfinite(value) or value <= 0:
             raise ValueError(f"{what} must be a positive finite number")
         return value
+
+    @staticmethod
+    def _parse_stdin(arguments: Mapping[str, Any]) -> str | None:
+        raw = arguments.get("stdin")
+        if raw is None:
+            return None
+        try:
+            return validate_sandbox_stdin(raw)
+        except ValueError as error:
+            raise ValueError(f"shell.exec {error}") from error
 
     def _parse_max_bytes(self, arguments: Mapping[str, Any]) -> int:
         raw = arguments.get("max_output_bytes")

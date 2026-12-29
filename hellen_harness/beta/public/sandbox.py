@@ -21,6 +21,10 @@ from typing import Any
 
 DEFAULT_SANDBOX_TIMEOUT_S = 30.0
 DEFAULT_MAX_OUTPUT_BYTES = 65536
+#: Maximum UTF-8 stdin payload accepted by shell.exec/SandboxCommand.
+DEFAULT_MAX_STDIN_BYTES = 1024 * 1024
+MAX_STDIN_BYTES = DEFAULT_MAX_STDIN_BYTES
+MAX_SANDBOX_STDIN_BYTES = MAX_STDIN_BYTES
 DEFAULT_MIN_ENV_KEYS = (
     "PATH",
     "LANG",
@@ -427,6 +431,21 @@ DEFAULT_RLIMITS = SandboxRlimits(
 )
 
 
+def validate_sandbox_stdin(value: Any) -> str | None:
+    """Validate optional UTF-8 stdin string and enforce the 1 MiB byte cap."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("stdin must be a UTF-8 string")
+    try:
+        encoded = value.encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise ValueError("stdin must be valid UTF-8") from error
+    if len(encoded) > MAX_STDIN_BYTES:
+        raise ValueError(f"stdin exceeds max size {MAX_STDIN_BYTES} bytes (got {len(encoded)})")
+    return value
+
+
 @dataclass(frozen=True, slots=True)
 class SandboxCommand:
     """Параметры одного sandbox-запуска."""
@@ -439,8 +458,10 @@ class SandboxCommand:
     max_output_bytes: int
     mode: SandboxMode | str | None = None
     rlimits: SandboxRlimits | Mapping[str, Any] | None = None
+    stdin: str | None = None
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "stdin", validate_sandbox_stdin(self.stdin))
         if self.mode is not None:
             object.__setattr__(self, "mode", coerce_sandbox_mode(self.mode))
         if self.rlimits is not None and not isinstance(self.rlimits, SandboxRlimits):
@@ -612,6 +633,45 @@ async def _kill_process_group(proc: asyncio.subprocess.Process) -> None:
             proc.kill()
 
 
+async def _feed_stdin(
+    stream: asyncio.StreamWriter | None,
+    data: bytes,
+) -> None:
+    if stream is None:
+        return
+    try:
+        for offset in range(0, len(data), 65536):
+            stream.write(data[offset : offset + 65536])
+            await stream.drain()
+    except (BrokenPipeError, ConnectionResetError, OSError):
+        return
+    finally:
+        with contextlib.suppress(Exception):
+            stream.close()
+        with contextlib.suppress(Exception):
+            await stream.wait_closed()
+
+
+def _start_stdin_task(
+    proc: asyncio.subprocess.Process,
+    data: bytes | None,
+) -> asyncio.Task[None] | None:
+    if data is None or proc.stdin is None:
+        return None
+    return asyncio.create_task(_feed_stdin(proc.stdin, data))
+
+
+async def _finish_stdin_task(task: asyncio.Task[None] | None) -> None:
+    if task is None:
+        return
+    try:
+        await asyncio.wait_for(asyncio.shield(task), timeout=2.0)
+    except (TimeoutError, asyncio.CancelledError, Exception):
+        task.cancel()
+        with contextlib.suppress(Exception, asyncio.CancelledError):
+            await task
+
+
 async def _run_subprocess(
     argv: Sequence[str],
     *,
@@ -620,22 +680,28 @@ async def _run_subprocess(
     timeout_s: float,
     max_output_bytes: int,
     pass_fds: Sequence[int] = (),
+    stdin: str | None = None,
 ) -> SandboxResult:
+    validated_stdin = validate_sandbox_stdin(stdin)
+    stdin_bytes = validated_stdin.encode("utf-8") if validated_stdin is not None else None
+    spawn_kwargs: dict[str, Any] = {
+        "cwd": str(cwd),
+        "env": dict(env),
+        "stdout": asyncio.subprocess.PIPE,
+        "stderr": asyncio.subprocess.PIPE,
+        "start_new_session": True,
+        "pass_fds": tuple(pass_fds),
+    }
+    if stdin_bytes is not None:
+        spawn_kwargs["stdin"] = asyncio.subprocess.PIPE
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *argv,
-            cwd=str(cwd),
-            env=dict(env),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            start_new_session=True,
-            pass_fds=tuple(pass_fds),
-        )
+        proc = await asyncio.create_subprocess_exec(*argv, **spawn_kwargs)
     except OSError as error:
         raise SandboxUnavailableError(f"sandbox process failed to start: {error}") from error
 
     stdout_task = asyncio.create_task(_read_stream(proc.stdout, max_output_bytes))
     stderr_task = asyncio.create_task(_read_stream(proc.stderr, max_output_bytes))
+    stdin_task = _start_stdin_task(proc, stdin_bytes)
     timed_out = False
     try:
         try:
@@ -659,6 +725,7 @@ async def _run_subprocess(
 
         stdout_bytes, stdout_truncated = await collect(stdout_task)
         stderr_bytes, stderr_truncated = await collect(stderr_task)
+        await _finish_stdin_task(stdin_task)
     except asyncio.CancelledError:
         await _kill_process_group(proc)
         if proc.returncode is None:
@@ -666,6 +733,8 @@ async def _run_subprocess(
                 await asyncio.wait_for(proc.wait(), timeout=2.0)
         stdout_task.cancel()
         stderr_task.cancel()
+        if stdin_task is not None:
+            stdin_task.cancel()
         raise
     truncated = stdout_truncated or stderr_truncated
     if len(stdout_bytes) + len(stderr_bytes) > max_output_bytes:
@@ -1455,7 +1524,11 @@ class BwrapSandbox(SandboxBackend):
     ) -> SandboxResult:
         """Spawn process group and stream output chunks to on_output(stream, text)."""
         if self._runner is not None:
-            raise SandboxUnavailableError("custom sandbox runner does not support streaming")
+            raise SandboxUnavailableError(
+                "custom sandbox runner does not support streaming"
+                if request.stdin is None
+                else "custom sandbox runner does not support streaming with stdin"
+            )
         mode = self._effective_mode(request)
         self._require_danger_allowed(mode)
         seccomp_fd: int | None = None
@@ -1470,16 +1543,19 @@ class BwrapSandbox(SandboxBackend):
         try:
             argv = self._build_command_with_fd(request, seccomp_fd)
             spawn_cwd = request.cwd if mode is SandboxMode.DANGER_FULL_ACCESS else request.root
+            spawn_kwargs: dict[str, Any] = {
+                "cwd": str(spawn_cwd),
+                "env": dict(request.env),
+                "stdout": asyncio.subprocess.PIPE,
+                "stderr": asyncio.subprocess.PIPE,
+                "start_new_session": True,
+                "pass_fds": (seccomp_fd,) if seccomp_fd is not None else (),
+            }
+            stdin_bytes = request.stdin.encode("utf-8") if request.stdin is not None else None
+            if stdin_bytes is not None:
+                spawn_kwargs["stdin"] = asyncio.subprocess.PIPE
             try:
-                proc = await asyncio.create_subprocess_exec(
-                    *argv,
-                    cwd=str(spawn_cwd),
-                    env=dict(request.env),
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    start_new_session=True,
-                    pass_fds=(seccomp_fd,) if seccomp_fd is not None else (),
-                )
+                proc = await asyncio.create_subprocess_exec(*argv, **spawn_kwargs)
             except OSError as error:
                 raise SandboxUnavailableError(
                     f"sandbox process failed to start: {error}"
@@ -1510,6 +1586,7 @@ class BwrapSandbox(SandboxBackend):
 
         stdout_task = asyncio.create_task(pump(proc.stdout, "stdout"))
         stderr_task = asyncio.create_task(pump(proc.stderr, "stderr"))
+        stdin_task = _start_stdin_task(proc, stdin_bytes)
         timed_out = False
         try:
             try:
@@ -1528,6 +1605,7 @@ class BwrapSandbox(SandboxBackend):
                     await asyncio.wait_for(asyncio.shield(task), timeout=2.0)
                 except (TimeoutError, asyncio.CancelledError):
                     task.cancel()
+            await _finish_stdin_task(stdin_task)
         except asyncio.CancelledError:
             await _kill_process_group(proc)
             if proc.returncode is None:
@@ -1535,6 +1613,8 @@ class BwrapSandbox(SandboxBackend):
                     await asyncio.wait_for(proc.wait(), timeout=2.0)
             stdout_task.cancel()
             stderr_task.cancel()
+            if stdin_task is not None:
+                stdin_task.cancel()
             raise
         return SandboxResult(
             exit_code=None if timed_out else proc.returncode,
@@ -1576,8 +1656,20 @@ class BwrapSandbox(SandboxBackend):
                     kwargs["timeout"] = kwargs.pop("timeout_s")
                 if seccomp_fd is not None and _fd_accepts_kwarg(runner, "pass_fds"):
                     kwargs["pass_fds"] = (seccomp_fd,)
-            elif seccomp_fd is not None:
-                kwargs["pass_fds"] = (seccomp_fd,)
+                if request.stdin is not None:
+                    if _fd_accepts_kwarg(runner, "stdin"):
+                        kwargs["stdin"] = request.stdin
+                    elif _fd_accepts_kwarg(runner, "input"):
+                        kwargs["input"] = request.stdin
+                    else:
+                        raise SandboxUnavailableError(
+                            "custom sandbox runner does not support stdin"
+                        )
+            else:
+                if seccomp_fd is not None:
+                    kwargs["pass_fds"] = (seccomp_fd,)
+                if request.stdin is not None:
+                    kwargs["stdin"] = request.stdin
             raw = runner(argv, **kwargs)
             if inspect.isawaitable(raw):
                 raw = await raw
@@ -1597,6 +1689,7 @@ SandboxUnavailable = SandboxUnavailableError
 __all__ = [
     "DEFAULT_MAX_OUTPUT_BYTES",
     "DEFAULT_SECCOMP_DENY_SYSCALLS",
+    "DEFAULT_MAX_STDIN_BYTES",
     "DEFAULT_MIN_ENV_KEYS",
     "DEFAULT_RLIMITS",
     "DEFAULT_RLIMIT_AS",
@@ -1623,11 +1716,14 @@ __all__ = [
     "SCMP_ACT_ALLOW",
     "SCMP_ACT_ERRNO_EPERM",
     "SandboxUnavailable",
+    "MAX_SANDBOX_STDIN_BYTES",
+    "MAX_STDIN_BYTES",
     "SandboxUnavailableError",
     "coerce_sandbox_mode",
     "context_allows_danger_full_access",
     "metadata_allows_danger_full_access",
     "minimal_sandbox_env",
+    "validate_sandbox_stdin",
     "resolve_sandbox_mode",
     "scrubbed_env",
 ]

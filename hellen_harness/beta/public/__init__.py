@@ -232,6 +232,7 @@ from hellen_harness.beta.public.roles import POLICY_AXES as POLICY_AXES
 from hellen_harness.beta.public.roles import ROLE_AXES as ROLE_AXES
 from hellen_harness.beta.public.roles import ROLE_SCHEMA as ROLE_SCHEMA
 from hellen_harness.beta.public.roles import RoleRepository as RoleRepository
+from hellen_harness.beta.public.sandbox import DEFAULT_MAX_STDIN_BYTES as DEFAULT_MAX_STDIN_BYTES
 from hellen_harness.beta.public.sandbox import DEFAULT_RLIMIT_AS as DEFAULT_RLIMIT_AS
 from hellen_harness.beta.public.sandbox import DEFAULT_RLIMIT_AS_BYTES as DEFAULT_RLIMIT_AS_BYTES
 from hellen_harness.beta.public.sandbox import DEFAULT_RLIMIT_CPU as DEFAULT_RLIMIT_CPU
@@ -243,6 +244,8 @@ from hellen_harness.beta.public.sandbox import DEFAULT_SANDBOX_MODE as DEFAULT_S
 from hellen_harness.beta.public.sandbox import (
     DEFAULT_SECCOMP_DENY_SYSCALLS as DEFAULT_SECCOMP_DENY_SYSCALLS,
 )
+from hellen_harness.beta.public.sandbox import MAX_SANDBOX_STDIN_BYTES as MAX_SANDBOX_STDIN_BYTES
+from hellen_harness.beta.public.sandbox import MAX_STDIN_BYTES as MAX_STDIN_BYTES
 from hellen_harness.beta.public.sandbox import SCMP_ACT_ALLOW as SCMP_ACT_ALLOW
 from hellen_harness.beta.public.sandbox import SCMP_ACT_ERRNO_EPERM as SCMP_ACT_ERRNO_EPERM
 from hellen_harness.beta.public.sandbox import (
@@ -282,6 +285,7 @@ from hellen_harness.beta.public.sandbox import (
 )
 from hellen_harness.beta.public.sandbox import resolve_sandbox_mode as resolve_sandbox_mode
 from hellen_harness.beta.public.sandbox import scrubbed_env as scrubbed_env
+from hellen_harness.beta.public.sandbox import validate_sandbox_stdin as validate_sandbox_stdin
 from hellen_harness.beta.public.sessions import SessionService as SessionService
 from hellen_harness.beta.public.shell_jobs import DEFAULT_JOB_TTL_S as DEFAULT_JOB_TTL_S
 from hellen_harness.beta.public.shell_jobs import DEFAULT_MAX_JOBS as DEFAULT_MAX_JOBS
@@ -407,6 +411,10 @@ from hellen_harness.psi.contracts.alpha import WaitOutcome as WaitOutcome
 from hellen_harness.psi.contracts.alpha import WaitResult as WaitResult
 
 __all__ = [
+    "DEFAULT_MAX_STDIN_BYTES",
+    "MAX_STDIN_BYTES",
+    "MAX_SANDBOX_STDIN_BYTES",
+    "validate_sandbox_stdin",
     "PINNING_PROXY_WEBRTC_FEATURE",
     "PINNING_PROXY_QUIC_ARG",
     "PINNING_PROXY_WEBRTC_IP_POLICY_ARG",

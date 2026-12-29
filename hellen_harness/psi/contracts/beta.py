@@ -23,6 +23,7 @@ from hellen_harness.alpha.public.web import WebSearchItem as WebSearchItem
 from hellen_harness.alpha.public.web import WebSearchProvider as WebSearchProvider
 from hellen_harness.beta.public import APPROVAL_AXES as APPROVAL_AXES
 from hellen_harness.beta.public import CONTEXT_AXES as CONTEXT_AXES
+from hellen_harness.beta.public import DEFAULT_MAX_STDIN_BYTES as DEFAULT_MAX_STDIN_BYTES
 from hellen_harness.beta.public import KIND_APPROVAL as KIND_APPROVAL
 from hellen_harness.beta.public import KIND_CONTEXT as KIND_CONTEXT
 from hellen_harness.beta.public import KIND_LINE as KIND_LINE
@@ -31,6 +32,8 @@ from hellen_harness.beta.public import KIND_ROLE as KIND_ROLE
 from hellen_harness.beta.public import KIND_SUMMARY as KIND_SUMMARY
 from hellen_harness.beta.public import KIND_USAGE as KIND_USAGE
 from hellen_harness.beta.public import LINE_AXES as LINE_AXES
+from hellen_harness.beta.public import MAX_SANDBOX_STDIN_BYTES as MAX_SANDBOX_STDIN_BYTES
+from hellen_harness.beta.public import MAX_STDIN_BYTES as MAX_STDIN_BYTES
 from hellen_harness.beta.public import (
     PINNING_PROXY_DISABLED_FEATURES as PINNING_PROXY_DISABLED_FEATURES,
 )
@@ -56,6 +59,7 @@ from hellen_harness.beta.public import SummaryRepository as SummaryRepository
 from hellen_harness.beta.public import UsageRepository as UsageRepository
 from hellen_harness.beta.public import assemble_prompt as assemble_prompt
 from hellen_harness.beta.public import assemble_range_prompt as assemble_range_prompt
+from hellen_harness.beta.public import validate_sandbox_stdin as validate_sandbox_stdin
 from hellen_harness.beta.public.agent_store import AgentStore as AgentStore
 from hellen_harness.beta.public.agent_store import AgentStoreError as AgentStoreError
 from hellen_harness.beta.public.approval_gate import HarnessApprovalGate as HarnessApprovalGate
@@ -424,6 +428,10 @@ from hellen_harness.psi.contracts.alpha import WaitOutcome as WaitOutcome
 from hellen_harness.psi.contracts.alpha import WaitResult as WaitResult
 
 __all__ = [
+    "DEFAULT_MAX_STDIN_BYTES",
+    "MAX_STDIN_BYTES",
+    "MAX_SANDBOX_STDIN_BYTES",
+    "validate_sandbox_stdin",
     "PINNING_PROXY_WEBRTC_FEATURE",
     "PINNING_PROXY_QUIC_ARG",
     "PINNING_PROXY_WEBRTC_IP_POLICY_ARG",
