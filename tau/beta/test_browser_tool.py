@@ -28,7 +28,11 @@ from hellen_harness.psi.contracts.alpha import (
 from hellen_harness.psi.contracts.beta import ToolDispatcher, ToolRegistry
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
-PUBLIC_RESOLVER = lambda host, port: ("93.184.216.34",)
+
+
+def public_resolver(host: str, port: int) -> tuple[str, ...]:
+    del host, port
+    return ("93.184.216.34",)
 
 
 class AllowGate:
@@ -239,7 +243,7 @@ async def test_browser_actions_refs_outputs_and_screenshot_blob(tmp_path: Any) -
         driver=driver,
         blob_store=store,
         allowed_domains=("example.com",),
-        resolver=PUBLIC_RESOLVER,
+        resolver=public_resolver,
     )
     ctx = _ctx()
 
@@ -304,7 +308,7 @@ async def test_browser_actions_refs_outputs_and_screenshot_blob(tmp_path: Any) -
 
 async def test_browser_approval_and_scope_required() -> None:
     driver = FakeDriver()
-    tool = BrowserTool(driver=driver, allowed_domains=("example.com",), resolver=PUBLIC_RESOLVER)
+    tool = BrowserTool(driver=driver, allowed_domains=("example.com",), resolver=public_resolver)
     with pytest.raises(ApprovalRequiredError):
         await _call(
             tool,
@@ -326,7 +330,7 @@ async def test_browser_approval_and_scope_required() -> None:
 
 async def test_browser_domain_allowlist_blocks_before_driver() -> None:
     driver = FakeDriver()
-    tool = BrowserTool(driver=driver, allowed_domains=("example.com",), resolver=PUBLIC_RESOLVER)
+    tool = BrowserTool(driver=driver, allowed_domains=("example.com",), resolver=public_resolver)
     blocked = await _call(
         tool,
         "browser.navigate",
@@ -351,7 +355,7 @@ async def test_browser_domain_allowlist_blocks_before_driver() -> None:
 
 async def test_browser_owner_isolation_and_session_cleanup() -> None:
     driver = FakeDriver()
-    tool = BrowserTool(driver=driver, allowed_domains=("example.com",), resolver=PUBLIC_RESOLVER)
+    tool = BrowserTool(driver=driver, allowed_domains=("example.com",), resolver=public_resolver)
     owner_a = _ctx(actor=Actor.USER, session="s1")
     owner_b = _ctx(actor=Actor.AGENT, session="s1")
     owner_other_session = _ctx(actor=Actor.USER, session="s2")
@@ -433,7 +437,7 @@ async def test_browser_owner_isolation_and_session_cleanup() -> None:
 async def test_browser_unavailable_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     driver = FakeDriver()
     driver.start_error = BrowserUnavailableError("chromium missing")
-    tool = BrowserTool(driver=driver, allowed_domains=("example.com",), resolver=PUBLIC_RESOLVER)
+    tool = BrowserTool(driver=driver, allowed_domains=("example.com",), resolver=public_resolver)
     result = await _call(
         tool,
         "browser.navigate",
@@ -454,7 +458,11 @@ async def test_browser_unavailable_fail_closed(monkeypatch: pytest.MonkeyPatch) 
     with pytest.raises(BrowserUnavailableError):
         await backend.ensure_available()
 
-    lazy_tool = BrowserTool(backend=backend, allowed_domains=("example.com",), resolver=PUBLIC_RESOLVER)
+    lazy_tool = BrowserTool(
+        backend=backend,
+        allowed_domains=("example.com",),
+        resolver=public_resolver,
+    )
     lazy_result = await _call(
         lazy_tool,
         "browser.navigate",
@@ -471,7 +479,7 @@ async def test_browser_timeout_maps_unknown_timeout() -> None:
         driver=driver,
         allowed_domains=("example.com",),
         timeout_s=0.05,
-        resolver=PUBLIC_RESOLVER,
+        resolver=public_resolver,
     )
     ctx = _ctx()
     nav = await _call(
@@ -506,7 +514,7 @@ async def test_browser_timeout_maps_unknown_timeout() -> None:
 
 async def test_browser_screenshot_requires_blob_store() -> None:
     driver = FakeDriver()
-    tool = BrowserTool(driver=driver, allowed_domains=("example.com",), resolver=PUBLIC_RESOLVER)
+    tool = BrowserTool(driver=driver, allowed_domains=("example.com",), resolver=public_resolver)
     ctx = _ctx()
     await _call(
         tool,

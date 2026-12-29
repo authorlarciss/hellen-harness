@@ -31,6 +31,15 @@ from hellen_harness.beta.public import KIND_ROLE as KIND_ROLE
 from hellen_harness.beta.public import KIND_SUMMARY as KIND_SUMMARY
 from hellen_harness.beta.public import KIND_USAGE as KIND_USAGE
 from hellen_harness.beta.public import LINE_AXES as LINE_AXES
+from hellen_harness.beta.public import (
+    PINNING_PROXY_DISABLED_FEATURES as PINNING_PROXY_DISABLED_FEATURES,
+)
+from hellen_harness.beta.public import PINNING_PROXY_HARDENING_ARGS as PINNING_PROXY_HARDENING_ARGS
+from hellen_harness.beta.public import PINNING_PROXY_QUIC_ARG as PINNING_PROXY_QUIC_ARG
+from hellen_harness.beta.public import PINNING_PROXY_WEBRTC_FEATURE as PINNING_PROXY_WEBRTC_FEATURE
+from hellen_harness.beta.public import (
+    PINNING_PROXY_WEBRTC_IP_POLICY_ARG as PINNING_PROXY_WEBRTC_IP_POLICY_ARG,
+)
 from hellen_harness.beta.public import POLICY_AXES as POLICY_AXES
 from hellen_harness.beta.public import ROLE_AXES as ROLE_AXES
 from hellen_harness.beta.public import ROLE_SCHEMA as ROLE_SCHEMA
@@ -415,6 +424,11 @@ from hellen_harness.psi.contracts.alpha import WaitOutcome as WaitOutcome
 from hellen_harness.psi.contracts.alpha import WaitResult as WaitResult
 
 __all__ = [
+    "PINNING_PROXY_WEBRTC_FEATURE",
+    "PINNING_PROXY_QUIC_ARG",
+    "PINNING_PROXY_WEBRTC_IP_POLICY_ARG",
+    "PINNING_PROXY_DISABLED_FEATURES",
+    "PINNING_PROXY_HARDENING_ARGS",
     "BrowserPinningProxy",
     "BrowserProxyConnector",
     "DEFAULT_SECCOMP_DENY_SYSCALLS",

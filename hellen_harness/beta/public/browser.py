@@ -9,11 +9,20 @@ route/redirect is re-validated with fail-closed DNS errors.
 
 BrowserPinningProxy mitigates TOCTOU for browser HTTP/HTTPS traffic routed via
 --proxy-server by validating each target once and connecting the TCP socket to
-the validated IP (no second DNS lookup). Residual limits: browser features that
-bypass the configured HTTP proxy (QUIC/UDP/WebRTC/direct sockets), proxy
-connection reuse by a misbehaving browser, and DNS changes before the browser
-opens a connection are still governed by route guards and upstream network
-policy; TLS SNI/certificate validation remains browser-side.
+the validated IP (no second DNS lookup).
+
+Pinning proxy is opt-in (default off). When enabled, Chromium launch args are
+augmented automatically to reduce proxy bypass/leak paths: --disable-quic,
+--force-webrtc-ip-handling-policy=disable_non_proxied_udp and
+--disable-features=WebRtcHideLocalIpsWithMdns (merged into one user
+--disable-features list, preserving unrelated user launch args and avoiding
+duplicates; conflicting proxy/WebRTC/QUIC switches are normalized). These
+flags are best-effort Chromium controls: browser extensions/native code,
+direct sockets, WebRTC/other protocols and Chromium-version-specific behavior
+may still bypass the configured HTTP proxy, so route guards and upstream
+network policy remain required. Proxy connection reuse by a misbehaving
+browser and DNS changes before the browser opens a connection remain residual
+limits; TLS SNI/certificate validation stays browser-side.
 """
 
 from __future__ import annotations
@@ -49,6 +58,89 @@ from hellen_harness.psi.contracts.alpha import (
 DEFAULT_BROWSER_TIMEOUT_S = 30.0
 DEFAULT_MAX_TEXT_BYTES = 200_000
 _REF_RE = re.compile(r"\[ref=([A-Za-z0-9_-]+)\]")
+
+#: Chromium launch hardening applied automatically when BrowserPinningProxy is enabled.
+PINNING_PROXY_WEBRTC_FEATURE = "WebRtcHideLocalIpsWithMdns"
+PINNING_PROXY_QUIC_ARG = "--disable-quic"
+PINNING_PROXY_WEBRTC_IP_POLICY_ARG = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+PINNING_PROXY_DISABLED_FEATURES: tuple[str, ...] = (PINNING_PROXY_WEBRTC_FEATURE,)
+PINNING_PROXY_HARDENING_ARGS: tuple[str, ...] = (
+    PINNING_PROXY_QUIC_ARG,
+    PINNING_PROXY_WEBRTC_IP_POLICY_ARG,
+    f"--disable-features={PINNING_PROXY_WEBRTC_FEATURE}",
+)
+
+
+def _pinning_proxy_launch_args(
+    user_args: Sequence[str],
+    proxy_url: str,
+) -> list[str]:
+    """Return user args plus enforced pinning-proxy Chromium hardening.
+
+    Preserves unrelated user launch args, normalizes proxy/QUIC/WebRTC policy
+    switches to one enforced value and merges all user --disable-features
+    values with the required WebRTC mDNS-disabling feature. Never duplicates
+    exact flags/features.
+    """
+    result: list[str] = []
+    disabled_features: list[str] = []
+    enable_features_present = False
+    enable_features: list[str] = []
+    quic_seen = False
+    policy_seen = False
+    for raw in user_args:
+        arg = str(raw)
+        if arg.startswith("--proxy-server=") or arg.startswith("--proxy-bypass-list="):
+            continue
+        if arg == PINNING_PROXY_QUIC_ARG:
+            if not quic_seen:
+                result.append(arg)
+                quic_seen = True
+            continue
+        if arg.startswith("--disable-quic=") or arg.startswith("--enable-quic"):
+            # Normalize conflicting QUIC switches to the enforced --disable-quic.
+            continue
+        if arg.startswith("--force-webrtc-ip-handling-policy="):
+            if arg == PINNING_PROXY_WEBRTC_IP_POLICY_ARG and not policy_seen:
+                result.append(arg)
+                policy_seen = True
+            continue
+        if arg.startswith("--disable-features=") or arg == "--disable-features":
+            raw_features = arg.split("=", 1)[1] if "=" in arg else ""
+            for feature in raw_features.split(","):
+                name = feature.strip()
+                if name and name not in disabled_features:
+                    disabled_features.append(name)
+            continue
+        if arg.startswith("--enable-features="):
+            enable_features_present = True
+            for feature in arg.split("=", 1)[1].split(","):
+                name = feature.strip()
+                if (
+                    name
+                    and name not in PINNING_PROXY_DISABLED_FEATURES
+                    and name not in enable_features
+                ):
+                    enable_features.append(name)
+            continue
+        result.append(arg)
+
+    for feature in PINNING_PROXY_DISABLED_FEATURES:
+        if feature not in disabled_features:
+            disabled_features.append(feature)
+    result.append(f"--proxy-server={proxy_url}")
+    # Chromium implicitly bypasses localhost; <-loopback> disables that so
+    # loopback targets still go through pinned validation/deny policy.
+    result.append("--proxy-bypass-list=<-loopback>")
+    if not quic_seen:
+        result.append(PINNING_PROXY_QUIC_ARG)
+    if not policy_seen:
+        result.append(PINNING_PROXY_WEBRTC_IP_POLICY_ARG)
+    if disabled_features:
+        result.append("--disable-features=" + ",".join(disabled_features))
+    if enable_features_present and enable_features:
+        result.append("--enable-features=" + ",".join(enable_features))
+    return result
 
 
 class BrowserError(RuntimeError):
@@ -1478,18 +1570,10 @@ class _PlaywrightDriver:
     def _effective_launch_args(self) -> list[str]:
         args = list(self._launch_args)
         if self._proxy_server_url is None:
+            # Pinning proxy/hardening is opt-in; plain browser launches are
+            # kept byte-for-byte as user supplied.
             return args
-        args = [
-            item
-            for item in args
-            if not item.startswith("--proxy-server=")
-            and not item.startswith("--proxy-bypass-list=")
-        ]
-        args.append(f"--proxy-server={self._proxy_server_url}")
-        # Chromium implicitly bypasses localhost; <-loopback> disables that so
-        # loopback targets still go through pinned validation/deny policy.
-        args.append("--proxy-bypass-list=<-loopback>")
-        return args
+        return _pinning_proxy_launch_args(args, self._proxy_server_url)
 
     async def start(self) -> None:
         if self._browser is not None:
@@ -3299,6 +3383,11 @@ __all__ = [
     "BrowserTool",
     "BrowserUnavailableError",
     "DEFAULT_BROWSER_TIMEOUT_S",
+    "PINNING_PROXY_DISABLED_FEATURES",
+    "PINNING_PROXY_HARDENING_ARGS",
+    "PINNING_PROXY_QUIC_ARG",
+    "PINNING_PROXY_WEBRTC_FEATURE",
+    "PINNING_PROXY_WEBRTC_IP_POLICY_ARG",
     "PlaywrightBackend",
     "PlaywrightBrowserBackend",
     "browser_host_allowed",

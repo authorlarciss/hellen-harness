@@ -10,6 +10,8 @@ from typing import Any, cast
 from hellen_alphabet.psi.contracts.alpha import Actor
 
 from hellen_harness.beta.public.browser import (
+    PINNING_PROXY_DISABLED_FEATURES,
+    PINNING_PROXY_HARDENING_ARGS,
     BrowserPinningProxy,
     BrowserTool,
     PlaywrightBrowserBackend,
@@ -556,6 +558,12 @@ async def test_backend_launches_with_pinning_proxy_route_guard_and_owner_scope()
     assert "--no-sandbox" in args
     assert f"--proxy-server=http://127.0.0.1:{proxy.port}" in args
     assert "--proxy-bypass-list=<-loopback>" in args
+    assert "--disable-quic" in args
+    assert "--force-webrtc-ip-handling-policy=disable_non_proxied_udp" in args
+    assert "--disable-features=WebRtcHideLocalIpsWithMdns" in args
+    assert args.count("--disable-quic") == 1
+    assert args.count("--force-webrtc-ip-handling-policy=disable_non_proxied_udp") == 1
+    assert sum(arg.startswith("--disable-features=") for arg in args) == 1
     # No implicit localhost bypass remains.
     assert not any(
         arg.startswith("--proxy-bypass-list=") and arg != "--proxy-bypass-list=<-loopback>"
@@ -583,6 +591,11 @@ async def test_backend_launches_with_pinning_proxy_route_guard_and_owner_scope()
     assert launch_args_seen
     assert not any("--proxy-server=" in arg for arg in launch_args_seen[0])
     assert not any("--proxy-bypass-list=" in arg for arg in launch_args_seen[0])
+    assert not any(arg == "--disable-quic" for arg in launch_args_seen[0])
+    assert not any(
+        arg.startswith("--force-webrtc-ip-handling-policy=") for arg in launch_args_seen[0]
+    )
+    assert not any(arg.startswith("--disable-features=") for arg in launch_args_seen[0])
     await plain_backend.close()
 
     # External proxy ownership: backend starts it, close leaves it for caller.
@@ -652,3 +665,117 @@ async def test_backend_launches_with_pinning_proxy_route_guard_and_owner_scope()
     assert backend_proxy is not None
     await tool.close()
     assert backend_proxy.closed is True
+
+
+async def test_pinning_proxy_launch_args_preserve_user_args_and_dedupe_hardening() -> None:
+    launch_args_seen: list[list[str]] = []
+
+    class LaunchBrowser:
+        async def close(self) -> None:
+            return None
+
+    class LaunchChromium:
+        async def launch(self, **kwargs: Any) -> LaunchBrowser:
+            launch_args_seen.append(list(kwargs.get("args") or []))
+            return LaunchBrowser()
+
+    class LaunchPlaywright:
+        def __init__(self) -> None:
+            self.chromium = LaunchChromium()
+
+    user_args = (
+        "--no-sandbox",
+        "--disable-dev-shm-usage",
+        "--disable-features=Translate,BackForwardCache",
+        "--disable-features=Translate,Extra",
+        "--disable-quic",
+        "--disable-quic",
+        "--force-webrtc-ip-handling-policy=default",
+        "--proxy-server=http://evil.invalid:9999",
+        "--proxy-bypass-list=*",
+        "--enable-features=SomeFeature,WebRtcHideLocalIpsWithMdns,OtherFeature",
+    )
+    backend = PlaywrightBrowserBackend(
+        driver=LaunchPlaywright(),
+        allowed_domains=("example.com",),
+        resolver=_which_public,
+        launch_args=user_args,
+        pinning_proxy=True,
+    )
+    proxy = backend.pinning_proxy
+    assert proxy is not None
+    await backend.ensure_available()
+    try:
+        assert launch_args_seen
+        args = launch_args_seen[0]
+        assert args.count("--no-sandbox") == 1
+        assert args.count("--disable-dev-shm-usage") == 1
+        assert args.count("--disable-quic") == 1
+        assert args.count("--force-webrtc-ip-handling-policy=disable_non_proxied_udp") == 1
+        assert not any("=default" in arg for arg in args if arg.startswith("--force-webrtc"))
+        proxy_args = [arg for arg in args if arg.startswith("--proxy-server=")]
+        assert proxy_args == [f"--proxy-server=http://127.0.0.1:{proxy.port}"]
+        bypass_args = [arg for arg in args if arg.startswith("--proxy-bypass-list=")]
+        assert bypass_args == ["--proxy-bypass-list=<-loopback>"]
+        disable_args = [arg for arg in args if arg.startswith("--disable-features=")]
+        assert len(disable_args) == 1
+        disabled = disable_args[0].split("=", 1)[1].split(",")
+        assert disabled == [
+            "Translate",
+            "BackForwardCache",
+            "Extra",
+            "WebRtcHideLocalIpsWithMdns",
+        ]
+        assert len(disabled) == len(set(disabled))
+        enable_args = [arg for arg in args if arg.startswith("--enable-features=")]
+        assert len(enable_args) == 1
+        enabled = enable_args[0].split("=", 1)[1].split(",")
+        assert enabled == ["SomeFeature", "OtherFeature"]
+        # No duplicate exact flags anywhere.
+        assert len(args) == len(set(args))
+    finally:
+        await backend.close()
+
+    # Already-hardened user args are not duplicated and user disabled features stay.
+    launch_args_seen.clear()
+    prehardened = PlaywrightBrowserBackend(
+        driver=LaunchPlaywright(),
+        allowed_domains=("example.com",),
+        resolver=_which_public,
+        launch_args=(
+            "--disable-quic",
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+            "--disable-features=WebRtcHideLocalIpsWithMdns,CustomFeature",
+        ),
+        pinning_proxy=True,
+    )
+    await prehardened.ensure_available()
+    try:
+        assert launch_args_seen
+        args = launch_args_seen[0]
+        assert args.count("--disable-quic") == 1
+        assert args.count("--force-webrtc-ip-handling-policy=disable_non_proxied_udp") == 1
+        disable_args = [arg for arg in args if arg.startswith("--disable-features=")]
+        assert disable_args == ["--disable-features=WebRtcHideLocalIpsWithMdns,CustomFeature"]
+        assert len(args) == len(set(args))
+    finally:
+        await prehardened.close()
+
+    assert "--disable-quic" in PINNING_PROXY_HARDENING_ARGS
+    assert "--force-webrtc-ip-handling-policy=disable_non_proxied_udp" in (
+        PINNING_PROXY_HARDENING_ARGS
+    )
+    assert "--disable-features=WebRtcHideLocalIpsWithMdns" in PINNING_PROXY_HARDENING_ARGS
+    assert PINNING_PROXY_DISABLED_FEATURES == ("WebRtcHideLocalIpsWithMdns",)
+
+
+async def test_pinning_proxy_hardening_constants_exported_through_contracts() -> None:
+    from hellen_harness.psi.contracts.beta import (
+        PINNING_PROXY_DISABLED_FEATURES as CONTRACT_DISABLED,
+    )
+    from hellen_harness.psi.contracts.beta import (
+        PINNING_PROXY_HARDENING_ARGS as CONTRACT_HARDENING,
+    )
+
+    assert CONTRACT_HARDENING == PINNING_PROXY_HARDENING_ARGS
+    assert CONTRACT_DISABLED == PINNING_PROXY_DISABLED_FEATURES
