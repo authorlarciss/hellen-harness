@@ -150,6 +150,51 @@ from hellen_harness.beta.public.dyn_generator import generate_dyn_summary as gen
 from hellen_harness.beta.public.dyn_generator import (
     parse_dyn_summary_draft as parse_dyn_summary_draft,
 )
+from hellen_harness.beta.public.embedding_provider import DEFAULT_BATCH as DEFAULT_BATCH
+from hellen_harness.beta.public.embedding_provider import (
+    DEFAULT_HASH_DIMENSION as DEFAULT_HASH_DIMENSION,
+)
+from hellen_harness.beta.public.embedding_provider import DEFAULT_MAX_TOKENS as DEFAULT_MAX_TOKENS
+from hellen_harness.beta.public.embedding_provider import HASH_DIMENSION as HASH_DIMENSION
+from hellen_harness.beta.public.embedding_provider import HASH_MODEL_ID as HASH_MODEL_ID
+from hellen_harness.beta.public.embedding_provider import HASH_MODEL_KEY as HASH_MODEL_KEY
+from hellen_harness.beta.public.embedding_provider import HASH_PROVIDER_ID as HASH_PROVIDER_ID
+from hellen_harness.beta.public.embedding_provider import (
+    DeterministicHashEmbeddingProvider as DeterministicHashEmbeddingProvider,
+)
+from hellen_harness.beta.public.embedding_provider import EmbeddingBatch as EmbeddingBatch
+from hellen_harness.beta.public.embedding_provider import EmbeddingError as EmbeddingError
+from hellen_harness.beta.public.embedding_provider import (
+    EmbeddingModelMismatchError as EmbeddingModelMismatchError,
+)
+from hellen_harness.beta.public.embedding_provider import EmbeddingModelSpec as EmbeddingModelSpec
+from hellen_harness.beta.public.embedding_provider import EmbeddingProvider as EmbeddingProvider
+from hellen_harness.beta.public.embedding_provider import (
+    EmbeddingProviderNotFoundError as EmbeddingProviderNotFoundError,
+)
+from hellen_harness.beta.public.embedding_provider import (
+    EmbeddingProviderRegistry as EmbeddingProviderRegistry,
+)
+from hellen_harness.beta.public.embedding_provider import (
+    EmbeddingProviderResolver as EmbeddingProviderResolver,
+)
+from hellen_harness.beta.public.embedding_provider import EmbeddingRegistry as EmbeddingRegistry
+from hellen_harness.beta.public.embedding_provider import EmbeddingRequest as EmbeddingRequest
+from hellen_harness.beta.public.embedding_provider import EmbeddingResolver as EmbeddingResolver
+from hellen_harness.beta.public.embedding_provider import EmbeddingResult as EmbeddingResult
+from hellen_harness.beta.public.embedding_provider import (
+    EmbeddingValidationError as EmbeddingValidationError,
+)
+from hellen_harness.beta.public.embedding_provider import (
+    HashEmbeddingProvider as HashEmbeddingProvider,
+)
+from hellen_harness.beta.public.embedding_provider import IEmbeddingProvider as IEmbeddingProvider
+from hellen_harness.beta.public.embedding_provider import (
+    get_embedding_provider as get_embedding_provider,
+)
+from hellen_harness.beta.public.embedding_provider import (
+    resolve_embedding_provider as resolve_embedding_provider,
+)
 from hellen_harness.beta.public.grants import (
     ApprovalDenyCache as ApprovalDenyCache,
 )
@@ -434,6 +479,31 @@ from hellen_harness.psi.contracts.alpha import WaitOutcome as WaitOutcome
 from hellen_harness.psi.contracts.alpha import WaitResult as WaitResult
 
 __all__ = [
+    "get_embedding_provider",
+    "DeterministicHashEmbeddingProvider",
+    "EmbeddingProvider",
+    "EmbeddingResolver",
+    "EmbeddingRegistry",
+    "DEFAULT_HASH_DIMENSION",
+    "DEFAULT_BATCH",
+    "DEFAULT_MAX_TOKENS",
+    "HASH_DIMENSION",
+    "HASH_MODEL_ID",
+    "HASH_MODEL_KEY",
+    "HASH_PROVIDER_ID",
+    "EmbeddingBatch",
+    "EmbeddingError",
+    "EmbeddingModelMismatchError",
+    "EmbeddingModelSpec",
+    "EmbeddingProviderNotFoundError",
+    "EmbeddingProviderRegistry",
+    "EmbeddingProviderResolver",
+    "EmbeddingRequest",
+    "EmbeddingResult",
+    "EmbeddingValidationError",
+    "HashEmbeddingProvider",
+    "IEmbeddingProvider",
+    "resolve_embedding_provider",
     "LANDLOCK_HELPER_PATH",
     "LANDLOCK_HELPER_INSIDE_PATH",
     "LANDLOCK_SYSCALL_NUMBERS",

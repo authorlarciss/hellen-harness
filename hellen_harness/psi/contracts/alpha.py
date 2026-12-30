@@ -4,6 +4,13 @@ from __future__ import annotations
 
 from hellen_harness.alpha.public import AGENT_ARCHIVE_TYPE as AGENT_ARCHIVE_TYPE
 from hellen_harness.alpha.public import AGENT_OBJECT_KINDS as AGENT_OBJECT_KINDS
+from hellen_harness.alpha.public import DEFAULT_BATCH as DEFAULT_BATCH
+from hellen_harness.alpha.public import DEFAULT_HASH_DIMENSION as DEFAULT_HASH_DIMENSION
+from hellen_harness.alpha.public import DEFAULT_MAX_TOKENS as DEFAULT_MAX_TOKENS
+from hellen_harness.alpha.public import HASH_DIMENSION as HASH_DIMENSION
+from hellen_harness.alpha.public import HASH_MODEL_ID as HASH_MODEL_ID
+from hellen_harness.alpha.public import HASH_MODEL_KEY as HASH_MODEL_KEY
+from hellen_harness.alpha.public import HASH_PROVIDER_ID as HASH_PROVIDER_ID
 from hellen_harness.alpha.public import MODEL_CONTRACT as MODEL_CONTRACT
 from hellen_harness.alpha.public import MODEL_CONTRACT_RANGE as MODEL_CONTRACT_RANGE
 from hellen_harness.alpha.public import MODEL_ENTRY_GROUP as MODEL_ENTRY_GROUP
@@ -32,12 +39,32 @@ from hellen_harness.alpha.public import ChatResult as ChatResult
 from hellen_harness.alpha.public import ContentBlock as ContentBlock
 from hellen_harness.alpha.public import ContextSettings as ContextSettings
 from hellen_harness.alpha.public import DescriptionSource as DescriptionSource
+from hellen_harness.alpha.public import (
+    DeterministicHashEmbeddingProvider as DeterministicHashEmbeddingProvider,
+)
 from hellen_harness.alpha.public import EchoModelProvider as EchoModelProvider
 from hellen_harness.alpha.public import EchoTool as EchoTool
+from hellen_harness.alpha.public import EmbeddingBatch as EmbeddingBatch
+from hellen_harness.alpha.public import EmbeddingError as EmbeddingError
+from hellen_harness.alpha.public import EmbeddingModelMismatchError as EmbeddingModelMismatchError
+from hellen_harness.alpha.public import EmbeddingModelSpec as EmbeddingModelSpec
+from hellen_harness.alpha.public import EmbeddingProvider as EmbeddingProvider
+from hellen_harness.alpha.public import (
+    EmbeddingProviderNotFoundError as EmbeddingProviderNotFoundError,
+)
+from hellen_harness.alpha.public import EmbeddingProviderRegistry as EmbeddingProviderRegistry
+from hellen_harness.alpha.public import EmbeddingProviderResolver as EmbeddingProviderResolver
+from hellen_harness.alpha.public import EmbeddingRegistry as EmbeddingRegistry
+from hellen_harness.alpha.public import EmbeddingRequest as EmbeddingRequest
+from hellen_harness.alpha.public import EmbeddingResolver as EmbeddingResolver
+from hellen_harness.alpha.public import EmbeddingResult as EmbeddingResult
+from hellen_harness.alpha.public import EmbeddingValidationError as EmbeddingValidationError
 from hellen_harness.alpha.public import ErrorCode as ErrorCode
 from hellen_harness.alpha.public import GrantAuditEvent as GrantAuditEvent
 from hellen_harness.alpha.public import GrantAuditEventType as GrantAuditEventType
 from hellen_harness.alpha.public import GrantScope as GrantScope
+from hellen_harness.alpha.public import HashEmbeddingProvider as HashEmbeddingProvider
+from hellen_harness.alpha.public import IEmbeddingProvider as IEmbeddingProvider
 from hellen_harness.alpha.public import ImageBackend as ImageBackend
 from hellen_harness.alpha.public import ImageBackendError as ImageBackendError
 from hellen_harness.alpha.public import IModelProvider as IModelProvider
@@ -110,9 +137,11 @@ from hellen_harness.alpha.public import blocks_to_data as blocks_to_data
 from hellen_harness.alpha.public import build_blocks as build_blocks
 from hellen_harness.alpha.public import deserialize_blocks as deserialize_blocks
 from hellen_harness.alpha.public import extract_tool_description as extract_tool_description
+from hellen_harness.alpha.public import get_embedding_provider as get_embedding_provider
 from hellen_harness.alpha.public import (
     normalize_tool_call_description as normalize_tool_call_description,
 )
+from hellen_harness.alpha.public import resolve_embedding_provider as resolve_embedding_provider
 from hellen_harness.alpha.public import (
     resolve_tool_step_description as resolve_tool_step_description,
 )
@@ -212,6 +241,31 @@ from hellen_harness.alpha.public.participant_invoke import (
 from hellen_harness.alpha.public.participant_invoke import ParticipantInvoker as ParticipantInvoker
 
 __all__ = [
+    "get_embedding_provider",
+    "DeterministicHashEmbeddingProvider",
+    "EmbeddingProvider",
+    "EmbeddingResolver",
+    "EmbeddingRegistry",
+    "DEFAULT_HASH_DIMENSION",
+    "DEFAULT_BATCH",
+    "DEFAULT_MAX_TOKENS",
+    "HASH_DIMENSION",
+    "HASH_MODEL_ID",
+    "HASH_MODEL_KEY",
+    "HASH_PROVIDER_ID",
+    "EmbeddingBatch",
+    "EmbeddingError",
+    "EmbeddingModelMismatchError",
+    "EmbeddingModelSpec",
+    "EmbeddingProviderNotFoundError",
+    "EmbeddingProviderRegistry",
+    "EmbeddingProviderResolver",
+    "EmbeddingRequest",
+    "EmbeddingResult",
+    "EmbeddingValidationError",
+    "HashEmbeddingProvider",
+    "IEmbeddingProvider",
+    "resolve_embedding_provider",
     "SESSION_ARCHIVE_AXES",
     "SESSION_ARCHIVE_TYPE",
     "SESSION_KIND_POLICIES",
