@@ -244,6 +244,14 @@ from hellen_harness.beta.public.sandbox import DEFAULT_SANDBOX_MODE as DEFAULT_S
 from hellen_harness.beta.public.sandbox import (
     DEFAULT_SECCOMP_DENY_SYSCALLS as DEFAULT_SECCOMP_DENY_SYSCALLS,
 )
+from hellen_harness.beta.public.sandbox import (
+    LANDLOCK_HELPER_INSIDE_PATH as LANDLOCK_HELPER_INSIDE_PATH,
+)
+from hellen_harness.beta.public.sandbox import LANDLOCK_HELPER_PATH as LANDLOCK_HELPER_PATH
+from hellen_harness.beta.public.sandbox import LANDLOCK_SYSCALL_NUMBERS as LANDLOCK_SYSCALL_NUMBERS
+from hellen_harness.beta.public.sandbox import (
+    LANDLOCK_WRITE_ONLY_ACCESS_FS as LANDLOCK_WRITE_ONLY_ACCESS_FS,
+)
 from hellen_harness.beta.public.sandbox import MAX_SANDBOX_STDIN_BYTES as MAX_SANDBOX_STDIN_BYTES
 from hellen_harness.beta.public.sandbox import MAX_STDIN_BYTES as MAX_STDIN_BYTES
 from hellen_harness.beta.public.sandbox import SCMP_ACT_ALLOW as SCMP_ACT_ALLOW
@@ -411,6 +419,10 @@ from hellen_harness.psi.contracts.alpha import WaitOutcome as WaitOutcome
 from hellen_harness.psi.contracts.alpha import WaitResult as WaitResult
 
 __all__ = [
+    "LANDLOCK_HELPER_PATH",
+    "LANDLOCK_HELPER_INSIDE_PATH",
+    "LANDLOCK_SYSCALL_NUMBERS",
+    "LANDLOCK_WRITE_ONLY_ACCESS_FS",
     "DEFAULT_MAX_STDIN_BYTES",
     "MAX_STDIN_BYTES",
     "MAX_SANDBOX_STDIN_BYTES",

@@ -86,6 +86,70 @@ DEFAULT_SECCOMP_DENY_SYSCALLS = (
     "perf_event_open",
     "userfaultfd",
 )
+
+#: Landlock helper script shipped with harness (bound read-only inside bwrap).
+LANDLOCK_HELPER_PATH = Path(__file__).resolve().with_name("landlock_helper.py")
+LANDLOCK_HELPER_INSIDE_PATH = "/run/hellen-landlock-helper.py"
+LANDLOCK_SYSCALL_NUMBERS = (444, 445, 446)
+LANDLOCK_CREATE_RULESET_SYSCALL = 444
+LANDLOCK_ADD_RULE_SYSCALL = 445
+LANDLOCK_RESTRICT_SELF_SYSCALL = 446
+LANDLOCK_RULE_PATH_BENEATH = 1
+LANDLOCK_ACCESS_FS_WRITE_FILE = 1 << 1
+LANDLOCK_ACCESS_FS_REMOVE_DIR = 1 << 4
+LANDLOCK_ACCESS_FS_REMOVE_FILE = 1 << 5
+LANDLOCK_ACCESS_FS_MAKE_CHAR = 1 << 6
+LANDLOCK_ACCESS_FS_MAKE_DIR = 1 << 7
+LANDLOCK_ACCESS_FS_MAKE_REG = 1 << 8
+LANDLOCK_ACCESS_FS_MAKE_SOCK = 1 << 9
+LANDLOCK_ACCESS_FS_MAKE_FIFO = 1 << 10
+LANDLOCK_ACCESS_FS_MAKE_BLOCK = 1 << 11
+LANDLOCK_ACCESS_FS_MAKE_SYM = 1 << 12
+LANDLOCK_ACCESS_FS_REFER = 1 << 13
+LANDLOCK_ACCESS_FS_TRUNCATE = 1 << 14
+LANDLOCK_WRITE_ONLY_ACCESS_FS = (
+    LANDLOCK_ACCESS_FS_WRITE_FILE
+    | LANDLOCK_ACCESS_FS_REMOVE_DIR
+    | LANDLOCK_ACCESS_FS_REMOVE_FILE
+    | LANDLOCK_ACCESS_FS_MAKE_CHAR
+    | LANDLOCK_ACCESS_FS_MAKE_DIR
+    | LANDLOCK_ACCESS_FS_MAKE_REG
+    | LANDLOCK_ACCESS_FS_MAKE_SOCK
+    | LANDLOCK_ACCESS_FS_MAKE_FIFO
+    | LANDLOCK_ACCESS_FS_MAKE_BLOCK
+    | LANDLOCK_ACCESS_FS_MAKE_SYM
+    | LANDLOCK_ACCESS_FS_REFER
+    | LANDLOCK_ACCESS_FS_TRUNCATE
+)
+
+
+class _LandlockUnavailableError(RuntimeError):
+    pass
+
+
+def _parse_landlock_policy(value: bool | str | None) -> str:
+    if value is None:
+        return "auto"
+    if isinstance(value, bool):
+        return "auto" if value else "off"
+    if isinstance(value, str):
+        normalized = value.strip().lower().replace("_", "-")
+        if normalized in {"auto", "on", "true", "warn", "warning"}:
+            return "auto"
+        if normalized in {
+            "required",
+            "require",
+            "strict",
+            "enforce",
+            "fail-closed",
+            "failclosed",
+        }:
+            return "required"
+        if normalized in {"off", "false", "disabled", "disable", "none"}:
+            return "off"
+    raise ValueError(f"invalid landlock policy {value!r}")
+
+
 _SANDBOX_MODE_ALIASES = {
     "read-only": SandboxMode.READ_ONLY,
     "readonly": SandboxMode.READ_ONLY,
@@ -779,7 +843,22 @@ _HARDENING_FLAG_NAMES = (
 
 
 class BwrapSandbox(SandboxBackend):
-    """Fail-closed bubblewrap backend (Linux)."""
+    """Fail-closed bubblewrap backend (Linux) with optional Landlock write-only layer.
+
+    Landlock mode is selected by ``landlock=`` ("auto"/True default, "off",
+    "required").  When enabled, a helper Python script is bound read-only
+    under /run and executed inside bwrap before the command: it restricts ONLY
+    write/remove/make/truncate/refer filesystem access (read/exec remain
+    unrestricted), allows such writes beneath the workspace root and /tmp, and
+    denies writes everywhere else.  Auto mode degrades with a warning when
+    python3/helper/Landlock/probe are unavailable; required fails closed; off
+    disables the layer.  Danger-full-access bypasses bwrap/Landlock; seccomp,
+    rlimits, stdin, modes and hardening flags are preserved.  Residual:
+    Landlock is write-confinement only (reads/exec/network are governed by
+    other layers), feature bits are masked to the kernel ABI, and bwrap mount
+    restrictions (e.g. /tmp when workspace is under /tmp) can deny writes
+    independently.
+    """
 
     def __init__(
         self,
@@ -808,6 +887,13 @@ class BwrapSandbox(SandboxBackend):
         seccomp_required: bool = False,
         require_seccomp: bool = False,
         seccomp_deny: Sequence[str] | None = None,
+        landlock: bool | str | None = None,
+        landlock_helper: str | Path | None = None,
+        landlock_python3: str | None = None,
+        python3: str | None = None,
+        landlock_checker: Callable[[], bool] | bool | None = None,
+        landlock_required: bool = False,
+        require_landlock: bool = False,
     ) -> None:
         if seccomp_lib is not None and libseccomp is not None:
             raise ValueError("pass seccomp_lib or libseccomp, not both")
@@ -864,6 +950,32 @@ class BwrapSandbox(SandboxBackend):
         self._seccomp_error: str | None = None
         self._seccomp_bindings: dict[str, Any] = {}
         self._seccomp_build_fds: list[int] = []
+        if landlock_python3 is not None and python3 is not None and landlock_python3 != python3:
+            raise ValueError("pass landlock_python3 or python3, not conflicting both")
+        if not isinstance(landlock_required, bool) or not isinstance(require_landlock, bool):
+            raise ValueError("landlock_required/require_landlock must be bool")
+        landlock_explicit = landlock is not None or landlock_required or require_landlock
+        mode_value = _parse_landlock_policy(landlock)
+        if (landlock_required or require_landlock) and mode_value == "off":
+            raise ValueError("landlock required conflicts with landlock=off")
+        if landlock_required or require_landlock:
+            mode_value = "required"
+        self._landlock_mode = mode_value
+        self._landlock_explicit = landlock_explicit
+        self._landlock_helper_path = (
+            Path(landlock_helper) if landlock_helper is not None else LANDLOCK_HELPER_PATH
+        )
+        self._landlock_python3_override = landlock_python3 or python3
+        self._landlock_checker = landlock_checker
+        self._landlock_checked = False
+        self._landlock_available = False
+        self._landlock_enabled = False
+        self._landlock_degraded = False
+        self._landlock_warnings: tuple[str, ...] = ()
+        self._landlock_error: str | None = None
+        self._landlock_abi_version: int | None = None
+        self._landlock_python3_path: str | None = None
+        self._landlock_allowed_write_paths: tuple[str, ...] = ()
 
     @property
     def name(self) -> str:
@@ -929,12 +1041,83 @@ class BwrapSandbox(SandboxBackend):
         }
 
     @property
+    def landlock_mode(self) -> str:
+        return self._landlock_mode
+
+    @property
+    def landlock_enabled(self) -> bool:
+        if self._landlock_mode == "off":
+            return False
+        if not self._landlock_checked:
+            with contextlib.suppress(Exception):
+                self._prepare_landlock_policy()
+        return self._landlock_enabled
+
+    @property
+    def landlock(self) -> bool:
+        return self.landlock_enabled
+
+    @property
+    def landlock_available(self) -> bool:
+        if self._landlock_mode != "off" and not self._landlock_checked:
+            with contextlib.suppress(Exception):
+                self._prepare_landlock_policy()
+        return self._landlock_available
+
+    @property
+    def landlock_degraded(self) -> bool:
+        return self._landlock_degraded
+
+    @property
+    def landlock_error(self) -> str | None:
+        return self._landlock_error
+
+    @property
+    def landlock_warnings(self) -> tuple[str, ...]:
+        return self._landlock_warnings
+
+    @property
+    def landlock_abi_version(self) -> int | None:
+        return self._landlock_abi_version
+
+    @property
+    def landlock_python3_path(self) -> str | None:
+        return self._landlock_python3_path
+
+    @property
+    def landlock_helper_path(self) -> Path:
+        return self._landlock_helper_path
+
+    @property
+    def landlock_metadata(self) -> dict[str, Any]:
+        if self._landlock_mode != "off" and not self._landlock_checked:
+            with contextlib.suppress(Exception):
+                self._prepare_landlock_policy()
+        return {
+            "mode": self._landlock_mode,
+            "available": self._landlock_available,
+            "enabled": self._landlock_enabled,
+            "degraded": self._landlock_degraded,
+            "warnings": list(self._landlock_warnings),
+            "error": self._landlock_error,
+            "abi_version": self._landlock_abi_version,
+            "python3": self._landlock_python3_path,
+            "helper": str(self._landlock_helper_path),
+            "helper_inside": LANDLOCK_HELPER_INSIDE_PATH,
+            "allowed_write_paths": list(self._landlock_allowed_write_paths),
+            "handled_access_fs": LANDLOCK_WRITE_ONLY_ACCESS_FS,
+            "syscalls": list(LANDLOCK_SYSCALL_NUMBERS),
+        }
+
+    @property
     def hardening_metadata(self) -> dict[str, Any]:
         return {
             "cap_drop": self._selected_hardening.cap_drop,
             "user_ns": self._selected_hardening.user_ns,
-            "warnings": list(self._hardening_warnings),
+            "warnings": list(self.hardening_warnings),
             "seccomp": dict(self.seccomp_metadata),
+            "landlock": dict(self.landlock_metadata),
+            "landlock_warnings": list(self._landlock_warnings),
         }
 
     def _add_seccomp_warning(self, message: str) -> None:
@@ -1113,6 +1296,121 @@ class BwrapSandbox(SandboxBackend):
         with contextlib.suppress(Exception):
             self._release_build_seccomp_fds()
 
+    def _add_landlock_warning(self, message: str) -> None:
+        if message not in self._landlock_warnings:
+            self._landlock_warnings = (*self._landlock_warnings, message)
+
+    def _resolve_landlock_python3(self) -> str | None:
+        candidate = self._landlock_python3_override or self._which_path("python3")
+        if candidate is None:
+            return None
+        path = Path(candidate).expanduser()
+        try:
+            absolute = path.resolve(strict=False)
+        except OSError:
+            absolute = path.absolute()
+        masked = False
+        if self._hide_home:
+            for hidden in (Path("/home"), Path("/root")):
+                if absolute == hidden or hidden in absolute.parents:
+                    masked = True
+                    break
+        if masked:
+            for fallback in ("/usr/bin/python3", "/usr/local/bin/python3", "/bin/python3"):
+                fallback_path = Path(fallback)
+                if fallback_path.is_file() and os.access(fallback_path, os.X_OK):
+                    return fallback
+            return None
+        if not absolute.is_file() or not os.access(absolute, os.X_OK):
+            return None
+        return str(path)
+
+    def _prepare_landlock_policy(self) -> bool:
+        if self._landlock_mode == "off":
+            self._landlock_available = False
+            self._landlock_enabled = False
+            self._landlock_degraded = False
+            self._landlock_checked = True
+            return False
+        if self._landlock_checked:
+            if self._landlock_enabled:
+                return True
+            if self._landlock_mode == "required":
+                raise SandboxUnavailableError(
+                    f"landlock required but unavailable: "
+                    f"{self._landlock_error or 'landlock is unavailable'}"
+                )
+            return False
+        self._landlock_checked = True
+        try:
+            python3 = self._resolve_landlock_python3()
+            if python3 is None:
+                raise _LandlockUnavailableError("python3 is unavailable")
+            if not self._landlock_helper_path.is_file():
+                raise _LandlockUnavailableError(
+                    f"landlock helper script not found: {self._landlock_helper_path}"
+                )
+            abi_version: int | None = None
+            checker = self._landlock_checker
+            if checker is not None:
+                ok = bool(checker() if callable(checker) else checker)
+                if not ok:
+                    raise _LandlockUnavailableError("landlock checker returned false")
+            else:
+                try:
+                    completed = subprocess.run(  # noqa: S603 - internal helper probe
+                        [python3, str(self._landlock_helper_path), "--check"],
+                        capture_output=True,
+                        timeout=2.0,
+                        check=False,
+                        start_new_session=True,
+                        env=minimal_sandbox_env(),
+                    )
+                except (OSError, subprocess.TimeoutExpired) as error:
+                    raise _LandlockUnavailableError(
+                        f"landlock helper probe failed: {error}"
+                    ) from error
+                if completed.returncode != 0:
+                    detail = (
+                        completed.stderr.decode("utf-8", "replace").strip()
+                        or completed.stdout.decode("utf-8", "replace").strip()
+                    )
+                    raise _LandlockUnavailableError(
+                        "landlock helper probe failed" + (f": {detail[-200:]}" if detail else "")
+                    )
+                match = re.search(
+                    r"landlock-abi=(\d+)",
+                    completed.stdout.decode("utf-8", "replace"),
+                )
+                if match is not None:
+                    abi_version = int(match.group(1))
+            self._landlock_python3_path = python3
+            self._landlock_abi_version = abi_version
+            self._landlock_available = True
+            self._landlock_enabled = True
+            self._landlock_degraded = False
+            self._landlock_error = None
+            return True
+        except Exception as error:  # noqa: BLE001 - fallback metadata
+            self._landlock_available = False
+            self._landlock_enabled = False
+            self._landlock_degraded = True
+            self._landlock_error = str(error)
+            self._add_landlock_warning(f"hardening fallback: landlock unavailable ({error})")
+            if self._landlock_mode == "required":
+                raise SandboxUnavailableError(
+                    f"landlock required but unavailable: {error}"
+                ) from error
+            return False
+
+    def _degrade_landlock(self, error: str) -> None:
+        self._landlock_enabled = False
+        self._landlock_degraded = True
+        self._landlock_error = error
+        self._add_landlock_warning(f"hardening fallback: landlock probe failed ({error})")
+        if self._landlock_mode == "required":
+            raise SandboxUnavailableError(f"landlock required but failed inside probe: {error}")
+
     def _effective_mode(self, request: SandboxCommand) -> SandboxMode:
         if request.mode is None:
             return self._mode
@@ -1147,7 +1445,12 @@ class BwrapSandbox(SandboxBackend):
 
     @property
     def hardening_warnings(self) -> tuple[str, ...]:
-        return self._hardening_warnings
+        warnings = list(self._hardening_warnings)
+        if self._landlock_explicit:
+            for warning in self._landlock_warnings:
+                if warning not in warnings:
+                    warnings.append(warning)
+        return tuple(warnings)
 
     @property
     def selected_hardening_args(self) -> tuple[str, ...]:
@@ -1195,9 +1498,32 @@ class BwrapSandbox(SandboxBackend):
             argv.append("--unshare-net")
         if self._hide_home:
             argv.extend(["--tmpfs", "/home", "--tmpfs", "/root"])
+        landlock_active = self._landlock_enabled and self._landlock_python3_path is not None
+        if landlock_active:
+            argv.extend(
+                [
+                    "--tmpfs",
+                    "/run",
+                    "--ro-bind",
+                    str(self._landlock_helper_path),
+                    LANDLOCK_HELPER_INSIDE_PATH,
+                ]
+            )
         if seccomp_fd is not None:
             argv.extend(["--seccomp", str(seccomp_fd)])
-        argv.extend(["--", "/bin/true"])
+        if landlock_active:
+            argv.extend(
+                [
+                    "--",
+                    self._landlock_python3_path or "python3",
+                    LANDLOCK_HELPER_INSIDE_PATH,
+                    "--probe",
+                    "--",
+                    "/bin/true",
+                ]
+            )
+        else:
+            argv.extend(["--", "/bin/true"])
         return argv
 
     def _probe_command(self, bwrap: str) -> list[str]:
@@ -1361,6 +1687,11 @@ class BwrapSandbox(SandboxBackend):
                 return False
             return True
         try:
+            self._prepare_landlock_policy()
+        except Exception as landlock_error:  # noqa: BLE001 - required landlock fails closed
+            self.last_probe_error = str(landlock_error)
+            return False
+        try:
             self._prepare_seccomp_policy()
         except Exception as seccomp_error:  # noqa: BLE001 - required seccomp fails closed
             self.last_probe_error = str(seccomp_error)
@@ -1393,24 +1724,44 @@ class BwrapSandbox(SandboxBackend):
             self._selected_hardening = _DEFAULT_HARDENING
             return True
         candidates = self._hardening_candidates(path)
-        failures: list[str] = []
-        for hardening in candidates:
-            ok, error = self._probe_variant_once(path, hardening)
-            if ok:
-                self._selected_hardening = hardening
-                self._hardening_warnings = (
-                    *self._harness_warnings(hardening),
-                    *self._seccomp_warnings,
+
+        def run_candidates() -> tuple[bool, list[str]]:
+            failures: list[str] = []
+            for hardening in candidates:
+                ok, error = self._probe_variant_once(path, hardening)
+                if ok:
+                    self._selected_hardening = hardening
+                    self._hardening_warnings = (
+                        *self._harness_warnings(hardening),
+                        *self._seccomp_warnings,
+                    )
+                    return True, failures
+                label = (
+                    f"cap-drop={'on' if hardening.cap_drop else 'off'},userns={hardening.user_ns}"
                 )
-                return True
-            label = f"cap-drop={'on' if hardening.cap_drop else 'off'},userns={hardening.user_ns}"
-            failures.append(f"{label}: {error or 'probe failed'}")
-        detail = " | ".join(failures[-3:])
-        self.last_probe_error = (
-            "sandbox probe failed for hardening variants "
-            f"({', '.join(_HARDENING_FLAG_NAMES)}): {detail}"
-        )
-        return False
+                failures.append(f"{label}: {error or 'probe failed'}")
+            return False, failures
+
+        ok, failures = run_candidates()
+        if not ok and self._landlock_enabled:
+            try:
+                self._degrade_landlock("landlock helper probe failed inside bwrap")
+            except SandboxUnavailableError as error:
+                self.last_probe_error = str(error)
+                return False
+            if self._landlock_mode == "auto":
+                ok, failures = run_candidates()
+        if not ok:
+            detail = " | ".join(failures[-3:])
+            if self._landlock_enabled and self._landlock_mode == "required":
+                self.last_probe_error = f"landlock required probe failed: {detail}"
+            else:
+                self.last_probe_error = (
+                    "sandbox probe failed for hardening variants "
+                    f"({', '.join(_HARDENING_FLAG_NAMES)}): {detail}"
+                )
+            return False
+        return True
 
     is_ready = probe
 
@@ -1424,6 +1775,7 @@ class BwrapSandbox(SandboxBackend):
         self._require_danger_allowed(mode)
         if mode is SandboxMode.DANGER_FULL_ACCESS:
             return self._build_command_with_fd(request, None)
+        self._prepare_landlock_policy()
         seccomp_fd = self._new_seccomp_fd()
         if seccomp_fd is not None:
             self._seccomp_build_fds.append(seccomp_fd)
@@ -1460,6 +1812,7 @@ class BwrapSandbox(SandboxBackend):
                 "-c",
                 request.command,
             ]
+        self._prepare_landlock_policy()
         bwrap = self._which_path(self._executable)
         if bwrap is None:
             raise SandboxUnavailableError(f"sandbox executable {self._executable!r} not found")
@@ -1497,19 +1850,57 @@ class BwrapSandbox(SandboxBackend):
         else:
             argv.extend(["--bind", str(root), str(root)])
         argv.extend(["--chdir", str(cwd)])
+        landlock_active = self._landlock_enabled and self._landlock_python3_path is not None
+        if landlock_active:
+            allowed_write_paths = [str(root)]
+            if str(Path("/tmp")) not in allowed_write_paths:
+                allowed_write_paths.append("/tmp")
+            self._landlock_allowed_write_paths = tuple(allowed_write_paths)
+            argv.extend(
+                [
+                    "--tmpfs",
+                    "/run",
+                    "--ro-bind",
+                    str(self._landlock_helper_path),
+                    LANDLOCK_HELPER_INSIDE_PATH,
+                ]
+            )
         if seccomp_fd is not None:
             argv.extend(["--seccomp", str(seccomp_fd)])
-        argv.extend(
-            [
-                "--",
+        if landlock_active:
+            python3 = self._landlock_python3_path
+            if python3 is None:
+                raise SandboxUnavailableError("landlock python3 path is unavailable")
+            wrapped: list[str] = [
                 *rlimit_prefix,
-                bash,
-                "--noprofile",
-                "--norc",
-                "-c",
-                request.command,
+                python3,
+                LANDLOCK_HELPER_INSIDE_PATH,
             ]
-        )
+            for path in self._landlock_allowed_write_paths:
+                wrapped.extend(["--write-path", path])
+            wrapped.extend(
+                [
+                    "--",
+                    bash,
+                    "--noprofile",
+                    "--norc",
+                    "-c",
+                    request.command,
+                ]
+            )
+            argv.extend(["--", *wrapped])
+        else:
+            argv.extend(
+                [
+                    "--",
+                    *rlimit_prefix,
+                    bash,
+                    "--noprofile",
+                    "--norc",
+                    "-c",
+                    request.command,
+                ]
+            )
         return argv
 
     @property
@@ -1687,6 +2078,10 @@ SandboxUnavailable = SandboxUnavailableError
 
 
 __all__ = [
+    "LANDLOCK_HELPER_PATH",
+    "LANDLOCK_HELPER_INSIDE_PATH",
+    "LANDLOCK_SYSCALL_NUMBERS",
+    "LANDLOCK_WRITE_ONLY_ACCESS_FS",
     "DEFAULT_MAX_OUTPUT_BYTES",
     "DEFAULT_SECCOMP_DENY_SYSCALLS",
     "DEFAULT_MAX_STDIN_BYTES",
