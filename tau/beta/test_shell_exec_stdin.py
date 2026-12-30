@@ -154,7 +154,7 @@ def test_sandbox_stdin_validation_types_and_cap() -> None:
         replace(ok, stdin=exactly + "a")
 
 
-def test_shell_exec_schema_and_job_start_no_persistent_stdin(tmp_path: Path) -> None:
+def test_shell_exec_schema_and_job_start_optional_stdin(tmp_path: Path) -> None:
     schema = ShellExecTool.manifest.specs[0].input_schema
     props = schema["properties"]
     assert "stdin" in props
@@ -164,7 +164,10 @@ def test_shell_exec_schema_and_job_start_no_persistent_stdin(tmp_path: Path) -> 
 
     job_spec = next(spec for spec in ShellJobsTool.manifest.specs if spec.name == "shell.job_start")
     job_schema = job_spec.input_schema
-    assert "stdin" not in job_schema["properties"]
+    assert "stdin" in job_schema["properties"]
+    assert job_schema["properties"]["stdin"]["type"] == "string"
+    assert job_schema["properties"]["stdin"]["maxLength"] == MAX_STDIN_BYTES
+    assert "stdin" not in job_schema["required"]
     assert job_schema["additionalProperties"] is False
 
 

@@ -19,6 +19,7 @@ from hellen_harness.beta.public.sandbox import (
     DEFAULT_MAX_OUTPUT_BYTES,
     DEFAULT_RLIMITS,
     DEFAULT_SANDBOX_TIMEOUT_S,
+    MAX_STDIN_BYTES,
     BwrapSandbox,
     SandboxBackend,
     SandboxCommand,
@@ -31,6 +32,7 @@ from hellen_harness.beta.public.sandbox import (
     metadata_allows_danger_full_access,
     minimal_sandbox_env,
     resolve_sandbox_mode,
+    validate_sandbox_stdin,
 )
 from hellen_harness.psi.contracts.alpha import (
     DynOwner,
@@ -184,6 +186,7 @@ class ShellJob:
     created_at: datetime = datetime.min.replace(tzinfo=UTC)
     started_at: datetime | None = None
     finished_at: datetime | None = None
+    has_stdin: bool = False
 
     def __post_init__(self) -> None:
         if not str(self.id).strip():
@@ -219,6 +222,7 @@ class ShellJob:
             "created_at": self.created_at.isoformat(),
             "started_at": (self.started_at.isoformat() if self.started_at is not None else None),
             "finished_at": (self.finished_at.isoformat() if self.finished_at is not None else None),
+            "has_stdin": self.has_stdin,
         }
 
 
@@ -244,6 +248,7 @@ class _JobEntry:
     error: str | None = None
     error_code: str | None = None
     finished_at: datetime | None = None
+    has_stdin: bool = False
     task: asyncio.Task[None] | None = None
 
     def snapshot(self) -> ShellJob:
@@ -267,6 +272,7 @@ class _JobEntry:
             created_at=self.created_at,
             started_at=self.started_at,
             finished_at=self.finished_at,
+            has_stdin=self.has_stdin,
         )
 
     def append_output(self, stream_name: str, text: str) -> None:
@@ -541,9 +547,14 @@ class JobManager:
         max_output_bytes: int | None = None,
         mode: SandboxMode | str | None = None,
         sandbox_mode: SandboxMode | str | None = None,
+        stdin: str | None = None,
     ) -> ShellJob:
         if not isinstance(command, str) or not command.strip():
             raise ValueError("shell.job_start requires non-empty command")
+        try:
+            validated_stdin = validate_sandbox_stdin(stdin)
+        except ValueError as error:
+            raise ValueError(f"shell.job_start {error}") from error
         if (
             mode is not None
             and sandbox_mode is not None
@@ -613,6 +624,7 @@ class JobManager:
             max_output_bytes=effective_max_bytes,
             mode=resolved_mode,
             rlimits=self._rlimits,
+            stdin=validated_stdin,
         )
         entry = _JobEntry(
             id=job_id,
@@ -626,6 +638,7 @@ class JobManager:
             sandbox_mode=resolved_mode,
             created_at=now,
             started_at=now,
+            has_stdin=validated_stdin is not None,
         )
         self._jobs[job_id] = entry
         entry.task = asyncio.create_task(self._run_job(entry, sandbox, request))
@@ -843,6 +856,16 @@ def _parse_job_max_output(
     return _validate_positive_int(raw, what="shell.job_start max_output_bytes")
 
 
+def _parse_job_stdin(arguments: Mapping[str, Any]) -> str | None:
+    raw = arguments.get("stdin")
+    if raw is None:
+        return None
+    try:
+        return validate_sandbox_stdin(raw)
+    except ValueError as error:
+        raise ValueError(f"shell.job_start {error}") from error
+
+
 def _parse_job_id(arguments: Mapping[str, Any]) -> str:
     raw = arguments.get("job_id", arguments.get("id"))
     if not isinstance(raw, str) or not raw.strip():
@@ -863,6 +886,11 @@ def _build_jobs_manifest() -> ToolManifest:
             "timeout": {"type": "number", "minimum": 0.01},
             "timeout_s": {"type": "number", "minimum": 0.01},
             "max_output_bytes": {"type": "integer", "minimum": 1},
+            "stdin": {
+                "type": "string",
+                "maxLength": MAX_STDIN_BYTES,
+                "description": "Optional UTF-8 stdin string (max 1 MiB)",
+            },
             "sandbox_permissions": {
                 "type": "string",
                 "enum": ["read-only", "workspace-write", "danger-full-access"],
@@ -1070,6 +1098,7 @@ class ShellJobsTool:
                     arguments,
                     self._manager._default_max_output_bytes,  # noqa: SLF001
                 )
+                stdin = _parse_job_stdin(arguments)
                 mode = resolve_sandbox_mode(
                     default=self._manager.mode,
                     arguments=arguments,
@@ -1085,6 +1114,7 @@ class ShellJobsTool:
                     timeout_s=timeout_s,
                     max_output_bytes=max_output_bytes,
                     mode=mode,
+                    stdin=stdin,
                 )
                 return ToolResult(
                     call_id=call.id,
