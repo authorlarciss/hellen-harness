@@ -187,6 +187,7 @@ class ShellJob:
     started_at: datetime | None = None
     finished_at: datetime | None = None
     has_stdin: bool = False
+    stdin_open: bool = False
 
     def __post_init__(self) -> None:
         if not str(self.id).strip():
@@ -199,6 +200,10 @@ class ShellJob:
             object.__setattr__(self, "owner", DynOwner.coerce(self.owner))
         if not isinstance(self.sandbox_mode, SandboxMode):
             object.__setattr__(self, "sandbox_mode", coerce_sandbox_mode(self.sandbox_mode))
+        if not isinstance(self.has_stdin, bool):
+            raise ValueError("shell job has_stdin must be a boolean")
+        if not isinstance(self.stdin_open, bool):
+            raise ValueError("shell job stdin_open must be a boolean")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -223,6 +228,7 @@ class ShellJob:
             "started_at": (self.started_at.isoformat() if self.started_at is not None else None),
             "finished_at": (self.finished_at.isoformat() if self.finished_at is not None else None),
             "has_stdin": self.has_stdin,
+            "stdin_open": self.stdin_open,
         }
 
 
@@ -249,6 +255,8 @@ class _JobEntry:
     error_code: str | None = None
     finished_at: datetime | None = None
     has_stdin: bool = False
+    stdin_open: bool = False
+    stdin_queue: asyncio.Queue[str | None] | None = None
     task: asyncio.Task[None] | None = None
 
     def snapshot(self) -> ShellJob:
@@ -273,6 +281,7 @@ class _JobEntry:
             started_at=self.started_at,
             finished_at=self.finished_at,
             has_stdin=self.has_stdin,
+            stdin_open=self.stdin_open,
         )
 
     def append_output(self, stream_name: str, text: str) -> None:
@@ -548,6 +557,8 @@ class JobManager:
         mode: SandboxMode | str | None = None,
         sandbox_mode: SandboxMode | str | None = None,
         stdin: str | None = None,
+        interactive_stdin: bool = False,
+        stdin_open: bool | None = None,
     ) -> ShellJob:
         if not isinstance(command, str) or not command.strip():
             raise ValueError("shell.job_start requires non-empty command")
@@ -555,6 +566,18 @@ class JobManager:
             validated_stdin = validate_sandbox_stdin(stdin)
         except ValueError as error:
             raise ValueError(f"shell.job_start {error}") from error
+        if not isinstance(interactive_stdin, bool):
+            raise ValueError("shell.job_start interactive_stdin must be bool")
+        if stdin_open is not None and not isinstance(stdin_open, bool):
+            raise ValueError("shell.job_start stdin_open must be bool")
+        if stdin_open is not None:
+            if interactive_stdin is not False and interactive_stdin != stdin_open:
+                raise ValueError("shell.job_start interactive_stdin and stdin_open conflict")
+            interactive = stdin_open
+        else:
+            interactive = interactive_stdin
+        if interactive and validated_stdin is not None:
+            raise ValueError("shell.job_start interactive stdin conflicts with one-shot stdin")
         if (
             mode is not None
             and sandbox_mode is not None
@@ -615,6 +638,7 @@ class JobManager:
             raise ValueError("shell job capacity exhausted")
         now = self._clock()
         job_id = f"job_{uuid4().hex}"
+        stdin_queue: asyncio.Queue[str | None] | None = asyncio.Queue() if interactive else None
         request = SandboxCommand(
             command=command,
             cwd=resolved_cwd,
@@ -624,7 +648,7 @@ class JobManager:
             max_output_bytes=effective_max_bytes,
             mode=resolved_mode,
             rlimits=self._rlimits,
-            stdin=validated_stdin,
+            stdin=None if interactive else validated_stdin,
         )
         entry = _JobEntry(
             id=job_id,
@@ -638,7 +662,9 @@ class JobManager:
             sandbox_mode=resolved_mode,
             created_at=now,
             started_at=now,
-            has_stdin=validated_stdin is not None,
+            has_stdin=interactive or validated_stdin is not None,
+            stdin_open=interactive,
+            stdin_queue=stdin_queue,
         )
         self._jobs[job_id] = entry
         entry.task = asyncio.create_task(self._run_job(entry, sandbox, request))
@@ -650,14 +676,38 @@ class JobManager:
         request: SandboxCommand,
         *,
         on_output: Callable[[str, str], None],
+        stdin_queue: asyncio.Queue[str | None] | None = None,
     ) -> SandboxResult:
         if bool(getattr(sandbox, "supports_job_streaming", False)):
             method = getattr(sandbox, "run_stream", None)
             if callable(method):
-                raw = method(request, on_output=on_output)
+                if stdin_queue is not None:
+                    parameters: Mapping[str, inspect.Parameter]
+                    try:
+                        parameters = inspect.signature(method).parameters
+                    except (TypeError, ValueError):
+                        parameters = {}
+                    accepts = "stdin_queue" in parameters or any(
+                        item.kind is inspect.Parameter.VAR_KEYWORD for item in parameters.values()
+                    )
+                    if not accepts:
+                        raise SandboxUnavailableError(
+                            "sandbox backend does not support interactive stdin streaming"
+                        )
+                    raw = method(
+                        request,
+                        on_output=on_output,
+                        stdin_queue=stdin_queue,
+                    )
+                else:
+                    raw = method(request, on_output=on_output)
                 if inspect.isawaitable(raw):
                     raw = await raw
                 return _normalize_result(raw)
+        if stdin_queue is not None:
+            raise SandboxUnavailableError(
+                "sandbox backend does not support interactive stdin streaming"
+            )
         run = getattr(sandbox, "run", None)
         if not callable(run):
             run = getattr(sandbox, "execute", None)
@@ -675,11 +725,23 @@ class JobManager:
         request: SandboxCommand,
     ) -> None:
         try:
+            await self._run_job_inner(entry, sandbox, request)
+        finally:
+            entry.stdin_open = False
+
+    async def _run_job_inner(
+        self,
+        entry: _JobEntry,
+        sandbox: SandboxBackend,
+        request: SandboxCommand,
+    ) -> None:
+        try:
             result = await asyncio.wait_for(
                 self._invoke_sandbox(
                     sandbox,
                     request,
                     on_output=entry.append_output,
+                    stdin_queue=entry.stdin_queue,
                 ),
                 timeout=entry.timeout_s,
             )
@@ -767,6 +829,110 @@ class JobManager:
             entry.error = f"shell job exited with code {result.exit_code}"
             entry.error_code = "nonzero_exit"
         entry.finished_at = self._clock()
+
+    async def input(
+        self,
+        *args: Any,
+        job_id: str | None = None,
+        data: str | None = None,
+        eof: bool = False,
+        session_id: SessionId | str | None = None,
+        owner: DynOwner | str | None = None,
+        session: SessionId | str | None = None,
+    ) -> ShellJob | None:
+        """Send UTF-8 data chunk and/or EOF to a running interactive job.
+
+        Accepts ``input(session_id, owner, job_id, data, eof=False)`` (matching
+        other JobManager methods) as well as keyword/``(job_id, data)`` forms.
+        """
+        if session is not None and session_id is None:
+            session_id = session
+        if len(args) >= 3:
+            if job_id is None:
+                first_text = str(args[0])
+                third_text = str(args[2])
+                second_text = str(args[1])
+                second_owner_like = second_text == "shared" or second_text.startswith(
+                    "participant:"
+                )
+                third_owner_like = third_text == "shared" or third_text.startswith("participant:")
+                first_is_job = first_text.startswith("job_") or first_text in self._jobs
+                third_is_job = third_text.startswith("job_") or third_text in self._jobs
+                alt_layout = (first_is_job and not third_is_job) or (
+                    not second_owner_like and third_owner_like
+                )
+                if alt_layout:
+                    # (job_id, data, owner, session?) compatibility form.
+                    job_id = first_text
+                    if data is None:
+                        data = args[1]
+                    if owner is None:
+                        owner = args[2]
+                    if len(args) >= 4 and session_id is None:
+                        session_id = str(args[3])
+                else:
+                    if session_id is None:
+                        session_id = first_text
+                    if owner is None:
+                        owner = args[1]
+                    job_id = third_text
+                    if len(args) >= 4 and data is None:
+                        data = args[3]
+            elif len(args) == 1 and data is None:
+                data = args[0]
+        elif len(args) == 2:
+            if job_id is None:
+                job_id = str(args[0])
+                if data is None:
+                    data = args[1]
+        elif len(args) == 1:
+            if job_id is None:
+                job_id = str(args[0])
+            elif data is None:
+                data = args[0]
+        if job_id is None or not str(job_id).strip():
+            raise ValueError("shell.job_input requires non-empty job_id")
+        if not isinstance(eof, bool):
+            raise ValueError("shell.job_input eof must be a boolean")
+        if data is None:
+            data = ""
+        try:
+            validated_data = validate_sandbox_stdin(data)
+        except ValueError as error:
+            raise ValueError(f"shell.job_input {error}") from error
+        assert validated_data is not None
+        self._prune_locked()
+        entry = self._jobs.get(str(job_id))
+        if entry is None:
+            return None
+        if session_id is not None or owner is not None:
+            resolved_session, resolved_owner = self._visible(
+                "default" if session_id is None else session_id,
+                owner if owner is not None else DynOwner.SHARED,
+            )
+            if entry.session_id != resolved_session or entry.owner != resolved_owner:
+                return None
+        if entry.status is not ShellJobStatus.RUNNING:
+            raise ValueError(f"shell job {job_id!r} is not running (status={entry.status.value})")
+        if entry.stdin_queue is None or not entry.stdin_open:
+            raise ValueError(f"shell job {job_id!r} stdin is not open")
+        if validated_data:
+            entry.stdin_queue.put_nowait(validated_data)
+        if eof:
+            entry.stdin_queue.put_nowait(None)
+            entry.stdin_open = False
+        return entry.snapshot()
+
+    async def finish_stdin(
+        self,
+        session_id: SessionId | str,
+        owner: DynOwner | str,
+        job_id: str,
+    ) -> ShellJob | None:
+        return await self.input(session_id, owner, job_id, "", eof=True)
+
+    write_stdin = input
+    send_stdin = input
 
     async def kill(
         self,
@@ -866,6 +1032,40 @@ def _parse_job_stdin(arguments: Mapping[str, Any]) -> str | None:
         raise ValueError(f"shell.job_start {error}") from error
 
 
+def _parse_job_interactive_flags(arguments: Mapping[str, Any]) -> bool:
+    raw_interactive = arguments.get("interactive_stdin")
+    raw_stdin_open = arguments.get("stdin_open")
+    for key, value in (
+        ("interactive_stdin", raw_interactive),
+        ("stdin_open", raw_stdin_open),
+    ):
+        if value is not None and not isinstance(value, bool):
+            raise ValueError(f"shell.job_start {key} must be a boolean")
+    if (
+        raw_interactive is not None
+        and raw_stdin_open is not None
+        and raw_interactive != raw_stdin_open
+    ):
+        raise ValueError("shell.job_start interactive_stdin and stdin_open conflict")
+    if raw_stdin_open is not None:
+        return bool(raw_stdin_open)
+    return bool(raw_interactive)
+
+
+def _parse_job_input_data(arguments: Mapping[str, Any]) -> str:
+    raw = arguments.get("data", "")
+    if raw is None:
+        raw = ""
+    if not isinstance(raw, str):
+        raise ValueError("shell.job_input data must be a UTF-8 string")
+    try:
+        validated = validate_sandbox_stdin(raw)
+    except ValueError as error:
+        raise ValueError(f"shell.job_input {error}") from error
+    assert validated is not None
+    return validated
+
+
 def _parse_job_id(arguments: Mapping[str, Any]) -> str:
     raw = arguments.get("job_id", arguments.get("id"))
     if not isinstance(raw, str) or not raw.strip():
@@ -891,6 +1091,14 @@ def _build_jobs_manifest() -> ToolManifest:
                 "maxLength": MAX_STDIN_BYTES,
                 "description": "Optional UTF-8 stdin string (max 1 MiB)",
             },
+            "interactive_stdin": {
+                "type": "boolean",
+                "description": "Keep stdin open for shell.job_input chunks until EOF",
+            },
+            "stdin_open": {
+                "type": "boolean",
+                "description": "Alias for interactive_stdin",
+            },
             "sandbox_permissions": {
                 "type": "string",
                 "enum": ["read-only", "workspace-write", "danger-full-access"],
@@ -911,6 +1119,23 @@ def _build_jobs_manifest() -> ToolManifest:
     job_id_schema = {
         "type": "object",
         "properties": {"job_id": {"type": "string", "minLength": 1}},
+        "required": ["job_id"],
+        "additionalProperties": False,
+    }
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "job_id": {"type": "string", "minLength": 1},
+            "data": {
+                "type": "string",
+                "maxLength": MAX_STDIN_BYTES,
+                "description": "Optional UTF-8 stdin chunk (max 1 MiB)",
+            },
+            "eof": {
+                "type": "boolean",
+                "description": "Close stdin after optional data chunk",
+            },
+        },
         "required": ["job_id"],
         "additionalProperties": False,
     }
@@ -952,6 +1177,14 @@ def _build_jobs_manifest() -> ToolManifest:
                 name="shell.job_status",
                 description="Get background shell job status",
                 input_schema=job_id_schema,
+                risk=ToolRisk.EXECUTE,
+                requires_approval=True,
+                scopes=("shell.jobs",),
+            ),
+            ToolSpec(
+                name="shell.job_input",
+                description="Send UTF-8 stdin chunk or EOF to an interactive shell job",
+                input_schema=input_schema,
                 risk=ToolRisk.EXECUTE,
                 requires_approval=True,
                 scopes=("shell.jobs",),
@@ -1099,6 +1332,7 @@ class ShellJobsTool:
                     self._manager._default_max_output_bytes,  # noqa: SLF001
                 )
                 stdin = _parse_job_stdin(arguments)
+                interactive_stdin = _parse_job_interactive_flags(arguments)
                 mode = resolve_sandbox_mode(
                     default=self._manager.mode,
                     arguments=arguments,
@@ -1115,12 +1349,38 @@ class ShellJobsTool:
                     max_output_bytes=max_output_bytes,
                     mode=mode,
                     stdin=stdin,
+                    interactive_stdin=interactive_stdin,
                 )
                 return ToolResult(
                     call_id=call.id,
                     name=call.name,
                     ok=True,
                     output=started_job.to_dict(),
+                )
+            if call.name == "shell.job_input":
+                job_id = _parse_job_id(arguments)
+                data = _parse_job_input_data(arguments)
+                raw_eof = arguments.get("eof", False)
+                if not isinstance(raw_eof, bool):
+                    raise ValueError("shell.job_input eof must be a boolean")
+                updated_job = await self._manager.input(
+                    session_id,
+                    owner,
+                    job_id,
+                    data,
+                    eof=raw_eof,
+                )
+                if updated_job is None:
+                    return self._error(
+                        call,
+                        message=f"shell job {job_id!r} not found",
+                        error_code="not_found",
+                    )
+                return ToolResult(
+                    call_id=call.id,
+                    name=call.name,
+                    ok=True,
+                    output=updated_job.to_dict(),
                 )
             if call.name == "shell.job_status":
                 job_id = _parse_job_id(arguments)

@@ -716,6 +716,53 @@ async def _feed_stdin(
             await stream.wait_closed()
 
 
+async def _feed_stdin_queue(
+    stream: asyncio.StreamWriter | None,
+    queue: asyncio.Queue[str | None],
+    errors: list[BaseException] | None = None,
+) -> None:
+    if stream is None:
+        return
+    try:
+        while True:
+            item = await queue.get()
+            if item is None:
+                break
+            try:
+                validated = validate_sandbox_stdin(item)
+            except Exception as error:  # noqa: BLE001 - fail closed to caller
+                if errors is not None:
+                    errors.append(error)
+                break
+            if validated is None:
+                continue
+            data = validated.encode("utf-8")
+            for offset in range(0, len(data), 65536):
+                stream.write(data[offset : offset + 65536])
+                await stream.drain()
+    except (BrokenPipeError, ConnectionResetError, OSError):
+        pass
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:  # noqa: BLE001 - preserve writer failure
+        if errors is not None:
+            errors.append(error)
+    finally:
+        with contextlib.suppress(Exception):
+            stream.close()
+        with contextlib.suppress(Exception):
+            await stream.wait_closed()
+
+
+async def _cancel_stdin_task(task: asyncio.Task[None] | None) -> None:
+    if task is None:
+        return
+    if not task.done():
+        task.cancel()
+    with contextlib.suppress(Exception, asyncio.CancelledError):
+        await task
+
+
 def _start_stdin_task(
     proc: asyncio.subprocess.Process,
     data: bytes | None,
@@ -1912,14 +1959,22 @@ class BwrapSandbox(SandboxBackend):
         request: SandboxCommand,
         *,
         on_output: Callable[[str, str], None],
+        stdin_queue: asyncio.Queue[str | None] | None = None,
     ) -> SandboxResult:
-        """Spawn process group and stream output chunks to on_output(stream, text)."""
+        """Spawn process group and stream output chunks to on_output(stream, text).
+
+        ``stdin_queue`` keeps stdin open across multiple chunks until ``None``
+        (EOF), process exit, timeout or cancellation.  Without ``stdin_queue``
+        the one-shot ``request.stdin`` behavior is unchanged.
+        """
         if self._runner is not None:
-            raise SandboxUnavailableError(
-                "custom sandbox runner does not support streaming"
-                if request.stdin is None
-                else "custom sandbox runner does not support streaming with stdin"
-            )
+            if request.stdin is not None or stdin_queue is not None:
+                raise SandboxUnavailableError(
+                    "custom sandbox runner does not support streaming with stdin"
+                )
+            raise SandboxUnavailableError("custom sandbox runner does not support streaming")
+        if stdin_queue is not None and request.stdin is not None:
+            raise ValueError("pass request.stdin or stdin_queue, not both")
         mode = self._effective_mode(request)
         self._require_danger_allowed(mode)
         seccomp_fd: int | None = None
@@ -1943,7 +1998,8 @@ class BwrapSandbox(SandboxBackend):
                 "pass_fds": (seccomp_fd,) if seccomp_fd is not None else (),
             }
             stdin_bytes = request.stdin.encode("utf-8") if request.stdin is not None else None
-            if stdin_bytes is not None:
+            interactive_stdin = stdin_queue is not None
+            if stdin_bytes is not None or interactive_stdin:
                 spawn_kwargs["stdin"] = asyncio.subprocess.PIPE
             try:
                 proc = await asyncio.create_subprocess_exec(*argv, **spawn_kwargs)
@@ -1977,7 +2033,13 @@ class BwrapSandbox(SandboxBackend):
 
         stdout_task = asyncio.create_task(pump(proc.stdout, "stdout"))
         stderr_task = asyncio.create_task(pump(proc.stderr, "stderr"))
-        stdin_task = _start_stdin_task(proc, stdin_bytes)
+        stdin_errors: list[BaseException] = []
+        if interactive_stdin and stdin_queue is not None:
+            stdin_task: asyncio.Task[None] | None = asyncio.create_task(
+                _feed_stdin_queue(proc.stdin, stdin_queue, stdin_errors)
+            )
+        else:
+            stdin_task = _start_stdin_task(proc, stdin_bytes)
         timed_out = False
         try:
             try:
@@ -1996,7 +2058,10 @@ class BwrapSandbox(SandboxBackend):
                     await asyncio.wait_for(asyncio.shield(task), timeout=2.0)
                 except (TimeoutError, asyncio.CancelledError):
                     task.cancel()
-            await _finish_stdin_task(stdin_task)
+            if interactive_stdin:
+                await _cancel_stdin_task(stdin_task)
+            else:
+                await _finish_stdin_task(stdin_task)
         except asyncio.CancelledError:
             await _kill_process_group(proc)
             if proc.returncode is None:
@@ -2004,9 +2069,13 @@ class BwrapSandbox(SandboxBackend):
                     await asyncio.wait_for(proc.wait(), timeout=2.0)
             stdout_task.cancel()
             stderr_task.cancel()
-            if stdin_task is not None:
-                stdin_task.cancel()
+            await _cancel_stdin_task(stdin_task)
             raise
+        if stdin_errors and not timed_out:
+            stdin_error = stdin_errors[0]
+            raise SandboxUnavailableError(
+                f"interactive stdin failed: {stdin_error}"
+            ) from stdin_error
         return SandboxResult(
             exit_code=None if timed_out else proc.returncode,
             stdout="",
