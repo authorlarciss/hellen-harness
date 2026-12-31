@@ -66,6 +66,9 @@ BASE_WRITE_ACCESS_FS = (
 )
 #: Full requested write-only mask (ABI >= 3): includes REFER and TRUNCATE.
 WRITE_ACCESS_FS = BASE_WRITE_ACCESS_FS | LANDLOCK_ACCESS_FS_REFER | LANDLOCK_ACCESS_FS_TRUNCATE
+#: File-only write access for explicit file targets such as /dev/null.
+FILE_WRITE_ACCESS_FS = LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_TRUNCATE
+
 #: Read/execute bits deliberately NOT handled (not restricted).
 NON_WRITE_ACCESS_FS = (
     LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR
@@ -139,8 +142,9 @@ def apply_landlock_write_only(
     allowed_write_paths: Sequence[str],
     syscall: Callable[..., int] | None = None,
     libc: Any | None = None,
+    allowed_write_files: Sequence[str] = (),
 ) -> int:
-    """Restrict writes to allowed_write_paths and return the Landlock ABI."""
+    """Restrict writes to allowed paths/files and return the Landlock ABI."""
     call = syscall or _raw_syscall
     abi = landlock_abi_version(call)
     handled = handled_access_for_abi(abi)
@@ -174,6 +178,41 @@ def apply_landlock_write_only(
             try:
                 attribute = _PathBeneathAttr(
                     allowed_access=handled,
+                    parent_fd=parent_fd,
+                )
+                result = int(
+                    call(
+                        SYS_LANDLOCK_ADD_RULE,
+                        ruleset_fd,
+                        LANDLOCK_RULE_PATH_BENEATH,
+                        ctypes.byref(attribute),
+                        0,
+                    )
+                )
+                if result != 0:
+                    raise _errno_message(f"landlock_add_rule({resolved!r})")
+            finally:
+                with contextlib.suppress(OSError):
+                    os.close(parent_fd)
+        for raw_path in allowed_write_files:
+            resolved = os.path.abspath(str(raw_path))
+            try:
+                parent_fd = os.open(
+                    resolved,
+                    getattr(os, "O_PATH", 0o10000000) | os.O_CLOEXEC,
+                )
+            except OSError as error:
+                raise LandlockError(
+                    f"cannot open allowed write file {resolved!r}: {error}"
+                ) from error
+            try:
+                file_access = handled & FILE_WRITE_ACCESS_FS
+                if not file_access:
+                    raise LandlockError(
+                        f"no supported write access rights for allowed file {resolved!r}"
+                    )
+                attribute = _PathBeneathAttr(
+                    allowed_access=file_access,
                     parent_fd=parent_fd,
                 )
                 result = int(
@@ -236,6 +275,7 @@ def main(
     check = False
     probe = False
     allowed: list[str] = []
+    allowed_files: list[str] = []
     command: list[str] = []
     index = 0
     while index < len(args):
@@ -253,6 +293,13 @@ def main(
                 print("landlock helper: --write-path requires a value", file=sys.stderr)
                 return 2
             allowed.append(args[index + 1])
+            index += 2
+            continue
+        if token == "--write-file":
+            if index + 1 >= len(args) or not args[index + 1]:
+                print("landlock helper: --write-file requires a value", file=sys.stderr)
+                return 2
+            allowed_files.append(args[index + 1])
             index += 2
             continue
         if token == "--":
@@ -284,7 +331,7 @@ def main(
         print("landlock helper: command is required", file=sys.stderr)
         return 2
     try:
-        apply_landlock_write_only(allowed, syscall, libc)
+        apply_landlock_write_only(allowed, syscall, libc, allowed_files)
     except Exception as error:  # noqa: BLE001
         print(f"landlock helper: apply failed: {error}", file=sys.stderr)
         return 1

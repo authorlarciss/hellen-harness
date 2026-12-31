@@ -9,6 +9,7 @@ import inspect
 import math
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -523,9 +524,12 @@ class SandboxCommand:
     mode: SandboxMode | str | None = None
     rlimits: SandboxRlimits | Mapping[str, Any] | None = None
     stdin: str | None = None
+    pty: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "stdin", validate_sandbox_stdin(self.stdin))
+        if not isinstance(self.pty, bool):
+            raise ValueError("sandbox pty must be a boolean")
         if self.mode is not None:
             object.__setattr__(self, "mode", coerce_sandbox_mode(self.mode))
         if self.rlimits is not None and not isinstance(self.rlimits, SandboxRlimits):
@@ -941,6 +945,8 @@ class BwrapSandbox(SandboxBackend):
         landlock_checker: Callable[[], bool] | bool | None = None,
         landlock_required: bool = False,
         require_landlock: bool = False,
+        script: str | None = None,
+        pty_script: str | None = None,
     ) -> None:
         if seccomp_lib is not None and libseccomp is not None:
             raise ValueError("pass seccomp_lib or libseccomp, not both")
@@ -1023,6 +1029,15 @@ class BwrapSandbox(SandboxBackend):
         self._landlock_abi_version: int | None = None
         self._landlock_python3_path: str | None = None
         self._landlock_allowed_write_paths: tuple[str, ...] = ()
+        self._landlock_allowed_write_files: tuple[str, ...] = ()
+        if script is not None and pty_script is not None and script != pty_script:
+            raise ValueError("pass script or pty_script, not conflicting both")
+        self._pty_script_override = script or pty_script
+        self._pty_checked = False
+        self._pty_available = False
+        self._pty_script_path: str | None = None
+        self._pty_degraded = False
+        self._pty_warnings: tuple[str, ...] = ()
 
     @property
     def name(self) -> str:
@@ -1152,8 +1167,42 @@ class BwrapSandbox(SandboxBackend):
             "helper": str(self._landlock_helper_path),
             "helper_inside": LANDLOCK_HELPER_INSIDE_PATH,
             "allowed_write_paths": list(self._landlock_allowed_write_paths),
+            "allowed_write_files": list(self._landlock_allowed_write_files),
             "handled_access_fs": LANDLOCK_WRITE_ONLY_ACCESS_FS,
             "syscalls": list(LANDLOCK_SYSCALL_NUMBERS),
+        }
+
+    @property
+    def pty_available(self) -> bool:
+        if not self._pty_checked:
+            with contextlib.suppress(Exception):
+                self._prepare_pty_policy()
+        return self._pty_available
+
+    @property
+    def pty_script_path(self) -> str | None:
+        return self._pty_script_path
+
+    @property
+    def pty_degraded(self) -> bool:
+        return self._pty_degraded
+
+    @property
+    def pty_warnings(self) -> tuple[str, ...]:
+        return self._pty_warnings
+
+    @property
+    def pty_metadata(self) -> dict[str, Any]:
+        if not self._pty_checked:
+            with contextlib.suppress(Exception):
+                self._prepare_pty_policy()
+        return {
+            "available": self._pty_available,
+            "enabled": self._pty_available,
+            "degraded": self._pty_degraded,
+            "warnings": list(self._pty_warnings),
+            "script": self._pty_script_path,
+            "wrapper": "script -qefc <command> /dev/null",
         }
 
     @property
@@ -1165,6 +1214,7 @@ class BwrapSandbox(SandboxBackend):
             "seccomp": dict(self.seccomp_metadata),
             "landlock": dict(self.landlock_metadata),
             "landlock_warnings": list(self._landlock_warnings),
+            "pty": dict(self.pty_metadata),
         }
 
     def _add_seccomp_warning(self, message: str) -> None:
@@ -1458,6 +1508,42 @@ class BwrapSandbox(SandboxBackend):
         if self._landlock_mode == "required":
             raise SandboxUnavailableError(f"landlock required but failed inside probe: {error}")
 
+    def _add_pty_warning(self, message: str) -> None:
+        if message not in self._pty_warnings:
+            self._pty_warnings = (*self._pty_warnings, message)
+
+    def _prepare_pty_policy(self) -> bool:
+        """Check util-linux script availability; missing script degrades to no-PTY."""
+        if self._pty_checked:
+            return self._pty_available
+        self._pty_checked = True
+        candidate: str | None
+        if self._pty_script_override is not None:
+            candidate = self._pty_script_override
+        else:
+            candidate = self._which_path("script")
+        if candidate is not None:
+            path = Path(candidate)
+            try:
+                ok = path.is_file() and os.access(path, os.X_OK)
+            except OSError:
+                ok = False
+            if ok:
+                self._pty_available = True
+                self._pty_script_path = str(path)
+                self._pty_degraded = False
+                return True
+        self._pty_available = False
+        self._pty_script_path = None
+        self._pty_degraded = True
+        self._add_pty_warning("pty fallback: util-linux script is unavailable; running without PTY")
+        return False
+
+    def _pty_command(self, command_argv: Sequence[str]) -> list[str]:
+        script = self._pty_script_path or self._which_path("script") or "script"
+        inner = shlex.join(list(command_argv))
+        return [script, "-qefc", inner, "/dev/null"]
+
     def _effective_mode(self, request: SandboxCommand) -> SandboxMode:
         if request.mode is None:
             return self._mode
@@ -1497,6 +1583,9 @@ class BwrapSandbox(SandboxBackend):
             for warning in self._landlock_warnings:
                 if warning not in warnings:
                     warnings.append(warning)
+        for warning in self._pty_warnings:
+            if warning not in warnings:
+                warnings.append(warning)
         return tuple(warnings)
 
     @property
@@ -1849,15 +1938,23 @@ class BwrapSandbox(SandboxBackend):
             raise ValueError(f"sandbox cwd {cwd} escapes root {root}")
         bash = self._bash_path()
         rlimit_prefix = self._rlimit_prefix(self._effective_rlimits(request))
+        pty_active = False
+        if request.pty:
+            pty_active = self._prepare_pty_policy()
         if mode is SandboxMode.DANGER_FULL_ACCESS:
             # Explicitly approved danger-full-access bypasses bwrap restrictions.
-            return [
-                *rlimit_prefix,
+            danger_command = [
                 bash,
                 "--noprofile",
                 "--norc",
                 "-c",
                 request.command,
+            ]
+            if pty_active:
+                danger_command = self._pty_command(danger_command)
+            return [
+                *rlimit_prefix,
+                *danger_command,
             ]
         self._prepare_landlock_policy()
         bwrap = self._which_path(self._executable)
@@ -1914,6 +2011,15 @@ class BwrapSandbox(SandboxBackend):
             )
         if seccomp_fd is not None:
             argv.extend(["--seccomp", str(seccomp_fd)])
+        command_argv = [
+            bash,
+            "--noprofile",
+            "--norc",
+            "-c",
+            request.command,
+        ]
+        if pty_active:
+            command_argv = self._pty_command(command_argv)
         if landlock_active:
             python3 = self._landlock_python3_path
             if python3 is None:
@@ -1925,29 +2031,23 @@ class BwrapSandbox(SandboxBackend):
             ]
             for path in self._landlock_allowed_write_paths:
                 wrapped.extend(["--write-path", path])
-            wrapped.extend(
-                [
-                    "--",
-                    bash,
-                    "--noprofile",
-                    "--norc",
-                    "-c",
-                    request.command,
-                ]
-            )
+            if pty_active:
+                self._landlock_allowed_write_files = ("/dev/null", "/dev/pts")
+                wrapped.extend(
+                    [
+                        "--write-file",
+                        "/dev/null",
+                        "--write-file",
+                        "/dev/pts",
+                    ]
+                )
+            else:
+                self._landlock_allowed_write_files = ()
+            wrapped.extend(["--", *command_argv])
             argv.extend(["--", *wrapped])
         else:
-            argv.extend(
-                [
-                    "--",
-                    *rlimit_prefix,
-                    bash,
-                    "--noprofile",
-                    "--norc",
-                    "-c",
-                    request.command,
-                ]
-            )
+            self._landlock_allowed_write_files = ()
+            argv.extend(["--", *rlimit_prefix, *command_argv])
         return argv
 
     @property

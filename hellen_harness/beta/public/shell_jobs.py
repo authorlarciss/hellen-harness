@@ -188,6 +188,7 @@ class ShellJob:
     finished_at: datetime | None = None
     has_stdin: bool = False
     stdin_open: bool = False
+    pty: bool = False
 
     def __post_init__(self) -> None:
         if not str(self.id).strip():
@@ -204,6 +205,8 @@ class ShellJob:
             raise ValueError("shell job has_stdin must be a boolean")
         if not isinstance(self.stdin_open, bool):
             raise ValueError("shell job stdin_open must be a boolean")
+        if not isinstance(self.pty, bool):
+            raise ValueError("shell job pty must be a boolean")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -229,6 +232,7 @@ class ShellJob:
             "finished_at": (self.finished_at.isoformat() if self.finished_at is not None else None),
             "has_stdin": self.has_stdin,
             "stdin_open": self.stdin_open,
+            "pty": self.pty,
         }
 
 
@@ -256,6 +260,7 @@ class _JobEntry:
     finished_at: datetime | None = None
     has_stdin: bool = False
     stdin_open: bool = False
+    pty: bool = False
     stdin_queue: asyncio.Queue[str | None] | None = None
     task: asyncio.Task[None] | None = None
 
@@ -282,6 +287,7 @@ class _JobEntry:
             finished_at=self.finished_at,
             has_stdin=self.has_stdin,
             stdin_open=self.stdin_open,
+            pty=self.pty,
         )
 
     def append_output(self, stream_name: str, text: str) -> None:
@@ -559,6 +565,7 @@ class JobManager:
         stdin: str | None = None,
         interactive_stdin: bool = False,
         stdin_open: bool | None = None,
+        pty: bool = False,
     ) -> ShellJob:
         if not isinstance(command, str) or not command.strip():
             raise ValueError("shell.job_start requires non-empty command")
@@ -649,6 +656,7 @@ class JobManager:
             mode=resolved_mode,
             rlimits=self._rlimits,
             stdin=None if interactive else validated_stdin,
+            pty=pty,
         )
         entry = _JobEntry(
             id=job_id,
@@ -664,6 +672,7 @@ class JobManager:
             started_at=now,
             has_stdin=interactive or validated_stdin is not None,
             stdin_open=interactive,
+            pty=pty,
             stdin_queue=stdin_queue,
         )
         self._jobs[job_id] = entry
@@ -1052,6 +1061,15 @@ def _parse_job_interactive_flags(arguments: Mapping[str, Any]) -> bool:
     return bool(raw_interactive)
 
 
+def _parse_job_pty(arguments: Mapping[str, Any]) -> bool:
+    raw = arguments.get("pty", False)
+    if raw is None:
+        return False
+    if not isinstance(raw, bool):
+        raise ValueError("shell.job_start pty must be a boolean")
+    return raw
+
+
 def _parse_job_input_data(arguments: Mapping[str, Any]) -> str:
     raw = arguments.get("data", "")
     if raw is None:
@@ -1098,6 +1116,10 @@ def _build_jobs_manifest() -> ToolManifest:
             "stdin_open": {
                 "type": "boolean",
                 "description": "Alias for interactive_stdin",
+            },
+            "pty": {
+                "type": "boolean",
+                "description": "Run command with a PTY via util-linux script (no resize/termios)",
             },
             "sandbox_permissions": {
                 "type": "string",
@@ -1333,6 +1355,7 @@ class ShellJobsTool:
                 )
                 stdin = _parse_job_stdin(arguments)
                 interactive_stdin = _parse_job_interactive_flags(arguments)
+                pty = _parse_job_pty(arguments)
                 mode = resolve_sandbox_mode(
                     default=self._manager.mode,
                     arguments=arguments,
@@ -1350,6 +1373,7 @@ class ShellJobsTool:
                     mode=mode,
                     stdin=stdin,
                     interactive_stdin=interactive_stdin,
+                    pty=pty,
                 )
                 return ToolResult(
                     call_id=call.id,
