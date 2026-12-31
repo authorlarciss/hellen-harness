@@ -525,11 +525,25 @@ class SandboxCommand:
     rlimits: SandboxRlimits | Mapping[str, Any] | None = None
     stdin: str | None = None
     pty: bool = False
+    pty_rows: int | None = None
+    pty_cols: int | None = None
+    pty_raw: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "stdin", validate_sandbox_stdin(self.stdin))
         if not isinstance(self.pty, bool):
             raise ValueError("sandbox pty must be a boolean")
+        for name, value in (("pty_rows", self.pty_rows), ("pty_cols", self.pty_cols)):
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int) or value < 1 or value > 1000
+            ):
+                raise ValueError(f"sandbox {name} must be an integer between 1 and 1000")
+        if not isinstance(self.pty_raw, bool):
+            raise ValueError("sandbox pty_raw must be a boolean")
+        if not self.pty and (
+            self.pty_rows is not None or self.pty_cols is not None or self.pty_raw
+        ):
+            raise ValueError("sandbox pty_rows/pty_cols/pty_raw require pty=True")
         if self.mode is not None:
             object.__setattr__(self, "mode", coerce_sandbox_mode(self.mode))
         if self.rlimits is not None and not isinstance(self.rlimits, SandboxRlimits):
@@ -1539,9 +1553,27 @@ class BwrapSandbox(SandboxBackend):
         self._add_pty_warning("pty fallback: util-linux script is unavailable; running without PTY")
         return False
 
-    def _pty_command(self, command_argv: Sequence[str]) -> list[str]:
+    def _pty_command(
+        self,
+        command_argv: Sequence[str],
+        *,
+        rows: int | None = None,
+        cols: int | None = None,
+        raw: bool = False,
+    ) -> list[str]:
         script = self._pty_script_path or self._which_path("script") or "script"
-        inner = shlex.join(list(command_argv))
+        base_inner = shlex.join(list(command_argv))
+        setup: list[str] = []
+        if rows is not None or cols is not None:
+            stty_args = ["stty"]
+            if rows is not None:
+                stty_args.extend(["rows", str(rows)])
+            if cols is not None:
+                stty_args.extend(["cols", str(cols)])
+            setup.append(shlex.join(stty_args))
+        if raw:
+            setup.append(shlex.join(["stty", "raw", "-echo"]))
+        inner = " && ".join(setup) + " && exec " + base_inner if setup else base_inner
         return [script, "-qefc", inner, "/dev/null"]
 
     def _effective_mode(self, request: SandboxCommand) -> SandboxMode:
@@ -1951,7 +1983,12 @@ class BwrapSandbox(SandboxBackend):
                 request.command,
             ]
             if pty_active:
-                danger_command = self._pty_command(danger_command)
+                danger_command = self._pty_command(
+                    danger_command,
+                    rows=request.pty_rows,
+                    cols=request.pty_cols,
+                    raw=request.pty_raw,
+                )
             return [
                 *rlimit_prefix,
                 *danger_command,
@@ -2019,7 +2056,12 @@ class BwrapSandbox(SandboxBackend):
             request.command,
         ]
         if pty_active:
-            command_argv = self._pty_command(command_argv)
+            command_argv = self._pty_command(
+                command_argv,
+                rows=request.pty_rows,
+                cols=request.pty_cols,
+                raw=request.pty_raw,
+            )
         if landlock_active:
             python3 = self._landlock_python3_path
             if python3 is None:

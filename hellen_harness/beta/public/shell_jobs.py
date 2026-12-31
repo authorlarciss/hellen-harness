@@ -165,6 +165,27 @@ def context_owner(context: ToolContext) -> DynOwner:
         return DynOwner.participant(str(raw))
 
 
+def _validate_pty_options(
+    pty: Any,
+    pty_rows: Any,
+    pty_cols: Any,
+    pty_raw: Any,
+    *,
+    prefix: str,
+) -> None:
+    if not isinstance(pty, bool):
+        raise ValueError(f"{prefix} pty must be a boolean")
+    for name, value in (("pty_rows", pty_rows), ("pty_cols", pty_cols)):
+        if value is not None and (
+            isinstance(value, bool) or not isinstance(value, int) or value < 1 or value > 1000
+        ):
+            raise ValueError(f"{prefix} {name} must be an integer between 1 and 1000")
+    if not isinstance(pty_raw, bool):
+        raise ValueError(f"{prefix} pty_raw must be a boolean")
+    if not pty and (pty_rows is not None or pty_cols is not None or pty_raw):
+        raise ValueError(f"{prefix} pty_rows/pty_cols/pty_raw require pty=True")
+
+
 @dataclass(frozen=True, slots=True)
 class ShellJob:
     id: JobId
@@ -189,6 +210,9 @@ class ShellJob:
     has_stdin: bool = False
     stdin_open: bool = False
     pty: bool = False
+    pty_rows: int | None = None
+    pty_cols: int | None = None
+    pty_raw: bool = False
 
     def __post_init__(self) -> None:
         if not str(self.id).strip():
@@ -205,8 +229,13 @@ class ShellJob:
             raise ValueError("shell job has_stdin must be a boolean")
         if not isinstance(self.stdin_open, bool):
             raise ValueError("shell job stdin_open must be a boolean")
-        if not isinstance(self.pty, bool):
-            raise ValueError("shell job pty must be a boolean")
+        _validate_pty_options(
+            self.pty,
+            self.pty_rows,
+            self.pty_cols,
+            self.pty_raw,
+            prefix="shell job",
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -233,6 +262,9 @@ class ShellJob:
             "has_stdin": self.has_stdin,
             "stdin_open": self.stdin_open,
             "pty": self.pty,
+            "pty_rows": self.pty_rows,
+            "pty_cols": self.pty_cols,
+            "pty_raw": self.pty_raw,
         }
 
 
@@ -261,6 +293,9 @@ class _JobEntry:
     has_stdin: bool = False
     stdin_open: bool = False
     pty: bool = False
+    pty_rows: int | None = None
+    pty_cols: int | None = None
+    pty_raw: bool = False
     stdin_queue: asyncio.Queue[str | None] | None = None
     task: asyncio.Task[None] | None = None
 
@@ -288,6 +323,9 @@ class _JobEntry:
             has_stdin=self.has_stdin,
             stdin_open=self.stdin_open,
             pty=self.pty,
+            pty_rows=self.pty_rows,
+            pty_cols=self.pty_cols,
+            pty_raw=self.pty_raw,
         )
 
     def append_output(self, stream_name: str, text: str) -> None:
@@ -566,6 +604,9 @@ class JobManager:
         interactive_stdin: bool = False,
         stdin_open: bool | None = None,
         pty: bool = False,
+        pty_rows: int | None = None,
+        pty_cols: int | None = None,
+        pty_raw: bool = False,
     ) -> ShellJob:
         if not isinstance(command, str) or not command.strip():
             raise ValueError("shell.job_start requires non-empty command")
@@ -657,6 +698,9 @@ class JobManager:
             rlimits=self._rlimits,
             stdin=None if interactive else validated_stdin,
             pty=pty,
+            pty_rows=pty_rows,
+            pty_cols=pty_cols,
+            pty_raw=pty_raw,
         )
         entry = _JobEntry(
             id=job_id,
@@ -673,6 +717,9 @@ class JobManager:
             has_stdin=interactive or validated_stdin is not None,
             stdin_open=interactive,
             pty=pty,
+            pty_rows=pty_rows,
+            pty_cols=pty_cols,
+            pty_raw=pty_raw,
             stdin_queue=stdin_queue,
         )
         self._jobs[job_id] = entry
@@ -1061,13 +1108,33 @@ def _parse_job_interactive_flags(arguments: Mapping[str, Any]) -> bool:
     return bool(raw_interactive)
 
 
-def _parse_job_pty(arguments: Mapping[str, Any]) -> bool:
-    raw = arguments.get("pty", False)
-    if raw is None:
-        return False
-    if not isinstance(raw, bool):
+def _parse_job_pty_options(
+    arguments: Mapping[str, Any],
+) -> tuple[bool, int | None, int | None, bool]:
+    raw_pty = arguments.get("pty", False)
+    if raw_pty is None:
+        raw_pty = False
+    if not isinstance(raw_pty, bool):
         raise ValueError("shell.job_start pty must be a boolean")
-    return raw
+    rows = arguments.get("pty_rows")
+    cols = arguments.get("pty_cols")
+    for key, value in (("pty_rows", rows), ("pty_cols", cols)):
+        if value is not None and (
+            isinstance(value, bool) or not isinstance(value, int) or value < 1 or value > 1000
+        ):
+            raise ValueError(f"shell.job_start {key} must be an integer between 1 and 1000")
+    raw = arguments.get("pty_raw", False)
+    if raw is None:
+        raw = False
+    if not isinstance(raw, bool):
+        raise ValueError("shell.job_start pty_raw must be a boolean")
+    if not raw_pty and (rows is not None or cols is not None or raw):
+        raise ValueError("shell.job_start pty_rows/pty_cols/pty_raw require pty=True")
+    return raw_pty, rows, cols, raw
+
+
+def _parse_job_pty(arguments: Mapping[str, Any]) -> bool:
+    return _parse_job_pty_options(arguments)[0]
 
 
 def _parse_job_input_data(arguments: Mapping[str, Any]) -> str:
@@ -1119,8 +1186,14 @@ def _build_jobs_manifest() -> ToolManifest:
             },
             "pty": {
                 "type": "boolean",
-                "description": "Run command with a PTY via util-linux script (no resize/termios)",
+                "description": (
+                    "Run command with a PTY via util-linux script "
+                    "(initial geometry/raw, no dynamic resize)"
+                ),
             },
+            "pty_rows": {"type": "integer", "minimum": 1, "maximum": 1000},
+            "pty_cols": {"type": "integer", "minimum": 1, "maximum": 1000},
+            "pty_raw": {"type": "boolean"},
             "sandbox_permissions": {
                 "type": "string",
                 "enum": ["read-only", "workspace-write", "danger-full-access"],
@@ -1355,7 +1428,7 @@ class ShellJobsTool:
                 )
                 stdin = _parse_job_stdin(arguments)
                 interactive_stdin = _parse_job_interactive_flags(arguments)
-                pty = _parse_job_pty(arguments)
+                pty, pty_rows, pty_cols, pty_raw = _parse_job_pty_options(arguments)
                 mode = resolve_sandbox_mode(
                     default=self._manager.mode,
                     arguments=arguments,
@@ -1374,6 +1447,9 @@ class ShellJobsTool:
                     stdin=stdin,
                     interactive_stdin=interactive_stdin,
                     pty=pty,
+                    pty_rows=pty_rows,
+                    pty_cols=pty_cols,
+                    pty_raw=pty_raw,
                 )
                 return ToolResult(
                     call_id=call.id,

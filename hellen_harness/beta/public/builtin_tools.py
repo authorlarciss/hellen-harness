@@ -1815,9 +1815,13 @@ class ShellExecTool:
                 "pty": {
                     "type": "boolean",
                     "description": (
-                        "Run command with a PTY via util-linux script (no resize/termios)"
+                        "Run command with a PTY via util-linux script "
+                        "(initial geometry/raw, no dynamic resize)"
                     ),
                 },
+                "pty_rows": {"type": "integer", "minimum": 1, "maximum": 1000},
+                "pty_cols": {"type": "integer", "minimum": 1, "maximum": 1000},
+                "pty_raw": {"type": "boolean"},
                 "sandbox_permissions": {
                     "type": "string",
                     "enum": [
@@ -1934,6 +1938,11 @@ class ShellExecTool:
         max_output_bytes = self._parse_max_bytes(arguments)
         stdin = self._parse_stdin(arguments)
         pty = self._parse_pty(arguments)
+        pty_rows = self._parse_pty_dimension(arguments, "pty_rows")
+        pty_cols = self._parse_pty_dimension(arguments, "pty_cols")
+        pty_raw = self._parse_pty_raw(arguments)
+        if not pty and (pty_rows is not None or pty_cols is not None or pty_raw):
+            raise ValueError("shell.exec pty_rows/pty_cols/pty_raw require pty=True")
         mode = resolve_sandbox_mode(
             default=self._mode,
             arguments=arguments,
@@ -1966,6 +1975,9 @@ class ShellExecTool:
             rlimits=self._rlimits,
             stdin=stdin,
             pty=pty,
+            pty_rows=pty_rows,
+            pty_cols=pty_cols,
+            pty_raw=pty_raw,
         )
         method = getattr(sandbox, "run", None)
         if not callable(method):
@@ -1985,7 +1997,13 @@ class ShellExecTool:
                 timeout_s,
                 max_output_bytes,
                 mode=mode,
-                extra_output=self._pty_output_metadata(sandbox, pty),
+                extra_output=self._pty_output_metadata(
+                    sandbox,
+                    pty,
+                    pty_rows=pty_rows,
+                    pty_cols=pty_cols,
+                    pty_raw=pty_raw,
+                ),
             )
         result = self._normalize_result(raw)
         stdout, stderr, truncated = self._bound_output(
@@ -2001,7 +2019,15 @@ class ShellExecTool:
             "truncated": truncated,
             "sandbox_mode": mode.value,
         }
-        output.update(self._pty_output_metadata(sandbox, pty))
+        output.update(
+            self._pty_output_metadata(
+                sandbox,
+                pty,
+                pty_rows=pty_rows,
+                pty_cols=pty_cols,
+                pty_raw=pty_raw,
+            )
+        )
         if result.timed_out:
             return ToolResult(
                 ok=False,
@@ -2184,7 +2210,32 @@ class ShellExecTool:
         return raw
 
     @staticmethod
-    def _pty_output_metadata(sandbox: Any, pty_requested: bool) -> dict[str, Any]:
+    def _parse_pty_dimension(arguments: Mapping[str, Any], key: str) -> int | None:
+        raw = arguments.get(key)
+        if raw is None:
+            return None
+        if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1 or raw > 1000:
+            raise ValueError(f"shell.exec {key} must be an integer between 1 and 1000")
+        return raw
+
+    @staticmethod
+    def _parse_pty_raw(arguments: Mapping[str, Any]) -> bool:
+        raw = arguments.get("pty_raw", False)
+        if raw is None:
+            return False
+        if not isinstance(raw, bool):
+            raise ValueError("shell.exec pty_raw must be a boolean")
+        return raw
+
+    @staticmethod
+    def _pty_output_metadata(
+        sandbox: Any,
+        pty_requested: bool,
+        *,
+        pty_rows: int | None = None,
+        pty_cols: int | None = None,
+        pty_raw: bool = False,
+    ) -> dict[str, Any]:
         if not pty_requested:
             return {}
         effective = True
@@ -2226,6 +2277,9 @@ class ShellExecTool:
             "pty_degraded": degraded,
             "pty_warnings": warnings,
             "warnings": list(warnings),
+            "pty_rows": pty_rows,
+            "pty_cols": pty_cols,
+            "pty_raw": pty_raw,
         }
 
     def _parse_max_bytes(self, arguments: Mapping[str, Any]) -> int:
