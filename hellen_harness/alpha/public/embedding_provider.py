@@ -7,10 +7,18 @@ No real model dependencies or HTTP adapters live here.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import json
 import math
-from collections.abc import Iterable, Iterator, Sequence
-from dataclasses import dataclass
+import re
+import socket
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any, Protocol, runtime_checkable
 
 HASH_PROVIDER_ID = "hellen.hash"
@@ -20,6 +28,19 @@ HASH_DIMENSION = 64
 DEFAULT_HASH_DIMENSION = HASH_DIMENSION
 DEFAULT_MAX_TOKENS = 8192
 DEFAULT_BATCH = 32
+DEFAULT_HTTP_TIMEOUT_S = 30.0
+MAX_HTTP_RESPONSE_BYTES = 16 * 1024 * 1024
+_HEADER_NAME_RE = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+_SENSITIVE_HEADER_HINTS = (
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "token",
+    "secret",
+    "api-key",
+    "apikey",
+    "x-key",
+)
 
 _DTYPE_VALUES = frozenset({"float32", "float16", "int8", "sparse"})
 _MODALITY_VALUES = frozenset({"text", "image", "audio", "video", "multimodal"})
@@ -41,6 +62,268 @@ class EmbeddingProviderNotFoundError(LookupError):
     """No embedding provider registered/resolved for model_key."""
 
     code = "embedding_provider_not_found"
+
+
+class EmbeddingHTTPError(EmbeddingError):
+    """Fail-closed HTTP embedding transport/status error."""
+
+    code = "embedding_http_error"
+    status_code: int | None = None
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        provider_id: str | None = None,
+        model_key: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.provider_id = provider_id
+        self.model_key = model_key
+
+    @property
+    def status(self) -> int | None:
+        return self.status_code
+
+
+class EmbeddingTransportError(EmbeddingHTTPError):
+    code = "embedding_transport_error"
+
+
+class EmbeddingTimeoutError(EmbeddingHTTPError, TimeoutError):
+    code = "embedding_timeout"
+
+
+class EmbeddingResponseError(EmbeddingHTTPError):
+    code = "embedding_response_error"
+
+
+class EmbeddingDimensionError(EmbeddingResponseError):
+    code = "embedding_dimension_mismatch"
+
+
+HttpEmbeddingError = EmbeddingHTTPError
+EmbeddingHttpError = EmbeddingHTTPError
+HttpEmbeddingTransportError = EmbeddingTransportError
+HttpEmbeddingTimeoutError = EmbeddingTimeoutError
+HttpEmbeddingResponseError = EmbeddingResponseError
+HttpEmbeddingDimensionError = EmbeddingDimensionError
+
+
+def _validate_timeout(value: Any, *, what: str = "timeout") -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise EmbeddingValidationError(f"{what} must be a positive number")
+    number = float(value)
+    if not math.isfinite(number) or number <= 0:
+        raise EmbeddingValidationError(f"{what} must be a positive finite number")
+    return number
+
+
+def _validate_headers(headers: Mapping[str, str] | None) -> Mapping[str, str]:
+    if headers is None:
+        return MappingProxyType({})
+    if not isinstance(headers, Mapping):
+        raise EmbeddingValidationError("embedding HTTP headers must be a mapping")
+    cleaned: dict[str, str] = {}
+    for raw_name, raw_value in headers.items():
+        if not isinstance(raw_name, str) or _HEADER_NAME_RE.fullmatch(raw_name) is None:
+            raise EmbeddingValidationError(f"embedding HTTP header name {raw_name!r} is invalid")
+        if not isinstance(raw_value, str):
+            raise EmbeddingValidationError(
+                f"embedding HTTP header {raw_name!r} value must be a string"
+            )
+        if any(character in raw_value for character in ("\r", "\n", "\x00")):
+            raise EmbeddingValidationError(
+                f"embedding HTTP header {raw_name!r} contains invalid characters"
+            )
+        cleaned[raw_name] = raw_value
+    return MappingProxyType(cleaned)
+
+
+def _is_sensitive_header(name: str) -> bool:
+    lowered = name.lower()
+    return any(hint in lowered for hint in _SENSITIVE_HEADER_HINTS)
+
+
+def _redacted_headers(
+    headers: Mapping[str, str],
+    *,
+    secrets: Iterable[str] = (),
+) -> dict[str, str]:
+    secret_values = tuple(secret for secret in secrets if secret)
+    result: dict[str, str] = {}
+    for name, value in headers.items():
+        sensitive_value = any(secret in value for secret in secret_values)
+        scheme_prefix = value.lower().startswith(("bearer ", "basic "))
+        if _is_sensitive_header(name) or sensitive_value or scheme_prefix:
+            result[name] = "***"
+        else:
+            result[name] = value
+    return result
+
+
+def _validate_http_url(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip() or value != value.strip():
+        raise EmbeddingValidationError("embedding URL must be a non-empty trimmed string")
+    if any(character in value for character in ("\r", "\n", "\x00")):
+        raise EmbeddingValidationError("embedding URL contains invalid characters")
+    parts = urllib.parse.urlsplit(value)
+    if parts.scheme not in {"http", "https"}:
+        raise EmbeddingValidationError("embedding URL scheme must be http or https")
+    if not parts.hostname:
+        raise EmbeddingValidationError("embedding URL host is required")
+    if parts.username is not None or parts.password is not None:
+        raise EmbeddingValidationError("embedding URL must not contain credentials; use api_key")
+    try:
+        port = parts.port
+    except ValueError as error:
+        raise EmbeddingValidationError("embedding URL port is invalid") from error
+    if port is not None and not (1 <= port <= 65535):
+        raise EmbeddingValidationError("embedding URL port is out of range")
+    return value
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class HttpEmbeddingConfig:
+    """Configuration for OpenAI-compatible HTTP embedding endpoint."""
+
+    url: str
+    model: str
+    model_key: str | None = None
+    provider_id: str = "http"
+    dimension: int = 64
+    dtype: str = "float32"
+    normalized: bool = True
+    timeout: float = DEFAULT_HTTP_TIMEOUT_S
+    batch: int = DEFAULT_BATCH
+    api_key: str | None = None
+    headers: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    modality: str = "text"
+    max_tokens: int = DEFAULT_MAX_TOKENS
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "url", _validate_http_url(self.url))
+        object.__setattr__(self, "model", _validate_id(self.model, what="model_id/model"))
+        provider_id = _validate_id(self.provider_id, what="provider_id")
+        object.__setattr__(self, "provider_id", provider_id)
+        model_key = self.model_key
+        if model_key is None:
+            model_key = f"{provider_id}@{self.model}"
+        object.__setattr__(
+            self,
+            "model_key",
+            _validate_id(model_key, what="model_key/model"),
+        )
+        object.__setattr__(
+            self,
+            "dimension",
+            _validate_positive_int(self.dimension, what="embedding dimension"),
+        )
+        object.__setattr__(self, "dtype", _validate_dtype(self.dtype))
+        if not isinstance(self.normalized, bool):
+            raise EmbeddingValidationError("embedding normalized must be a boolean")
+        object.__setattr__(self, "timeout", _validate_timeout(self.timeout, what="timeout"))
+        object.__setattr__(self, "batch", _validate_positive_int(self.batch, what="batch"))
+        object.__setattr__(self, "modality", _validate_modality(self.modality))
+        object.__setattr__(
+            self,
+            "max_tokens",
+            _validate_positive_int(self.max_tokens, what="max_tokens"),
+        )
+        api_key = self.api_key
+        if api_key is not None:
+            if not isinstance(api_key, str) or not api_key.strip():
+                raise EmbeddingValidationError("api_key must be a non-empty string or None")
+            if api_key != api_key.strip() or any(
+                character.isspace() or ord(character) < 32 or ord(character) == 127
+                for character in api_key
+            ):
+                raise EmbeddingValidationError(
+                    "api_key must not contain whitespace or control characters"
+                )
+        object.__setattr__(self, "headers", _validate_headers(self.headers))
+        # Validate the derived model spec eagerly.
+        _ = self.spec
+
+    @property
+    def spec(self) -> EmbeddingModelSpec:
+        return EmbeddingModelSpec(
+            provider_id=self.provider_id,
+            model_id=self.model,
+            model_key=self.model_key or f"{self.provider_id}@{self.model}",
+            modality=self.modality,
+            dimension=self.dimension,
+            dtype=self.dtype,
+            normalized=self.normalized,
+            max_tokens=self.max_tokens,
+            batch=self.batch,
+        )
+
+    def _secrets(self) -> tuple[str, ...]:
+        secrets: list[str] = []
+        if self.api_key:
+            secrets.append(self.api_key)
+        for name, value in self.headers.items():
+            if _is_sensitive_header(name) and value:
+                secrets.append(value)
+                # also redact bare token after "Bearer "/scheme prefix
+                if " " in value:
+                    secrets.append(value.split(" ", 1)[1])
+        return tuple(secret for secret in secrets if secret)
+
+    def redacted_headers(self) -> dict[str, str]:
+        headers = dict(self.headers)
+        if self.api_key:
+            headers = {
+                key: value for key, value in headers.items() if key.lower() != "authorization"
+            }
+            headers["Authorization"] = "Bearer ***"
+        return (
+            _redacted_headers(headers)
+            if not self.api_key
+            else {
+                key: ("***" if _is_sensitive_header(key) or key == "Authorization" else value)
+                for key, value in headers.items()
+            }
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "url": self.url,
+            "model": self.model,
+            "model_key": self.model_key,
+            "provider_id": self.provider_id,
+            "dimension": self.dimension,
+            "dtype": self.dtype,
+            "normalized": self.normalized,
+            "timeout": self.timeout,
+            "batch": self.batch,
+            "api_key": "***" if self.api_key is not None else None,
+            "headers": self.redacted_headers(),
+            "modality": self.modality,
+            "max_tokens": self.max_tokens,
+        }
+
+    def __repr__(self) -> str:
+        return (
+            "HttpEmbeddingConfig("
+            f"url={self.url!r}, model={self.model!r}, model_key={self.model_key!r}, "
+            f"provider_id={self.provider_id!r}, dimension={self.dimension}, "
+            f"dtype={self.dtype!r}, normalized={self.normalized}, "
+            f"timeout={self.timeout}, batch={self.batch}, "
+            f"api_key={'***' if self.api_key is not None else None!r}, "
+            f"headers={self.redacted_headers()!r}, modality={self.modality!r}, "
+            f"max_tokens={self.max_tokens})"
+        )
+
+    __str__ = __repr__
+
+
+EmbeddingHttpConfig = HttpEmbeddingConfig
+EmbeddingHTTPConfig = HttpEmbeddingConfig
+HttpEmbeddingProviderConfig = HttpEmbeddingConfig
 
 
 def _validate_id(value: Any, *, what: str) -> str:
@@ -682,6 +965,465 @@ class HashEmbeddingProvider:
     embed_many = embed_batch
 
 
+class HttpEmbeddingProvider:
+    """OpenAI-compatible HTTP embedding provider (stdlib urllib in thread pool)."""
+
+    def __init__(
+        self,
+        config: HttpEmbeddingConfig | None = None,
+        *,
+        url: str | None = None,
+        model: str | None = None,
+        model_key: str | None = None,
+        provider_id: str = "http",
+        dimension: int = 64,
+        dtype: str = "float32",
+        normalized: bool = True,
+        timeout: float = DEFAULT_HTTP_TIMEOUT_S,
+        batch: int = DEFAULT_BATCH,
+        api_key: str | None = None,
+        headers: Mapping[str, str] | None = None,
+        modality: str = "text",
+        max_tokens: int = DEFAULT_MAX_TOKENS,
+    ) -> None:
+        if config is not None:
+            overrides = (
+                url is not None
+                or model is not None
+                or model_key is not None
+                or api_key is not None
+                or headers is not None
+                or provider_id != "http"
+                or dimension != 64
+                or dtype != "float32"
+                or normalized is not True
+                or timeout != DEFAULT_HTTP_TIMEOUT_S
+                or batch != DEFAULT_BATCH
+                or modality != "text"
+                or max_tokens != DEFAULT_MAX_TOKENS
+            )
+            if overrides:
+                raise EmbeddingValidationError(
+                    "pass HttpEmbeddingConfig or individual fields, not both"
+                )
+            selected = config
+        else:
+            if url is None or model is None:
+                raise EmbeddingValidationError("embedding HTTP url and model are required")
+            selected = HttpEmbeddingConfig(
+                url=url,
+                model=model,
+                model_key=model_key,
+                provider_id=provider_id,
+                dimension=dimension,
+                dtype=dtype,
+                normalized=normalized,
+                timeout=timeout,
+                batch=batch,
+                api_key=api_key,
+                headers=headers if headers is not None else MappingProxyType({}),
+                modality=modality,
+                max_tokens=max_tokens,
+            )
+        self._config = selected
+        self._spec = selected.spec
+
+    @property
+    def config(self) -> HttpEmbeddingConfig:
+        return self._config
+
+    @property
+    def spec(self) -> EmbeddingModelSpec:
+        return self._spec
+
+    @property
+    def model_spec(self) -> EmbeddingModelSpec:
+        return self._spec
+
+    @property
+    def provider_id(self) -> str:
+        return self._spec.provider_id
+
+    @property
+    def model_id(self) -> str:
+        return self._spec.model_id
+
+    @property
+    def model_key(self) -> str:
+        return self._spec.model_key
+
+    @property
+    def dimension(self) -> int:
+        return self._spec.dimension
+
+    @property
+    def normalized(self) -> bool:
+        return self._spec.normalized
+
+    @property
+    def url(self) -> str:
+        return self._config.url
+
+    @property
+    def timeout(self) -> float:
+        return self._config.timeout
+
+    @property
+    def batch(self) -> int:
+        return self._config.batch
+
+    def __repr__(self) -> str:
+        return f"HttpEmbeddingProvider(config={self._config!r})"
+
+    __str__ = __repr__
+
+    def _secrets(self) -> tuple[str, ...]:
+        return self._config._secrets()  # noqa: SLF001
+
+    def _sanitize(self, text: str) -> str:
+        sanitized = text
+        for secret in self._secrets():
+            if secret:
+                sanitized = sanitized.replace(secret, "***")
+        return sanitized
+
+    def _request_headers(self) -> dict[str, str]:
+        headers: dict[str, str] = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        for name, value in self._config.headers.items():
+            if name.lower() == "authorization" and self._config.api_key is not None:
+                continue
+            headers[name] = value
+        if self._config.api_key is not None:
+            headers["Authorization"] = f"Bearer {self._config.api_key}"
+        return headers
+
+    def _resolve_input(
+        self,
+        texts: Sequence[str] | str | EmbeddingRequest | EmbeddingBatch | None,
+        *,
+        request: EmbeddingRequest | EmbeddingBatch | None = None,
+        model_key: str | None = None,
+        model: str | None = None,
+    ) -> tuple[tuple[str, ...], str | None]:
+        request_model: str | None = None
+        if isinstance(texts, EmbeddingRequest | EmbeddingBatch):
+            if request is not None:
+                raise EmbeddingValidationError("pass texts or request, not both")
+            request = texts
+            texts = None
+        if request is not None:
+            if texts is not None:
+                raise EmbeddingValidationError("pass texts or request, not both")
+            texts = request.texts
+            request_model = request.model_key
+            if request.modality is not None and request.modality != self._spec.modality:
+                raise EmbeddingModelMismatchError(
+                    f"modality mismatch: provider supports {self._spec.modality!r}, "
+                    f"requested {request.modality!r}"
+                )
+        if texts is None:
+            texts = ()
+        if isinstance(texts, str):
+            values: tuple[Any, ...] = (texts,)
+        else:
+            if isinstance(texts, (bytes, bytearray)):
+                raise EmbeddingValidationError("embedding texts must be strings, not bytes")
+            try:
+                values = tuple(texts)
+            except TypeError as error:
+                raise EmbeddingValidationError(
+                    "embedding texts must be a sequence of strings"
+                ) from error
+        normalized_texts = tuple(_validate_text(item) for item in values)
+        selected = model_key
+        if model is not None:
+            validated_model = _validate_id(model, what="model_key/model")
+            if selected is not None and selected != validated_model:
+                raise EmbeddingModelMismatchError(
+                    "model_key and model refer to different embedding models"
+                )
+            selected = validated_model
+        if selected is None:
+            selected = request_model
+        elif request_model is not None and selected != request_model:
+            raise EmbeddingModelMismatchError("request model_key conflicts with embed model_key")
+        if selected is not None:
+            selected = _validate_id(selected, what="model_key/model")
+            if selected != self._spec.model_key and selected != self._spec.model_id:
+                raise EmbeddingModelMismatchError(
+                    f"model mismatch: provider {self._spec.model_key!r} cannot serve {selected!r}"
+                )
+        return normalized_texts, selected
+
+    async def embed(
+        self,
+        texts: Sequence[str] | str | EmbeddingRequest | EmbeddingBatch | None = None,
+        *,
+        model_key: str | None = None,
+        model: str | None = None,
+        request: EmbeddingRequest | EmbeddingBatch | None = None,
+    ) -> EmbeddingResult:
+        normalized_texts, _selected = self._resolve_input(
+            texts,
+            request=request,
+            model_key=model_key,
+            model=model,
+        )
+        if not normalized_texts:
+            return EmbeddingResult(
+                model_key=self._spec.model_key,
+                dimension=self._spec.dimension,
+                vectors=(),
+                provider_id=self._spec.provider_id,
+                model_id=self._spec.model_id,
+                modality=self._spec.modality,
+                dtype=self._spec.dtype,
+                normalized=self._spec.normalized,
+                max_tokens=self._spec.max_tokens,
+                batch=self._spec.batch,
+                model_spec=self._spec,
+            )
+        batch_size = self._spec.batch
+        chunks = [
+            normalized_texts[offset : offset + batch_size]
+            for offset in range(0, len(normalized_texts), batch_size)
+        ]
+        vectors: list[tuple[float, ...]] = []
+        for chunk in chunks:
+            chunk_vectors = await self._embed_chunk(chunk)
+            vectors.extend(chunk_vectors)
+        return EmbeddingResult(
+            model_key=self._spec.model_key,
+            dimension=self._spec.dimension,
+            vectors=tuple(vectors),
+            provider_id=self._spec.provider_id,
+            model_id=self._spec.model_id,
+            modality=self._spec.modality,
+            dtype=self._spec.dtype,
+            normalized=self._spec.normalized,
+            max_tokens=self._spec.max_tokens,
+            batch=self._spec.batch,
+            model_spec=self._spec,
+        )
+
+    async def embed_request(
+        self,
+        request: EmbeddingRequest,
+        *,
+        model_key: str | None = None,
+    ) -> EmbeddingResult:
+        return await self.embed(request, model_key=model_key)
+
+    async def embed_batch(
+        self,
+        batch: EmbeddingBatch,
+        *,
+        model_key: str | None = None,
+    ) -> EmbeddingResult:
+        return await self.embed(batch, model_key=model_key)
+
+    embed_many = embed_batch
+
+    def _parse_response(self, raw_body: bytes, *, expected_count: int) -> list[tuple[float, ...]]:
+        try:
+            text = raw_body.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise EmbeddingResponseError("embedding HTTP response is not valid UTF-8") from error
+        try:
+            payload = json.loads(text)
+        except json.JSONDecodeError as error:
+            snippet = self._sanitize(text[:200])
+            raise EmbeddingResponseError(
+                "embedding HTTP response is not valid JSON" + (f": {snippet}" if snippet else "")
+            ) from error
+        if not isinstance(payload, dict):
+            raise EmbeddingResponseError("embedding HTTP response must be a JSON object")
+        raw_vectors: list[Any] = []
+        if "data" in payload and payload["data"] is not None:
+            data = payload["data"]
+            if not isinstance(data, list):
+                raise EmbeddingResponseError("embedding response data must be a list")
+            indexed: list[tuple[int, Any]] = []
+            has_index = False
+            for position, item in enumerate(data):
+                if not isinstance(item, dict) or "embedding" not in item:
+                    raise EmbeddingResponseError(
+                        f"embedding response data[{position}] must contain embedding"
+                    )
+                order = item.get("index", position)
+                if isinstance(order, bool) or not isinstance(order, int) or order < 0:
+                    raise EmbeddingResponseError(
+                        f"embedding response data[{position}].index is invalid"
+                    )
+                if "index" in item:
+                    has_index = True
+                indexed.append((order, item["embedding"]))
+            if has_index:
+                seen = {order for order, _ in indexed}
+                if len(seen) != len(indexed) or seen != set(range(len(indexed))):
+                    raise EmbeddingResponseError("embedding response data indexes are invalid")
+                raw_vectors = [values for _, values in sorted(indexed, key=lambda pair: pair[0])]
+            else:
+                raw_vectors = [values for _, values in indexed]
+        elif "embeddings" in payload:
+            embeddings = payload["embeddings"]
+            if not isinstance(embeddings, list):
+                raise EmbeddingResponseError("embedding response embeddings must be a list")
+            indexed_embeddings: list[tuple[int, Any]] = []
+            has_embedding_index = False
+            for position, item in enumerate(embeddings):
+                if isinstance(item, dict):
+                    if "embedding" not in item:
+                        raise EmbeddingResponseError(
+                            f"embedding response embeddings[{position}] must contain embedding"
+                        )
+                    order = item.get("index", position)
+                    if isinstance(order, bool) or not isinstance(order, int) or order < 0:
+                        raise EmbeddingResponseError(
+                            f"embedding response embeddings[{position}].index is invalid"
+                        )
+                    if "index" in item:
+                        has_embedding_index = True
+                    indexed_embeddings.append((order, item["embedding"]))
+                else:
+                    indexed_embeddings.append((position, item))
+            if has_embedding_index:
+                seen = {order for order, _ in indexed_embeddings}
+                if len(seen) != len(indexed_embeddings) or seen != set(
+                    range(len(indexed_embeddings))
+                ):
+                    raise EmbeddingResponseError(
+                        "embedding response embeddings indexes are invalid"
+                    )
+                raw_vectors = [
+                    values for _, values in sorted(indexed_embeddings, key=lambda pair: pair[0])
+                ]
+            else:
+                raw_vectors = [values for _, values in indexed_embeddings]
+        else:
+            raise EmbeddingResponseError(
+                "embedding response must contain data[].embedding or embeddings"
+            )
+        if len(raw_vectors) != expected_count:
+            raise EmbeddingResponseError(
+                "embedding response count mismatch: "
+                f"expected {expected_count}, got {len(raw_vectors)}"
+            )
+        result: list[tuple[float, ...]] = []
+        for position, raw_vector in enumerate(raw_vectors):
+            if isinstance(raw_vector, (str, bytes)) or not isinstance(raw_vector, Sequence):
+                raise EmbeddingResponseError(
+                    f"embedding response vector {position} must be a list of numbers"
+                )
+            if len(raw_vector) != self._spec.dimension:
+                raise EmbeddingDimensionError(
+                    f"embedding dimension mismatch: expected {self._spec.dimension}, "
+                    f"got {len(raw_vector)}"
+                )
+            vector: list[float] = []
+            for index, value in enumerate(raw_vector):
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    raise EmbeddingResponseError(
+                        f"embedding response vector {position}[{index}] must be a number"
+                    )
+                number = float(value)
+                if not math.isfinite(number):
+                    raise EmbeddingResponseError(
+                        f"embedding response vector {position}[{index}] must be finite"
+                    )
+                vector.append(number)
+            result.append(tuple(vector))
+        return result
+
+    def _post_sync(self, body: bytes, headers: Mapping[str, str]) -> bytes:
+        request = urllib.request.Request(
+            self._config.url,
+            data=body,
+            headers=dict(headers),
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(  # noqa: S310 - validated http/https config URL
+                request,
+                timeout=self._config.timeout,
+            ) as response:
+                status = getattr(response, "status", None)
+                if status is None:
+                    status = response.getcode()
+                status_code = int(status)
+                raw = response.read(MAX_HTTP_RESPONSE_BYTES + 1)
+                return self._validate_http_status(status_code, raw)
+        except urllib.error.HTTPError as error:
+            try:
+                raw_error = error.read(MAX_HTTP_RESPONSE_BYTES + 1)
+            except Exception:  # noqa: BLE001
+                raw_error = b""
+            raise EmbeddingHTTPError(
+                self._http_error_message(error.code, raw_error),
+                status_code=error.code,
+                provider_id=self._spec.provider_id,
+                model_key=self._spec.model_key,
+            ) from None
+        except TimeoutError as error:
+            raise EmbeddingTimeoutError(
+                f"embedding request timed out after {self._config.timeout:g}s"
+            ) from error
+        except urllib.error.URLError as error:
+            reason = error.reason
+            if isinstance(reason, (TimeoutError, socket.timeout)):
+                raise EmbeddingTimeoutError(
+                    f"embedding request timed out after {self._config.timeout:g}s"
+                ) from error
+            raise EmbeddingTransportError(
+                f"embedding request failed: {self._sanitize(str(reason))}"
+            ) from error
+        except OSError as error:
+            raise EmbeddingTransportError(
+                f"embedding request failed: {self._sanitize(str(error))}"
+            ) from error
+
+    def _validate_http_status(self, status_code: int, raw: bytes) -> bytes:
+        if status_code < 200 or status_code >= 300:
+            raise EmbeddingHTTPError(
+                self._http_error_message(status_code, raw),
+                status_code=status_code,
+                provider_id=self._spec.provider_id,
+                model_key=self._spec.model_key,
+            )
+        if len(raw) > MAX_HTTP_RESPONSE_BYTES:
+            raise EmbeddingResponseError("embedding HTTP response is too large")
+        return raw
+
+    def _http_error_message(self, status_code: int, raw: bytes) -> str:
+        try:
+            detail = raw[:500].decode("utf-8", "replace").strip()
+        except Exception:  # noqa: BLE001
+            detail = ""
+        sanitized = self._sanitize(detail)
+        suffix = f": {sanitized}" if sanitized else ""
+        return f"embedding HTTP status {status_code}{suffix}"
+
+    async def _embed_chunk(self, texts: Sequence[str]) -> list[tuple[float, ...]]:
+        body = json.dumps(
+            {"model": self._config.model, "input": list(texts)},
+            ensure_ascii=False,
+        ).encode("utf-8")
+        headers = self._request_headers()
+        try:
+            raw = await asyncio.wait_for(
+                asyncio.to_thread(self._post_sync, body, headers),
+                timeout=self._config.timeout,
+            )
+        except TimeoutError as error:
+            raise EmbeddingTimeoutError(
+                f"embedding request timed out after {self._config.timeout:g}s"
+            ) from error
+        return self._parse_response(raw, expected_count=len(texts))
+
+
 class EmbeddingProviderRegistry:
     """Optional in-memory embedding provider registry keyed by model_key."""
 
@@ -794,6 +1536,24 @@ def resolve_embedding_provider(
 get_embedding_provider = resolve_embedding_provider
 
 __all__ = [
+    "HttpEmbeddingDimensionError",
+    "EmbeddingHTTPConfig",
+    "EmbeddingHttpError",
+    "HttpEmbeddingProvider",
+    "HttpEmbeddingProviderConfig",
+    "EmbeddingHttpConfig",
+    "HttpEmbeddingConfig",
+    "HttpEmbeddingResponseError",
+    "HttpEmbeddingTimeoutError",
+    "HttpEmbeddingTransportError",
+    "HttpEmbeddingError",
+    "EmbeddingDimensionError",
+    "EmbeddingResponseError",
+    "EmbeddingTimeoutError",
+    "EmbeddingTransportError",
+    "EmbeddingHTTPError",
+    "MAX_HTTP_RESPONSE_BYTES",
+    "DEFAULT_HTTP_TIMEOUT_S",
     "get_embedding_provider",
     "DeterministicHashEmbeddingProvider",
     "EmbeddingProvider",

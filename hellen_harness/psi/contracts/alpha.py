@@ -6,11 +6,13 @@ from hellen_harness.alpha.public import AGENT_ARCHIVE_TYPE as AGENT_ARCHIVE_TYPE
 from hellen_harness.alpha.public import AGENT_OBJECT_KINDS as AGENT_OBJECT_KINDS
 from hellen_harness.alpha.public import DEFAULT_BATCH as DEFAULT_BATCH
 from hellen_harness.alpha.public import DEFAULT_HASH_DIMENSION as DEFAULT_HASH_DIMENSION
+from hellen_harness.alpha.public import DEFAULT_HTTP_TIMEOUT_S as DEFAULT_HTTP_TIMEOUT_S
 from hellen_harness.alpha.public import DEFAULT_MAX_TOKENS as DEFAULT_MAX_TOKENS
 from hellen_harness.alpha.public import HASH_DIMENSION as HASH_DIMENSION
 from hellen_harness.alpha.public import HASH_MODEL_ID as HASH_MODEL_ID
 from hellen_harness.alpha.public import HASH_MODEL_KEY as HASH_MODEL_KEY
 from hellen_harness.alpha.public import HASH_PROVIDER_ID as HASH_PROVIDER_ID
+from hellen_harness.alpha.public import MAX_HTTP_RESPONSE_BYTES as MAX_HTTP_RESPONSE_BYTES
 from hellen_harness.alpha.public import MODEL_CONTRACT as MODEL_CONTRACT
 from hellen_harness.alpha.public import MODEL_CONTRACT_RANGE as MODEL_CONTRACT_RANGE
 from hellen_harness.alpha.public import MODEL_ENTRY_GROUP as MODEL_ENTRY_GROUP
@@ -45,7 +47,12 @@ from hellen_harness.alpha.public import (
 from hellen_harness.alpha.public import EchoModelProvider as EchoModelProvider
 from hellen_harness.alpha.public import EchoTool as EchoTool
 from hellen_harness.alpha.public import EmbeddingBatch as EmbeddingBatch
+from hellen_harness.alpha.public import EmbeddingDimensionError as EmbeddingDimensionError
 from hellen_harness.alpha.public import EmbeddingError as EmbeddingError
+from hellen_harness.alpha.public import EmbeddingHTTPConfig as EmbeddingHTTPConfig
+from hellen_harness.alpha.public import EmbeddingHttpConfig as EmbeddingHttpConfig
+from hellen_harness.alpha.public import EmbeddingHTTPError as EmbeddingHTTPError
+from hellen_harness.alpha.public import EmbeddingHttpError as EmbeddingHttpError
 from hellen_harness.alpha.public import EmbeddingModelMismatchError as EmbeddingModelMismatchError
 from hellen_harness.alpha.public import EmbeddingModelSpec as EmbeddingModelSpec
 from hellen_harness.alpha.public import EmbeddingProvider as EmbeddingProvider
@@ -57,13 +64,24 @@ from hellen_harness.alpha.public import EmbeddingProviderResolver as EmbeddingPr
 from hellen_harness.alpha.public import EmbeddingRegistry as EmbeddingRegistry
 from hellen_harness.alpha.public import EmbeddingRequest as EmbeddingRequest
 from hellen_harness.alpha.public import EmbeddingResolver as EmbeddingResolver
+from hellen_harness.alpha.public import EmbeddingResponseError as EmbeddingResponseError
 from hellen_harness.alpha.public import EmbeddingResult as EmbeddingResult
+from hellen_harness.alpha.public import EmbeddingTimeoutError as EmbeddingTimeoutError
+from hellen_harness.alpha.public import EmbeddingTransportError as EmbeddingTransportError
 from hellen_harness.alpha.public import EmbeddingValidationError as EmbeddingValidationError
 from hellen_harness.alpha.public import ErrorCode as ErrorCode
 from hellen_harness.alpha.public import GrantAuditEvent as GrantAuditEvent
 from hellen_harness.alpha.public import GrantAuditEventType as GrantAuditEventType
 from hellen_harness.alpha.public import GrantScope as GrantScope
 from hellen_harness.alpha.public import HashEmbeddingProvider as HashEmbeddingProvider
+from hellen_harness.alpha.public import HttpEmbeddingConfig as HttpEmbeddingConfig
+from hellen_harness.alpha.public import HttpEmbeddingDimensionError as HttpEmbeddingDimensionError
+from hellen_harness.alpha.public import HttpEmbeddingError as HttpEmbeddingError
+from hellen_harness.alpha.public import HttpEmbeddingProvider as HttpEmbeddingProvider
+from hellen_harness.alpha.public import HttpEmbeddingProviderConfig as HttpEmbeddingProviderConfig
+from hellen_harness.alpha.public import HttpEmbeddingResponseError as HttpEmbeddingResponseError
+from hellen_harness.alpha.public import HttpEmbeddingTimeoutError as HttpEmbeddingTimeoutError
+from hellen_harness.alpha.public import HttpEmbeddingTransportError as HttpEmbeddingTransportError
 from hellen_harness.alpha.public import IEmbeddingProvider as IEmbeddingProvider
 from hellen_harness.alpha.public import ImageBackend as ImageBackend
 from hellen_harness.alpha.public import ImageBackendError as ImageBackendError
@@ -241,6 +259,24 @@ from hellen_harness.alpha.public.participant_invoke import (
 from hellen_harness.alpha.public.participant_invoke import ParticipantInvoker as ParticipantInvoker
 
 __all__ = [
+    "HttpEmbeddingDimensionError",
+    "EmbeddingHTTPConfig",
+    "EmbeddingHttpError",
+    "DEFAULT_HTTP_TIMEOUT_S",
+    "MAX_HTTP_RESPONSE_BYTES",
+    "EmbeddingHTTPError",
+    "EmbeddingTransportError",
+    "EmbeddingTimeoutError",
+    "EmbeddingResponseError",
+    "EmbeddingDimensionError",
+    "HttpEmbeddingError",
+    "HttpEmbeddingTransportError",
+    "HttpEmbeddingTimeoutError",
+    "HttpEmbeddingResponseError",
+    "HttpEmbeddingConfig",
+    "EmbeddingHttpConfig",
+    "HttpEmbeddingProviderConfig",
+    "HttpEmbeddingProvider",
     "get_embedding_provider",
     "DeterministicHashEmbeddingProvider",
     "EmbeddingProvider",

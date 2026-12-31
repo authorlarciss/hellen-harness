@@ -4,16 +4,23 @@ from __future__ import annotations
 
 from hellen_harness.psi.contracts.alpha import DEFAULT_BATCH as DEFAULT_BATCH
 from hellen_harness.psi.contracts.alpha import DEFAULT_HASH_DIMENSION as DEFAULT_HASH_DIMENSION
+from hellen_harness.psi.contracts.alpha import DEFAULT_HTTP_TIMEOUT_S as DEFAULT_HTTP_TIMEOUT_S
 from hellen_harness.psi.contracts.alpha import DEFAULT_MAX_TOKENS as DEFAULT_MAX_TOKENS
 from hellen_harness.psi.contracts.alpha import HASH_DIMENSION as HASH_DIMENSION
 from hellen_harness.psi.contracts.alpha import HASH_MODEL_ID as HASH_MODEL_ID
 from hellen_harness.psi.contracts.alpha import HASH_MODEL_KEY as HASH_MODEL_KEY
 from hellen_harness.psi.contracts.alpha import HASH_PROVIDER_ID as HASH_PROVIDER_ID
+from hellen_harness.psi.contracts.alpha import MAX_HTTP_RESPONSE_BYTES as MAX_HTTP_RESPONSE_BYTES
 from hellen_harness.psi.contracts.alpha import (
     DeterministicHashEmbeddingProvider as DeterministicHashEmbeddingProvider,
 )
 from hellen_harness.psi.contracts.alpha import EmbeddingBatch as EmbeddingBatch
+from hellen_harness.psi.contracts.alpha import EmbeddingDimensionError as EmbeddingDimensionError
 from hellen_harness.psi.contracts.alpha import EmbeddingError as EmbeddingError
+from hellen_harness.psi.contracts.alpha import EmbeddingHTTPConfig as EmbeddingHTTPConfig
+from hellen_harness.psi.contracts.alpha import EmbeddingHttpConfig as EmbeddingHttpConfig
+from hellen_harness.psi.contracts.alpha import EmbeddingHTTPError as EmbeddingHTTPError
+from hellen_harness.psi.contracts.alpha import EmbeddingHttpError as EmbeddingHttpError
 from hellen_harness.psi.contracts.alpha import (
     EmbeddingModelMismatchError as EmbeddingModelMismatchError,
 )
@@ -31,9 +38,30 @@ from hellen_harness.psi.contracts.alpha import (
 from hellen_harness.psi.contracts.alpha import EmbeddingRegistry as EmbeddingRegistry
 from hellen_harness.psi.contracts.alpha import EmbeddingRequest as EmbeddingRequest
 from hellen_harness.psi.contracts.alpha import EmbeddingResolver as EmbeddingResolver
+from hellen_harness.psi.contracts.alpha import EmbeddingResponseError as EmbeddingResponseError
 from hellen_harness.psi.contracts.alpha import EmbeddingResult as EmbeddingResult
+from hellen_harness.psi.contracts.alpha import EmbeddingTimeoutError as EmbeddingTimeoutError
+from hellen_harness.psi.contracts.alpha import EmbeddingTransportError as EmbeddingTransportError
 from hellen_harness.psi.contracts.alpha import EmbeddingValidationError as EmbeddingValidationError
 from hellen_harness.psi.contracts.alpha import HashEmbeddingProvider as HashEmbeddingProvider
+from hellen_harness.psi.contracts.alpha import HttpEmbeddingConfig as HttpEmbeddingConfig
+from hellen_harness.psi.contracts.alpha import (
+    HttpEmbeddingDimensionError as HttpEmbeddingDimensionError,
+)
+from hellen_harness.psi.contracts.alpha import HttpEmbeddingError as HttpEmbeddingError
+from hellen_harness.psi.contracts.alpha import HttpEmbeddingProvider as HttpEmbeddingProvider
+from hellen_harness.psi.contracts.alpha import (
+    HttpEmbeddingProviderConfig as HttpEmbeddingProviderConfig,
+)
+from hellen_harness.psi.contracts.alpha import (
+    HttpEmbeddingResponseError as HttpEmbeddingResponseError,
+)
+from hellen_harness.psi.contracts.alpha import (
+    HttpEmbeddingTimeoutError as HttpEmbeddingTimeoutError,
+)
+from hellen_harness.psi.contracts.alpha import (
+    HttpEmbeddingTransportError as HttpEmbeddingTransportError,
+)
 from hellen_harness.psi.contracts.alpha import IEmbeddingProvider as IEmbeddingProvider
 from hellen_harness.psi.contracts.alpha import get_embedding_provider as get_embedding_provider
 from hellen_harness.psi.contracts.alpha import (
@@ -41,6 +69,24 @@ from hellen_harness.psi.contracts.alpha import (
 )
 
 __all__ = [
+    "HttpEmbeddingDimensionError",
+    "EmbeddingHTTPConfig",
+    "EmbeddingHttpError",
+    "DEFAULT_HTTP_TIMEOUT_S",
+    "MAX_HTTP_RESPONSE_BYTES",
+    "EmbeddingHTTPError",
+    "EmbeddingTransportError",
+    "EmbeddingTimeoutError",
+    "EmbeddingResponseError",
+    "EmbeddingDimensionError",
+    "HttpEmbeddingError",
+    "HttpEmbeddingTransportError",
+    "HttpEmbeddingTimeoutError",
+    "HttpEmbeddingResponseError",
+    "HttpEmbeddingConfig",
+    "EmbeddingHttpConfig",
+    "HttpEmbeddingProviderConfig",
+    "HttpEmbeddingProvider",
     "get_embedding_provider",
     "DeterministicHashEmbeddingProvider",
     "EmbeddingProvider",
