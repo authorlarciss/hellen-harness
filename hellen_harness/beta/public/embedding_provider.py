@@ -63,12 +63,52 @@ from hellen_harness.psi.contracts.alpha import (
     HttpEmbeddingTransportError as HttpEmbeddingTransportError,
 )
 from hellen_harness.psi.contracts.alpha import IEmbeddingProvider as IEmbeddingProvider
+from hellen_harness.psi.contracts.alpha import LocalEmbeddingConfig as LocalEmbeddingConfig
+from hellen_harness.psi.contracts.alpha import (
+    LocalEmbeddingDimensionError as LocalEmbeddingDimensionError,
+)
+from hellen_harness.psi.contracts.alpha import LocalEmbeddingError as LocalEmbeddingError
+from hellen_harness.psi.contracts.alpha import LocalEmbeddingProvider as LocalEmbeddingProvider
+from hellen_harness.psi.contracts.alpha import (
+    LocalEmbeddingResponseError as LocalEmbeddingResponseError,
+)
+from hellen_harness.psi.contracts.alpha import (
+    LocalEmbeddingUnavailableError as LocalEmbeddingUnavailableError,
+)
+from hellen_harness.psi.contracts.alpha import (
+    LocalSentenceTransformerConfig as LocalSentenceTransformerConfig,
+)
+from hellen_harness.psi.contracts.alpha import (
+    LocalSentenceTransformerProvider as LocalSentenceTransformerProvider,
+)
+from hellen_harness.psi.contracts.alpha import (
+    SentenceTransformerEmbeddingConfig as SentenceTransformerEmbeddingConfig,
+)
+from hellen_harness.psi.contracts.alpha import (
+    SentenceTransformerEmbeddingProvider as SentenceTransformerEmbeddingProvider,
+)
+from hellen_harness.psi.contracts.alpha import SentenceTransformerError as SentenceTransformerError
+from hellen_harness.psi.contracts.alpha import (
+    SentenceTransformerUnavailableError as SentenceTransformerUnavailableError,
+)
 from hellen_harness.psi.contracts.alpha import get_embedding_provider as get_embedding_provider
 from hellen_harness.psi.contracts.alpha import (
     resolve_embedding_provider as resolve_embedding_provider,
 )
 
 __all__ = [
+    "SentenceTransformerError",
+    "SentenceTransformerUnavailableError",
+    "LocalEmbeddingDimensionError",
+    "LocalEmbeddingResponseError",
+    "LocalEmbeddingUnavailableError",
+    "LocalEmbeddingError",
+    "SentenceTransformerEmbeddingProvider",
+    "LocalEmbeddingProvider",
+    "LocalSentenceTransformerProvider",
+    "SentenceTransformerEmbeddingConfig",
+    "LocalSentenceTransformerConfig",
+    "LocalEmbeddingConfig",
     "HttpEmbeddingDimensionError",
     "EmbeddingHTTPConfig",
     "EmbeddingHttpError",

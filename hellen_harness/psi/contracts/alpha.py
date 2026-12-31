@@ -89,6 +89,20 @@ from hellen_harness.alpha.public import IModelProvider as IModelProvider
 from hellen_harness.alpha.public import InputStep as InputStep
 from hellen_harness.alpha.public import ITool as ITool
 from hellen_harness.alpha.public import LarSettings as LarSettings
+from hellen_harness.alpha.public import LocalEmbeddingConfig as LocalEmbeddingConfig
+from hellen_harness.alpha.public import LocalEmbeddingDimensionError as LocalEmbeddingDimensionError
+from hellen_harness.alpha.public import LocalEmbeddingError as LocalEmbeddingError
+from hellen_harness.alpha.public import LocalEmbeddingProvider as LocalEmbeddingProvider
+from hellen_harness.alpha.public import LocalEmbeddingResponseError as LocalEmbeddingResponseError
+from hellen_harness.alpha.public import (
+    LocalEmbeddingUnavailableError as LocalEmbeddingUnavailableError,
+)
+from hellen_harness.alpha.public import (
+    LocalSentenceTransformerConfig as LocalSentenceTransformerConfig,
+)
+from hellen_harness.alpha.public import (
+    LocalSentenceTransformerProvider as LocalSentenceTransformerProvider,
+)
 from hellen_harness.alpha.public import ModelBinding as ModelBinding
 from hellen_harness.alpha.public import ModelCapability as ModelCapability
 from hellen_harness.alpha.public import ModelManifest as ModelManifest
@@ -106,6 +120,16 @@ from hellen_harness.alpha.public import ReviewRequest as ReviewRequest
 from hellen_harness.alpha.public import RoleNotFoundError as RoleNotFoundError
 from hellen_harness.alpha.public import RoleSpec as RoleSpec
 from hellen_harness.alpha.public import RoleStoreError as RoleStoreError
+from hellen_harness.alpha.public import (
+    SentenceTransformerEmbeddingConfig as SentenceTransformerEmbeddingConfig,
+)
+from hellen_harness.alpha.public import (
+    SentenceTransformerEmbeddingProvider as SentenceTransformerEmbeddingProvider,
+)
+from hellen_harness.alpha.public import SentenceTransformerError as SentenceTransformerError
+from hellen_harness.alpha.public import (
+    SentenceTransformerUnavailableError as SentenceTransformerUnavailableError,
+)
 from hellen_harness.alpha.public import SessionNotFoundError as SessionNotFoundError
 from hellen_harness.alpha.public import SessionProfile as SessionProfile
 from hellen_harness.alpha.public import Step as Step
@@ -259,6 +283,18 @@ from hellen_harness.alpha.public.participant_invoke import (
 from hellen_harness.alpha.public.participant_invoke import ParticipantInvoker as ParticipantInvoker
 
 __all__ = [
+    "SentenceTransformerError",
+    "SentenceTransformerUnavailableError",
+    "LocalEmbeddingDimensionError",
+    "LocalEmbeddingResponseError",
+    "LocalEmbeddingUnavailableError",
+    "LocalEmbeddingError",
+    "SentenceTransformerEmbeddingProvider",
+    "LocalEmbeddingProvider",
+    "LocalSentenceTransformerProvider",
+    "SentenceTransformerEmbeddingConfig",
+    "LocalSentenceTransformerConfig",
+    "LocalEmbeddingConfig",
     "HttpEmbeddingDimensionError",
     "EmbeddingHTTPConfig",
     "EmbeddingHttpError",

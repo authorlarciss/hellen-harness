@@ -140,6 +140,42 @@ from hellen_harness.alpha.public.embedding_provider import (
 )
 from hellen_harness.alpha.public.embedding_provider import IEmbeddingProvider as IEmbeddingProvider
 from hellen_harness.alpha.public.embedding_provider import (
+    LocalEmbeddingConfig as LocalEmbeddingConfig,
+)
+from hellen_harness.alpha.public.embedding_provider import (
+    LocalEmbeddingDimensionError as LocalEmbeddingDimensionError,
+)
+from hellen_harness.alpha.public.embedding_provider import (
+    LocalEmbeddingError as LocalEmbeddingError,
+)
+from hellen_harness.alpha.public.embedding_provider import (
+    LocalEmbeddingProvider as LocalEmbeddingProvider,
+)
+from hellen_harness.alpha.public.embedding_provider import (
+    LocalEmbeddingResponseError as LocalEmbeddingResponseError,
+)
+from hellen_harness.alpha.public.embedding_provider import (
+    LocalEmbeddingUnavailableError as LocalEmbeddingUnavailableError,
+)
+from hellen_harness.alpha.public.embedding_provider import (
+    LocalSentenceTransformerConfig as LocalSentenceTransformerConfig,
+)
+from hellen_harness.alpha.public.embedding_provider import (
+    LocalSentenceTransformerProvider as LocalSentenceTransformerProvider,
+)
+from hellen_harness.alpha.public.embedding_provider import (
+    SentenceTransformerEmbeddingConfig as SentenceTransformerEmbeddingConfig,
+)
+from hellen_harness.alpha.public.embedding_provider import (
+    SentenceTransformerEmbeddingProvider as SentenceTransformerEmbeddingProvider,
+)
+from hellen_harness.alpha.public.embedding_provider import (
+    SentenceTransformerError as SentenceTransformerError,
+)
+from hellen_harness.alpha.public.embedding_provider import (
+    SentenceTransformerUnavailableError as SentenceTransformerUnavailableError,
+)
+from hellen_harness.alpha.public.embedding_provider import (
     get_embedding_provider as get_embedding_provider,
 )
 from hellen_harness.alpha.public.embedding_provider import (
@@ -269,6 +305,18 @@ from hellen_harness.alpha.public.web import WebSearchItem as WebSearchItem
 from hellen_harness.alpha.public.web import WebSearchProvider as WebSearchProvider
 
 __all__ = [
+    "SentenceTransformerError",
+    "SentenceTransformerUnavailableError",
+    "LocalEmbeddingDimensionError",
+    "LocalEmbeddingResponseError",
+    "LocalEmbeddingUnavailableError",
+    "LocalEmbeddingError",
+    "SentenceTransformerEmbeddingProvider",
+    "LocalEmbeddingProvider",
+    "LocalSentenceTransformerProvider",
+    "SentenceTransformerEmbeddingConfig",
+    "LocalSentenceTransformerConfig",
+    "LocalEmbeddingConfig",
     "HttpEmbeddingDimensionError",
     "EmbeddingHTTPConfig",
     "EmbeddingHttpError",

@@ -9,14 +9,17 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import importlib
+import inspect
 import json
 import math
 import re
 import socket
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Protocol, runtime_checkable
@@ -110,6 +113,34 @@ HttpEmbeddingTransportError = EmbeddingTransportError
 HttpEmbeddingTimeoutError = EmbeddingTimeoutError
 HttpEmbeddingResponseError = EmbeddingResponseError
 HttpEmbeddingDimensionError = EmbeddingDimensionError
+
+
+class LocalEmbeddingError(EmbeddingError):
+    """Base error for local sentence-transformers embeddings."""
+
+    code = "local_embedding_error"
+
+
+class LocalEmbeddingUnavailableError(LocalEmbeddingError, RuntimeError):
+    """Optional sentence_transformers dependency/model loader unavailable."""
+
+    code = "local_embedding_unavailable"
+
+
+class LocalEmbeddingResponseError(EmbeddingResponseError):
+    """Invalid local model output."""
+
+    code = "local_embedding_response_error"
+
+
+class LocalEmbeddingDimensionError(EmbeddingDimensionError):
+    """Local model output dimension mismatch."""
+
+    code = "local_embedding_dimension_mismatch"
+
+
+SentenceTransformerUnavailableError = LocalEmbeddingUnavailableError
+SentenceTransformerError = LocalEmbeddingError
 
 
 def _validate_timeout(value: Any, *, what: str = "timeout") -> float:
@@ -1424,6 +1455,618 @@ class HttpEmbeddingProvider:
         return self._parse_response(raw, expected_count=len(texts))
 
 
+@dataclass(frozen=True, slots=True)
+class LocalEmbeddingConfig:
+    """Configuration for local sentence-transformers embedding provider."""
+
+    model_name: str
+    model_id: str | None = None
+    model_key: str | None = None
+    provider_id: str = "local"
+    dimension: int | None = None
+    normalized: bool = True
+    device: str | None = "cpu"
+    batch: int = DEFAULT_BATCH
+    dtype: str = "float32"
+    modality: str = "text"
+    max_tokens: int = DEFAULT_MAX_TOKENS
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "model_name",
+            _validate_id(self.model_name, what="model_name"),
+        )
+        provider_id = _validate_id(self.provider_id, what="provider_id")
+        object.__setattr__(self, "provider_id", provider_id)
+        model_id = self.model_id if self.model_id is not None else self.model_name
+        object.__setattr__(
+            self,
+            "model_id",
+            _validate_id(model_id, what="model_id/model"),
+        )
+        model_key = self.model_key
+        if model_key is None:
+            model_key = f"{provider_id}@{model_id}"
+        object.__setattr__(
+            self,
+            "model_key",
+            _validate_id(model_key, what="model_key/model"),
+        )
+        if self.dimension is not None:
+            object.__setattr__(
+                self,
+                "dimension",
+                _validate_positive_int(self.dimension, what="embedding dimension"),
+            )
+        if not isinstance(self.normalized, bool):
+            raise EmbeddingValidationError("embedding normalized must be a boolean")
+        if self.device is not None:
+            device = _validate_id(self.device, what="device")
+            object.__setattr__(self, "device", device)
+        object.__setattr__(self, "batch", _validate_positive_int(self.batch, what="batch"))
+        object.__setattr__(self, "dtype", _validate_dtype(self.dtype))
+        object.__setattr__(self, "modality", _validate_modality(self.modality))
+        object.__setattr__(
+            self,
+            "max_tokens",
+            _validate_positive_int(self.max_tokens, what="max_tokens"),
+        )
+
+    @property
+    def spec(self) -> EmbeddingModelSpec:
+        if self.dimension is None:
+            raise EmbeddingValidationError(
+                "dimension is required to build EmbeddingModelSpec for local provider"
+            )
+        return EmbeddingModelSpec(
+            provider_id=self.provider_id,
+            model_id=self.model_id or self.model_name,
+            model_key=self.model_key or f"{self.provider_id}@{self.model_id or self.model_name}",
+            modality=self.modality,
+            dimension=self.dimension,
+            dtype=self.dtype,
+            normalized=self.normalized,
+            max_tokens=self.max_tokens,
+            batch=self.batch,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "model_name": self.model_name,
+            "model_id": self.model_id,
+            "model_key": self.model_key,
+            "provider_id": self.provider_id,
+            "dimension": self.dimension,
+            "normalized": self.normalized,
+            "device": self.device,
+            "batch": self.batch,
+            "dtype": self.dtype,
+            "modality": self.modality,
+            "max_tokens": self.max_tokens,
+        }
+
+
+LocalSentenceTransformerConfig = LocalEmbeddingConfig
+SentenceTransformerEmbeddingConfig = LocalEmbeddingConfig
+
+
+def _default_sentence_transformer_loader(config: LocalEmbeddingConfig) -> Any:
+    try:
+        module = importlib.import_module("sentence_transformers")
+    except ImportError as error:
+        raise LocalEmbeddingUnavailableError("sentence_transformers is not installed") from error
+    cls = getattr(module, "SentenceTransformer", None)
+    if not callable(cls):
+        raise LocalEmbeddingUnavailableError(
+            "sentence_transformers.SentenceTransformer is unavailable"
+        )
+    kwargs: dict[str, Any] = {}
+    if config.device is not None:
+        kwargs["device"] = config.device
+    try:
+        return cls(config.model_name, **kwargs)
+    except Exception as error:  # noqa: BLE001
+        raise LocalEmbeddingUnavailableError(
+            f"failed to load local embedding model {config.model_name!r}: "
+            f"{type(error).__name__}: {error}"
+        ) from error
+
+
+class LocalSentenceTransformerProvider:
+    """Lazy optional sentence-transformers embedding provider.
+
+    Requires ``sentence_transformers`` only when the model is loaded; tests can
+    inject ``model_loader`` without installing the dependency.
+    """
+
+    def __init__(
+        self,
+        config: LocalEmbeddingConfig | None = None,
+        model_loader: Callable[..., Any] | None = None,
+        *,
+        model_name: str | None = None,
+        model_id: str | None = None,
+        model_key: str | None = None,
+        provider_id: str = "local",
+        dimension: int | None = None,
+        normalized: bool = True,
+        device: str | None = "cpu",
+        batch: int = DEFAULT_BATCH,
+        dtype: str = "float32",
+        modality: str = "text",
+        max_tokens: int = DEFAULT_MAX_TOKENS,
+    ) -> None:
+        if config is not None:
+            overrides = (
+                model_name is not None
+                or model_id is not None
+                or model_key is not None
+                or provider_id != "local"
+                or dimension is not None
+                or normalized is not True
+                or device != "cpu"
+                or batch != DEFAULT_BATCH
+                or dtype != "float32"
+                or modality != "text"
+                or max_tokens != DEFAULT_MAX_TOKENS
+            )
+            if overrides:
+                raise EmbeddingValidationError(
+                    "pass LocalEmbeddingConfig or individual fields, not both"
+                )
+            selected = config
+        else:
+            if model_name is None:
+                raise EmbeddingValidationError("local embedding model_name is required")
+            selected = LocalEmbeddingConfig(
+                model_name=model_name,
+                model_id=model_id,
+                model_key=model_key,
+                provider_id=provider_id,
+                dimension=dimension,
+                normalized=normalized,
+                device=device,
+                batch=batch,
+                dtype=dtype,
+                modality=modality,
+                max_tokens=max_tokens,
+            )
+        self._config = selected
+        self._model_loader = model_loader
+        self._model: Any | None = None
+        self._spec: EmbeddingModelSpec | None = (
+            selected.spec if selected.dimension is not None else None
+        )
+        self._load_lock = threading.Lock()
+
+    @property
+    def config(self) -> LocalEmbeddingConfig:
+        return self._config
+
+    @property
+    def model_spec(self) -> EmbeddingModelSpec:
+        return self.spec
+
+    @property
+    def spec(self) -> EmbeddingModelSpec:
+        if self._spec is not None:
+            return self._spec
+        # Dimension was omitted: load lazily and, if the model exposes its
+        # dimension, build the spec synchronously.
+        self._ensure_model_sync()
+        if self._spec is None:
+            raise LocalEmbeddingError(
+                "local embedding dimension is unknown until first encode(); "
+                "provide LocalEmbeddingConfig.dimension or model.get_sentence_embedding_dimension()"
+            )
+        return self._spec
+
+    @property
+    def provider_id(self) -> str:
+        return self._config.provider_id
+
+    @property
+    def model_id(self) -> str | None:
+        return self._config.model_id
+
+    @property
+    def model_key(self) -> str | None:
+        return self._config.model_key
+
+    @property
+    def model_name(self) -> str:
+        return self._config.model_name
+
+    @property
+    def dimension(self) -> int | None:
+        return self._spec.dimension if self._spec is not None else self._config.dimension
+
+    @property
+    def normalized(self) -> bool:
+        return self._config.normalized
+
+    @property
+    def device(self) -> str | None:
+        return self._config.device
+
+    @property
+    def batch(self) -> int:
+        return self._config.batch
+
+    def __repr__(self) -> str:
+        return f"LocalSentenceTransformerProvider(config={self._config!r})"
+
+    __str__ = __repr__
+
+    def _invoke_model_loader(self) -> Any:
+        if self._model_loader is None:
+            return _default_sentence_transformer_loader(self._config)
+        loader = self._model_loader
+        try:
+            signature = inspect.signature(loader)
+        except (TypeError, ValueError):
+            return loader()
+        parameters = signature.parameters
+        kwargs: dict[str, Any] = {}
+        args: list[Any] = []
+        positional = [
+            parameter
+            for parameter in parameters.values()
+            if parameter.kind
+            in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        ]
+        required_positional = [
+            parameter for parameter in positional if parameter.default is inspect.Parameter.empty
+        ]
+        model_value = self._config.model_name
+        model_kw_name: str | None = None
+        if required_positional:
+            first = required_positional[0]
+            if first.name in {"model_name", "model", "model_id"}:
+                model_kw_name = first.name
+            else:
+                args.append(model_value)
+        if model_kw_name is None:
+            for name in ("model_name", "model", "model_id"):
+                if name in parameters and name not in kwargs:
+                    model_kw_name = name
+                    break
+        if model_kw_name is not None:
+            kwargs[model_kw_name] = model_value
+        accepts_varargs = any(
+            parameter.kind is inspect.Parameter.VAR_POSITIONAL for parameter in parameters.values()
+        )
+        accepts_varkw = any(
+            parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()
+        )
+        if not required_positional and not positional and accepts_varargs:
+            args.append(model_value)
+        elif model_kw_name is None and accepts_varkw and not args:
+            kwargs["model_name"] = model_value
+        if "device" in parameters:
+            kwargs["device"] = self._config.device
+        if "batch" in parameters:
+            kwargs["batch"] = self._config.batch
+        if "batch_size" in parameters:
+            kwargs["batch_size"] = self._config.batch
+        return loader(*args, **kwargs)
+
+    def _infer_model_dimension(self, model: Any) -> int | None:
+        for name in ("get_sentence_embedding_dimension", "get_embedding_dimension"):
+            getter = getattr(model, name, None)
+            if not callable(getter):
+                continue
+            try:
+                raw = getter()
+            except Exception:  # noqa: BLE001
+                continue
+            if not isinstance(raw, bool) and isinstance(raw, int) and raw > 0:
+                return raw
+        for name in ("embedding_dimension", "dimension"):
+            raw = getattr(model, name, None)
+            if not isinstance(raw, bool) and isinstance(raw, int) and raw > 0:
+                return raw
+        return None
+
+    def _set_spec_dimension(self, dimension: int) -> EmbeddingModelSpec:
+        spec = EmbeddingModelSpec(
+            provider_id=self._config.provider_id,
+            model_id=self._config.model_id or self._config.model_name,
+            model_key=self._config.model_key
+            or f"{self._config.provider_id}@{self._config.model_id or self._config.model_name}",
+            modality=self._config.modality,
+            dimension=dimension,
+            dtype=self._config.dtype,
+            normalized=self._config.normalized,
+            max_tokens=self._config.max_tokens,
+            batch=self._config.batch,
+        )
+        self._spec = spec
+        return spec
+
+    def _ensure_model_sync(self) -> Any:
+        if self._model is not None:
+            return self._model
+        with self._load_lock:
+            if self._model is not None:
+                return self._model
+            try:
+                model = self._invoke_model_loader()
+            except LocalEmbeddingUnavailableError:
+                raise
+            except Exception as error:  # noqa: BLE001
+                raise LocalEmbeddingUnavailableError(
+                    f"failed to load local embedding model {self._config.model_name!r}: "
+                    f"{type(error).__name__}: {error}"
+                ) from error
+            if model is None:
+                raise LocalEmbeddingUnavailableError(
+                    f"local embedding model loader returned None for {self._config.model_name!r}"
+                )
+            self._model = model
+            if self._spec is None:
+                inferred = self._infer_model_dimension(model)
+                if inferred is not None:
+                    self._set_spec_dimension(inferred)
+            return model
+
+    def _require_spec(self) -> EmbeddingModelSpec:
+        if self._spec is not None:
+            return self._spec
+        inferred = self._infer_model_dimension(self._model)
+        if inferred is not None:
+            return self._set_spec_dimension(inferred)
+        raise LocalEmbeddingError(
+            "local embedding dimension could not be determined; "
+            "configure LocalEmbeddingConfig.dimension explicitly"
+        )
+
+    def _resolve_input(
+        self,
+        texts: Sequence[str] | str | EmbeddingRequest | EmbeddingBatch | None,
+        *,
+        request: EmbeddingRequest | EmbeddingBatch | None = None,
+        model_key: str | None = None,
+        model: str | None = None,
+    ) -> tuple[tuple[str, ...], str | None]:
+        request_model: str | None = None
+        if isinstance(texts, EmbeddingRequest | EmbeddingBatch):
+            if request is not None:
+                raise EmbeddingValidationError("pass texts or request, not both")
+            request = texts
+            texts = None
+        if request is not None:
+            if texts is not None:
+                raise EmbeddingValidationError("pass texts or request, not both")
+            texts = request.texts
+            request_model = request.model_key
+            if request.modality is not None and request.modality != self._config.modality:
+                raise EmbeddingModelMismatchError(
+                    f"modality mismatch: provider supports {self._config.modality!r}, "
+                    f"requested {request.modality!r}"
+                )
+        if texts is None:
+            texts = ()
+        if isinstance(texts, str):
+            values: tuple[Any, ...] = (texts,)
+        else:
+            if isinstance(texts, (bytes, bytearray)):
+                raise EmbeddingValidationError("embedding texts must be strings, not bytes")
+            try:
+                values = tuple(texts)
+            except TypeError as error:
+                raise EmbeddingValidationError(
+                    "embedding texts must be a sequence of strings"
+                ) from error
+        normalized_texts = tuple(_validate_text(item) for item in values)
+        selected = model_key
+        if model is not None:
+            validated_model = _validate_id(model, what="model_key/model")
+            if selected is not None and selected != validated_model:
+                raise EmbeddingModelMismatchError(
+                    "model_key and model refer to different embedding models"
+                )
+            selected = validated_model
+        if selected is None:
+            selected = request_model
+        elif request_model is not None and selected != request_model:
+            raise EmbeddingModelMismatchError("request model_key conflicts with embed model_key")
+        if selected is not None:
+            selected = _validate_id(selected, what="model_key/model")
+            allowed_keys = {
+                key
+                for key in (
+                    self._config.model_key,
+                    self._config.model_id,
+                    self._config.model_name,
+                )
+                if key is not None
+            }
+            if selected not in allowed_keys:
+                raise EmbeddingModelMismatchError(
+                    f"model mismatch: provider {self._config.model_key!r} cannot serve {selected!r}"
+                )
+        return normalized_texts, selected
+
+    @staticmethod
+    def _coerce_vectors(raw: Any) -> list[Any]:
+        if hasattr(raw, "tolist") and callable(raw.tolist):
+            raw = raw.tolist()
+        if isinstance(raw, (str, bytes, bytearray)) or not isinstance(raw, Sequence):
+            try:
+                raw = list(raw)
+            except TypeError as error:
+                raise LocalEmbeddingResponseError(
+                    "local embedding model output must be a sequence of vectors"
+                ) from error
+        values = list(raw)
+        if values and all(
+            not isinstance(item, (str, bytes, bytearray))
+            and isinstance(item, (int, float))
+            and not isinstance(item, bool)
+            for item in values
+        ):
+            return [values]
+        return values
+
+    def _validate_vectors(
+        self,
+        raw_vectors: list[Any],
+        *,
+        expected_count: int,
+    ) -> tuple[tuple[float, ...], ...]:
+        if len(raw_vectors) != expected_count:
+            raise LocalEmbeddingResponseError(
+                f"local embedding output count mismatch: expected {expected_count}, "
+                f"got {len(raw_vectors)}"
+            )
+        configured_dimension = (
+            self._spec.dimension if self._spec is not None else self._config.dimension
+        )
+        vectors: list[tuple[float, ...]] = []
+        detected_dimension: int | None = configured_dimension
+        for position, raw_vector in enumerate(raw_vectors):
+            if hasattr(raw_vector, "tolist") and callable(raw_vector.tolist):
+                raw_vector = raw_vector.tolist()
+            if isinstance(raw_vector, (str, bytes, bytearray)) or not isinstance(
+                raw_vector, Sequence
+            ):
+                raise LocalEmbeddingResponseError(
+                    f"local embedding vector {position} must be a sequence of numbers"
+                )
+            if detected_dimension is None:
+                detected_dimension = len(raw_vector)
+                if detected_dimension < 1:
+                    raise LocalEmbeddingDimensionError(
+                        "local embedding vectors must have at least one dimension"
+                    )
+            if len(raw_vector) != detected_dimension:
+                raise LocalEmbeddingDimensionError(
+                    f"local embedding dimension mismatch: expected {detected_dimension}, "
+                    f"got {len(raw_vector)}"
+                )
+            vector: list[float] = []
+            for index, value in enumerate(raw_vector):
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    raise LocalEmbeddingResponseError(
+                        f"local embedding vector {position}[{index}] must be a number"
+                    )
+                number = float(value)
+                if not math.isfinite(number):
+                    raise LocalEmbeddingResponseError(
+                        f"local embedding vector {position}[{index}] must be finite"
+                    )
+                vector.append(number)
+            vectors.append(tuple(vector))
+        if detected_dimension is None:
+            raise LocalEmbeddingError("local embedding dimension is unknown for empty output")
+        if self._spec is None:
+            self._set_spec_dimension(detected_dimension)
+        elif self._spec.dimension != detected_dimension:
+            raise LocalEmbeddingDimensionError(
+                f"local embedding dimension mismatch: expected {self._spec.dimension}, "
+                f"got {detected_dimension}"
+            )
+        return tuple(vectors)
+
+    def _encode_sync(self, texts: Sequence[str]) -> tuple[tuple[float, ...], ...]:
+        model = self._ensure_model_sync()
+        encode = getattr(model, "encode", None)
+        if not callable(encode):
+            raise LocalEmbeddingError("local embedding model has no encode() method")
+        kwargs: dict[str, Any] = {
+            "normalize_embeddings": self._config.normalized,
+        }
+        try:
+            signature = inspect.signature(encode)
+        except (TypeError, ValueError):
+            signature = None
+        if signature is not None:
+            parameters = signature.parameters
+            if "batch_size" in parameters or any(
+                parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()
+            ):
+                kwargs["batch_size"] = self._config.batch
+        try:
+            raw = encode(list(texts), **kwargs)
+        except Exception as error:  # noqa: BLE001
+            raise LocalEmbeddingResponseError(
+                f"local embedding encode failed: {type(error).__name__}: {error}"
+            ) from error
+        raw_vectors = self._coerce_vectors(raw)
+        return self._validate_vectors(raw_vectors, expected_count=len(texts))
+
+    async def embed(
+        self,
+        texts: Sequence[str] | str | EmbeddingRequest | EmbeddingBatch | None = None,
+        *,
+        model_key: str | None = None,
+        model: str | None = None,
+        request: EmbeddingRequest | EmbeddingBatch | None = None,
+    ) -> EmbeddingResult:
+        normalized_texts, _selected = self._resolve_input(
+            texts,
+            request=request,
+            model_key=model_key,
+            model=model,
+        )
+        if not normalized_texts:
+            if self._spec is None:
+                await asyncio.to_thread(self._ensure_model_sync)
+            spec = self._require_spec()
+            return EmbeddingResult(
+                model_key=spec.model_key,
+                dimension=spec.dimension,
+                vectors=(),
+                provider_id=spec.provider_id,
+                model_id=spec.model_id,
+                modality=spec.modality,
+                dtype=spec.dtype,
+                normalized=spec.normalized,
+                max_tokens=spec.max_tokens,
+                batch=spec.batch,
+                model_spec=spec,
+            )
+        vectors = await asyncio.to_thread(self._encode_sync, normalized_texts)
+        spec = self._require_spec()
+        return EmbeddingResult(
+            model_key=spec.model_key,
+            dimension=spec.dimension,
+            vectors=vectors,
+            provider_id=spec.provider_id,
+            model_id=spec.model_id,
+            modality=spec.modality,
+            dtype=spec.dtype,
+            normalized=spec.normalized,
+            max_tokens=spec.max_tokens,
+            batch=spec.batch,
+            model_spec=spec,
+        )
+
+    async def embed_request(
+        self,
+        request: EmbeddingRequest,
+        *,
+        model_key: str | None = None,
+    ) -> EmbeddingResult:
+        return await self.embed(request, model_key=model_key)
+
+    async def embed_batch(
+        self,
+        batch: EmbeddingBatch,
+        *,
+        model_key: str | None = None,
+    ) -> EmbeddingResult:
+        return await self.embed(batch, model_key=model_key)
+
+    embed_many = embed_batch
+
+
+LocalEmbeddingProvider = LocalSentenceTransformerProvider
+SentenceTransformerEmbeddingProvider = LocalSentenceTransformerProvider
+
+
 class EmbeddingProviderRegistry:
     """Optional in-memory embedding provider registry keyed by model_key."""
 
@@ -1536,6 +2179,18 @@ def resolve_embedding_provider(
 get_embedding_provider = resolve_embedding_provider
 
 __all__ = [
+    "SentenceTransformerError",
+    "SentenceTransformerUnavailableError",
+    "LocalEmbeddingDimensionError",
+    "LocalEmbeddingResponseError",
+    "LocalEmbeddingUnavailableError",
+    "LocalEmbeddingError",
+    "SentenceTransformerEmbeddingProvider",
+    "LocalEmbeddingProvider",
+    "LocalSentenceTransformerProvider",
+    "SentenceTransformerEmbeddingConfig",
+    "LocalSentenceTransformerConfig",
+    "LocalEmbeddingConfig",
     "HttpEmbeddingDimensionError",
     "EmbeddingHTTPConfig",
     "EmbeddingHttpError",
