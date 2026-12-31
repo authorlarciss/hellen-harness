@@ -1790,8 +1790,8 @@ class ShellExecTool:
 
     Без доступного sandbox handler не запускает процесс. Args: command,
     cwd/workdir (относительно session cwd/root), timeout/timeout_s,
-    max_output_bytes, optional UTF-8 stdin (max 1 MiB). stdin is not echoed
-    in output; persistent job stdin/PTY is out of scope for shell.job_start.
+    max_output_bytes, optional UTF-8 stdin (max 1 MiB), optional pty bool
+    (util-linux script; no resize/termios). stdin is not echoed in output.
     """
 
     manifest = ToolManifest(
@@ -1811,6 +1811,12 @@ class ShellExecTool:
                     "type": "string",
                     "maxLength": MAX_STDIN_BYTES,
                     "description": "Optional UTF-8 stdin string (max 1 MiB)",
+                },
+                "pty": {
+                    "type": "boolean",
+                    "description": (
+                        "Run command with a PTY via util-linux script (no resize/termios)"
+                    ),
                 },
                 "sandbox_permissions": {
                     "type": "string",
@@ -1927,6 +1933,7 @@ class ShellExecTool:
         timeout_s = self._parse_timeout(arguments)
         max_output_bytes = self._parse_max_bytes(arguments)
         stdin = self._parse_stdin(arguments)
+        pty = self._parse_pty(arguments)
         mode = resolve_sandbox_mode(
             default=self._mode,
             arguments=arguments,
@@ -1958,6 +1965,7 @@ class ShellExecTool:
             mode=mode,
             rlimits=self._rlimits,
             stdin=stdin,
+            pty=pty,
         )
         method = getattr(sandbox, "run", None)
         if not callable(method):
@@ -1973,7 +1981,12 @@ class ShellExecTool:
         except SandboxUnavailableError as error:
             return self._unavailable(str(error))
         except TimeoutError:
-            return self._timeout_result(timeout_s, max_output_bytes, mode=mode)
+            return self._timeout_result(
+                timeout_s,
+                max_output_bytes,
+                mode=mode,
+                extra_output=self._pty_output_metadata(sandbox, pty),
+            )
         result = self._normalize_result(raw)
         stdout, stderr, truncated = self._bound_output(
             result.stdout,
@@ -1988,6 +2001,7 @@ class ShellExecTool:
             "truncated": truncated,
             "sandbox_mode": mode.value,
         }
+        output.update(self._pty_output_metadata(sandbox, pty))
         if result.timed_out:
             return ToolResult(
                 ok=False,
@@ -2024,6 +2038,7 @@ class ShellExecTool:
         max_output_bytes: int,
         *,
         mode: SandboxMode | None = None,
+        extra_output: Mapping[str, Any] | None = None,
     ) -> ToolResult:
         del max_output_bytes
         output: dict[str, Any] = {
@@ -2034,6 +2049,8 @@ class ShellExecTool:
         }
         if mode is not None:
             output["sandbox_mode"] = mode.value
+        if extra_output:
+            output.update(extra_output)
         return ToolResult(
             ok=False,
             error=f"shell.exec timeout after {timeout_s:g}s",
@@ -2156,6 +2173,60 @@ class ShellExecTool:
             return validate_sandbox_stdin(raw)
         except ValueError as error:
             raise ValueError(f"shell.exec {error}") from error
+
+    @staticmethod
+    def _parse_pty(arguments: Mapping[str, Any]) -> bool:
+        raw = arguments.get("pty", False)
+        if raw is None:
+            return False
+        if not isinstance(raw, bool):
+            raise ValueError("shell.exec pty must be a boolean")
+        return raw
+
+    @staticmethod
+    def _pty_output_metadata(sandbox: Any, pty_requested: bool) -> dict[str, Any]:
+        if not pty_requested:
+            return {}
+        effective = True
+        degraded = False
+        warnings: list[str] = []
+        raw_meta = getattr(sandbox, "pty_metadata", None)
+        if callable(raw_meta):
+            try:
+                raw_meta = raw_meta()
+            except Exception:  # noqa: BLE001
+                raw_meta = None
+        if isinstance(raw_meta, Mapping):
+            raw_warnings = raw_meta.get("warnings", ()) or ()
+            warnings = [str(item) for item in raw_warnings]
+            degraded = bool(raw_meta.get("degraded", False))
+            if "available" in raw_meta:
+                effective = bool(raw_meta.get("available")) and not degraded
+            elif "enabled" in raw_meta:
+                effective = bool(raw_meta.get("enabled")) and not degraded
+            else:
+                effective = not degraded
+        else:
+            raw_degraded = getattr(sandbox, "pty_degraded", None)
+            if raw_degraded is not None:
+                degraded = bool(raw_degraded)
+            raw_available = getattr(sandbox, "pty_available", None)
+            if raw_available is not None:
+                effective = bool(raw_available) and not degraded
+            else:
+                effective = not degraded
+            raw_warnings = getattr(sandbox, "pty_warnings", ()) or ()
+            try:
+                warnings = [str(item) for item in raw_warnings]
+            except TypeError:
+                warnings = []
+        return {
+            "pty_requested": True,
+            "pty_effective": effective,
+            "pty_degraded": degraded,
+            "pty_warnings": warnings,
+            "warnings": list(warnings),
+        }
 
     def _parse_max_bytes(self, arguments: Mapping[str, Any]) -> int:
         raw = arguments.get("max_output_bytes")
