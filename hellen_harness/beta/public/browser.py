@@ -27,7 +27,6 @@ limits; TLS SNI/certificate validation stays browser-side.
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
 import asyncio
 import base64
 import contextlib
@@ -38,6 +37,7 @@ import ipaddress
 import re
 import socket
 import time
+from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
