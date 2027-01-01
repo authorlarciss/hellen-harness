@@ -196,6 +196,7 @@ class ToolLoop:
         pending_inputs: object | None = None,
         spill_sink: ToolSpillSink | Any | None = None,
         spill_provider: ToolSpillSink | Any | None = None,
+        context_metadata: Mapping[str, object] | None = None,
     ) -> None:
         if input_source is not None and pending_inputs is not None:
             raise ValueError("pass input_source or pending_inputs, not both")
@@ -211,6 +212,17 @@ class ToolLoop:
         self._max_result_tokens = _validate_max_result_tokens(max_result_tokens)
         self._input_source = input_source if input_source is not None else pending_inputs
         self._spill_sink: Any | None = spill_sink if spill_sink is not None else spill_provider
+        if context_metadata is None:
+            self._context_metadata: dict[str, object] = {}
+        elif not isinstance(context_metadata, Mapping):
+            raise ValueError("context_metadata must be a mapping or None")
+        else:
+            normalized_metadata: dict[str, object] = {}
+            for key, value in context_metadata.items():
+                if not isinstance(key, str) or not key.strip():
+                    raise ValueError("context_metadata keys must be non-empty strings")
+                normalized_metadata[key] = value
+            self._context_metadata = normalized_metadata
 
     @property
     def model(self) -> IModelProvider:
@@ -247,6 +259,10 @@ class ToolLoop:
     @property
     def spill_provider(self) -> Any | None:
         return self._spill_sink
+
+    @property
+    def context_metadata(self) -> Mapping[str, object]:
+        return dict(self._context_metadata)
 
     @staticmethod
     def _spill_callable(sink: Any) -> Callable[..., Any]:
@@ -463,6 +479,9 @@ class ToolLoop:
         request: ChatRequest,
         context: ToolContext,
     ) -> ToolContext:
+        merged_metadata: dict[str, Any] = dict(self._context_metadata)
+        merged_metadata.update(context.metadata)
+        metadata_changed = merged_metadata != context.metadata
         turn_id = context.turn_id
         if turn_id is None and request.user_turn is not None:
             candidate = str(request.user_turn.id)
@@ -470,9 +489,9 @@ class ToolLoop:
                 turn_id = candidate
         profile = request.profile
         if profile is None:
-            if turn_id == context.turn_id:
+            if turn_id == context.turn_id and not metadata_changed:
                 return context
-            return replace(context, turn_id=turn_id)
+            return replace(context, turn_id=turn_id, metadata=merged_metadata)
         allowed = context.allowed_tools
         if allowed is None and profile.tools:
             allowed = frozenset(profile.tools)
@@ -481,6 +500,7 @@ class ToolLoop:
             turn_id=turn_id,
             allowed_tools=allowed,
             profile=context.profile or profile,
+            metadata=merged_metadata,
         )
 
     async def run(

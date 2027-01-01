@@ -389,6 +389,10 @@ async def build_runtime(
             description_generator=description_generator,
             max_result_tokens=max_result_tokens,
             spill_sink=resolved_spill_sink,
+            context_metadata={
+                "archive_engine": archive_engine,
+                "archive_storage": archive_engine.storage,
+            },
         )
     sessions = SessionService(
         session_log,
