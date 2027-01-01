@@ -294,6 +294,50 @@ def _parse_http2_mode(value: Any) -> str:
     raise ValueError(f"MCP http2 must be auto, off or required (got {value!r})")
 
 
+def _normalize_optional_positive_int(value: Any, what: str) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{what} must be a positive integer or None")
+    return value
+
+
+def _normalize_optional_positive_seconds(value: Any, what: str) -> float | None:
+    if value is None:
+        return None
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(float(value))
+        or float(value) <= 0
+    ):
+        raise ValueError(f"{what} must be a positive finite number of seconds or None")
+    return float(value)
+
+
+def _mapping_or_env_optional(
+    data: Mapping[str, Any],
+    keys: Sequence[str],
+    env_keys: Sequence[str],
+    *,
+    what: str,
+    as_float: bool = False,
+) -> Any:
+    for key in keys:
+        if key in data:
+            return data[key]
+    for env_key in env_keys:
+        raw = os.environ.get(env_key)
+        if raw is None or not raw.strip():
+            continue
+        text = raw.strip()
+        try:
+            return float(text) if as_float else int(text)
+        except ValueError as error:
+            raise ValueError(f"{what} from {env_key} must be numeric") from error
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class _H2Impl:
     H2Connection: Any
@@ -537,6 +581,8 @@ class McpServerConfig:
         https_proxy: str | None = None,
         max_redirects: int = 5,
         http2: str | bool | None = None,
+        http2_max_streams: int | None = None,
+        http2_idle_timeout: float | None = None,
         server_request_handler: Callable[..., Any] | None = None,
     ) -> None:
         raw_id = server_id if server_id is not None else (name if name is not None else id)
@@ -648,6 +694,14 @@ class McpServerConfig:
         if max_redirects < 0 or max_redirects > 20:
             raise ValueError("MCP max_redirects must be between 0 and 20")
         normalized_http2 = _parse_http2_mode(http2)
+        normalized_max_streams = _normalize_optional_positive_int(
+            http2_max_streams,
+            "MCP http2_max_streams",
+        )
+        normalized_idle_timeout = _normalize_optional_positive_seconds(
+            http2_idle_timeout,
+            "MCP http2_idle_timeout",
+        )
         if server_request_handler is not None and not callable(server_request_handler):
             raise ValueError("MCP server_request_handler must be callable or None")
         self.server_id = raw_id
@@ -669,6 +723,8 @@ class McpServerConfig:
         self.proxy_url = normalized_proxy
         self.max_redirects = max_redirects
         self.http2 = normalized_http2
+        self.http2_max_streams = normalized_max_streams
+        self.http2_idle_timeout = normalized_idle_timeout
         self.server_request_handler = server_request_handler
 
     @property
@@ -732,6 +788,29 @@ class McpServerConfig:
         proxy_value = proxy_candidates[0] if proxy_candidates else None
         if len(proxy_candidates) > 1:
             raise ValueError("pass one of proxy_url/proxy/http_proxy/https_proxy, not multiple")
+        max_streams_value = _mapping_or_env_optional(
+            data,
+            (
+                "http2_max_streams",
+                "http2MaxStreams",
+                "http2_max_concurrent_streams",
+                "http2MaxConcurrentStreams",
+            ),
+            ("HELLEN_MCP_HTTP2_MAX_STREAMS", "MCP_HTTP2_MAX_STREAMS"),
+            what="MCP http2_max_streams",
+        )
+        idle_timeout_value = _mapping_or_env_optional(
+            data,
+            (
+                "http2_idle_timeout",
+                "http2IdleTimeout",
+                "http2_idle_timeout_s",
+                "http2IdleTimeoutS",
+            ),
+            ("HELLEN_MCP_HTTP2_IDLE_TIMEOUT", "MCP_HTTP2_IDLE_TIMEOUT"),
+            what="MCP http2_idle_timeout",
+            as_float=True,
+        )
         return cls(
             server_id=data.get("server_id", data.get("name", data.get("id"))),
             command=data.get("command"),
@@ -764,6 +843,8 @@ class McpServerConfig:
             proxy_url=proxy_value,
             max_redirects=int(data.get("max_redirects", 5)),
             http2=data.get("http2", data.get("http_2", data.get("httpVersion"))),
+            http2_max_streams=max_streams_value,
+            http2_idle_timeout=idle_timeout_value,
             server_request_handler=data.get("server_request_handler"),
         )
 
@@ -775,7 +856,9 @@ class McpServerConfig:
                 "headers=<redacted>, bearer_token=<redacted>, oauth=<redacted>, "
                 f"ca_bundle={str(self.ca_bundle) if self.ca_bundle is not None else None!r}, "
                 f"tls_verify={self.tls_verify!r}, "
-                f"proxy_url={self.safe_proxy_url!r}, http2={self.http2!r})"
+                f"proxy_url={self.safe_proxy_url!r}, http2={self.http2!r}, "
+                f"http2_max_streams={self.http2_max_streams!r}, "
+                f"http2_idle_timeout={self.http2_idle_timeout!r})"
             )
         return (
             f"McpServerConfig(server_id={self.server_id!r}, command={self.command!r}, "
@@ -2152,6 +2235,7 @@ class _H2Stream:
         "cancelled",
         "received_response",
         "error_fallbackable",
+        "slot_held",
     )
 
     def __init__(self, stream_id: int) -> None:
@@ -2161,6 +2245,7 @@ class _H2Stream:
         self.cancelled = False
         self.received_response = False
         self.error_fallbackable = False
+        self.slot_held = False
 
 
 class _H2ClientConnection:
@@ -2185,6 +2270,11 @@ class _H2ClientConnection:
         self.write_lock = asyncio.Lock()
         self.flow_event = asyncio.Event()
         self.streams: dict[int, _H2Stream] = {}
+        self.max_streams: int | None = client.http2_max_streams
+        self.idle_timeout: float | None = client.http2_idle_timeout
+        self.active_streams = 0
+        self._slot_event = asyncio.Event()
+        self._idle_task: asyncio.Task[None] | None = None
         self.alive = True
         self.dead_reason: str | None = None
         self.closing = False
@@ -2206,6 +2296,65 @@ class _H2ClientConnection:
             )
             raise
         self.reader_task = asyncio.create_task(self._reader_loop())
+        self._schedule_idle_timer()
+
+    def _cancel_idle_timer(self) -> None:
+        task = self._idle_task
+        self._idle_task = None
+        if task is not None and task is not asyncio.current_task() and not task.done():
+            task.cancel()
+
+    def _schedule_idle_timer(self) -> None:
+        self._cancel_idle_timer()
+        if self.idle_timeout is None or not self.alive or self.closing or self.active_streams > 0:
+            return
+        self._idle_task = asyncio.create_task(self._idle_watch())
+
+    async def _idle_watch(self) -> None:
+        timeout = self.idle_timeout
+        if timeout is None:
+            return
+        try:
+            await asyncio.sleep(timeout)
+        except asyncio.CancelledError:
+            return
+        if not self.alive or self.closing or self.active_streams > 0:
+            return
+        if self._idle_task is asyncio.current_task():
+            self._idle_task = None
+        self.client._h2_pool_stats["idle_closed"] += 1
+        await self.close()
+
+    def _release_stream_slot(self, stream: _H2Stream) -> None:
+        if not stream.slot_held:
+            return
+        stream.slot_held = False
+        if self.active_streams > 0:
+            self.active_streams -= 1
+        self._slot_event.set()
+        if self.active_streams == 0:
+            self._schedule_idle_timer()
+
+    async def _acquire_stream_slot(self) -> None:
+        self._cancel_idle_timer()
+        if self.max_streams is not None:
+            waited = False
+            while self.active_streams >= self.max_streams:
+                if not self.alive or self.closing:
+                    raise McpUnavailableError(
+                        self.dead_reason or "MCP HTTP/2 connection is not available"
+                    )
+                if not waited:
+                    waited = True
+                    self.client._h2_pool_stats["waited"] += 1
+                self._slot_event.clear()
+                if self.active_streams < self.max_streams:
+                    break
+                await self._slot_event.wait()
+        if not self.alive:
+            raise McpUnavailableError(self.dead_reason or "MCP HTTP/2 connection is not available")
+        self._cancel_idle_timer()
+        self.active_streams += 1
 
     def _drop_from_pool(self) -> None:
         if self._dropped:
@@ -2225,6 +2374,7 @@ class _H2ClientConnection:
         stream.closed = True
         stream.error_fallbackable = fallbackable
         self.streams.pop(stream.stream_id, None)
+        self._release_stream_slot(stream)
         stream.queue.put_nowait(("error", error))
 
     def _end_stream(self, stream: _H2Stream) -> None:
@@ -2232,6 +2382,7 @@ class _H2ClientConnection:
             return
         stream.closed = True
         self.streams.pop(stream.stream_id, None)
+        self._release_stream_slot(stream)
         stream.queue.put_nowait(("end", None))
 
     def _mark_dead(
@@ -2245,9 +2396,11 @@ class _H2ClientConnection:
             self.client._h2_pool_stats["goaway_events"] += 1
         if not self.alive:
             return
+        self._cancel_idle_timer()
         self.alive = False
         self.dead_reason = reason
         self.flow_event.set()
+        self._slot_event.set()
         error = McpUnavailableError(reason)
         for stream in list(self.streams.values()):
             self._fail_stream(
@@ -2379,6 +2532,7 @@ class _H2ClientConnection:
             if stream is not None and not stream.closed:
                 stream.closed = True
                 stream.error_fallbackable = False
+                self._release_stream_slot(stream)
                 stream.queue.put_nowait(
                     (
                         "error",
@@ -2412,36 +2566,42 @@ class _H2ClientConnection:
         *,
         has_body: bool,
     ) -> _H2Stream:
+        await self._acquire_stream_slot()
         stream_id = -1
-        async with self.write_lock:
-            if not self.alive:
-                raise McpUnavailableError(
-                    self.dead_reason or "MCP HTTP/2 connection is not available"
-                )
-            stream = _H2Stream(-1)
-            try:
-                stream_id = self.connection.get_next_available_stream_id()
-                stream.stream_id = stream_id
-                self.streams[stream_id] = stream
-                self.connection.send_headers(
-                    stream_id,
-                    list(headers),
-                    end_stream=not has_body,
-                )
-                outbound = self.connection.data_to_send()
-                if outbound:
-                    self.writer.write(outbound)
-                    await self.writer.drain()
-            except Exception as error:  # noqa: BLE001
-                stream.closed = True
-                if stream_id >= 0:
-                    self.streams.pop(stream_id, None)
-                if isinstance(error, (self.impl.exceptions.H2Error, OSError)):
-                    self._mark_dead(
-                        f"MCP HTTP/2 request failed: {error}",
-                        fallbackable=True,
+        stream = _H2Stream(-1)
+        stream.slot_held = True
+        try:
+            async with self.write_lock:
+                if not self.alive or self.closing:
+                    raise McpUnavailableError(
+                        self.dead_reason or "MCP HTTP/2 connection is not available"
                     )
-                raise
+                try:
+                    stream_id = self.connection.get_next_available_stream_id()
+                    stream.stream_id = stream_id
+                    self.streams[stream_id] = stream
+                    self.connection.send_headers(
+                        stream_id,
+                        list(headers),
+                        end_stream=not has_body,
+                    )
+                    outbound = self.connection.data_to_send()
+                    if outbound:
+                        self.writer.write(outbound)
+                        await self.writer.drain()
+                except Exception as error:  # noqa: BLE001
+                    stream.closed = True
+                    if stream_id >= 0:
+                        self.streams.pop(stream_id, None)
+                    if isinstance(error, (self.impl.exceptions.H2Error, OSError)):
+                        self._mark_dead(
+                            f"MCP HTTP/2 request failed: {error}",
+                            fallbackable=True,
+                        )
+                    raise
+        except BaseException:
+            self._release_stream_slot(stream)
+            raise
         self.client._h2_pool_stats["streams"] += 1
         return stream
 
@@ -2497,6 +2657,7 @@ class _H2ClientConnection:
             stream.closed = True
             stream.cancelled = True
             self.streams.pop(stream.stream_id, None)
+            self._release_stream_slot(stream)
             if self.alive:
                 with contextlib.suppress(Exception):
                     self.connection.reset_stream(
@@ -2512,6 +2673,7 @@ class _H2ClientConnection:
 
     async def close(self) -> None:
         self.closing = True
+        self._cancel_idle_timer()
         task = self.reader_task
         if self.alive:
             async with self.write_lock:
@@ -2915,6 +3077,8 @@ class McpHttpClient:
         http_proxy: str | None = None,
         https_proxy: str | None = None,
         http2: str | bool | None = None,
+        http2_max_streams: int | None = None,
+        http2_idle_timeout: float | None = None,
         server_request_handler: Callable[..., Any] | None = None,
     ) -> None:
         if isinstance(config_or_url, McpServerConfig):
@@ -2939,6 +3103,8 @@ class McpHttpClient:
                 http_proxy=http_proxy,
                 https_proxy=https_proxy,
                 http2=http2,
+                http2_max_streams=http2_max_streams,
+                http2_idle_timeout=http2_idle_timeout,
             )
         else:
             raise ValueError("McpHttpClient requires config or url")
@@ -2957,6 +3123,16 @@ class McpHttpClient:
         self.protocol_version = protocol_version or self.config.protocol_version
         self.max_redirects = self.config.max_redirects if max_redirects is None else max_redirects
         self._http2_mode = _parse_http2_mode(http2 if http2 is not None else self.config.http2)
+        self._http2_max_streams = _normalize_optional_positive_int(
+            http2_max_streams if http2_max_streams is not None else self.config.http2_max_streams,
+            "MCP http2_max_streams",
+        )
+        self._http2_idle_timeout = _normalize_optional_positive_seconds(
+            http2_idle_timeout
+            if http2_idle_timeout is not None
+            else self.config.http2_idle_timeout,
+            "MCP http2_idle_timeout",
+        )
         self._http2_negotiated: str | None = None
         self._http2_fallback = False
         self._http2_fallback_reason: str | None = None
@@ -2973,6 +3149,8 @@ class McpHttpClient:
             "cancelled_streams": 0,
             "goaway_events": 0,
             "closed_connections": 0,
+            "waited": 0,
+            "idle_closed": 0,
         }
         self._closed = False
         self._failed = False
@@ -3022,6 +3200,14 @@ class McpHttpClient:
         return self._http2_mode
 
     @property
+    def http2_max_streams(self) -> int | None:
+        return self._http2_max_streams
+
+    @property
+    def http2_idle_timeout(self) -> float | None:
+        return self._http2_idle_timeout
+
+    @property
     def http2_available(self) -> bool:
         return _load_h2_impl() is not None
 
@@ -3046,9 +3232,11 @@ class McpHttpClient:
         return dict(self._http2_last_trailers)
 
     @property
-    def http2_pool_stats(self) -> dict[str, int]:
-        stats = dict(self._h2_pool_stats)
+    def http2_pool_stats(self) -> dict[str, Any]:
+        stats: dict[str, Any] = dict(self._h2_pool_stats)
         stats["active_connections"] = len(self._h2_pool)
+        stats["max_streams"] = self._http2_max_streams
+        stats["idle_timeout"] = self._http2_idle_timeout
         return stats
 
     @property
@@ -3062,10 +3250,14 @@ class McpHttpClient:
             "negotiated": self._http2_negotiated,
             "fallback": self._http2_fallback,
             "reason": self._http2_fallback_reason,
+            "max_streams": self._http2_max_streams,
+            "idle_timeout": self._http2_idle_timeout,
             "pool": pool,
             "connections": pool["connections"],
             "reused": pool["reused"],
             "streams": pool["streams"],
+            "waited": pool["waited"],
+            "idle_closed": pool["idle_closed"],
         }
 
     @property
@@ -4036,7 +4228,7 @@ class McpHttpClient:
         key = self._h2_pool_key(url)
         async with self._h2_pool_lock:
             existing = self._h2_pool.get(key)
-            if existing is not None and existing.alive:
+            if existing is not None and existing.alive and not existing.closing:
                 self._h2_pool_stats["reused"] += 1
                 return existing
             if existing is not None:
@@ -4931,6 +5123,8 @@ class McpHttpClient:
             "cancelled_streams": 0,
             "goaway_events": 0,
             "closed_connections": 0,
+            "waited": 0,
+            "idle_closed": 0,
         }
         self.notifications.clear()
         self.cancelled_requests.clear()

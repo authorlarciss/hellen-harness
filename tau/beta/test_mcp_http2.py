@@ -488,6 +488,141 @@ def test_mcp_http2_config_defaults_validation_mapping_and_repr() -> None:
         )
 
 
+def test_mcp_http2_stream_limit_idle_config_mapping_env_and_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    default = McpServerConfig(
+        server_id="tune-defaults",
+        transport="http",
+        url="http://127.0.0.1:1/mcp",
+    )
+    assert default.http2_max_streams is None
+    assert default.http2_idle_timeout is None
+    configured = McpServerConfig(
+        server_id="tune",
+        transport="http",
+        url="http://127.0.0.1:1/mcp",
+        http2_max_streams=4,
+        http2_idle_timeout=2.5,
+    )
+    assert configured.http2_max_streams == 4
+    assert configured.http2_idle_timeout == 2.5
+    assert "http2_max_streams=4" in repr(configured)
+    assert "http2_idle_timeout=2.5" in repr(configured)
+    for kwargs in (
+        {"http2_max_streams": 0},
+        {"http2_max_streams": -1},
+        {"http2_max_streams": True},
+        {"http2_max_streams": 1.5},
+        {"http2_idle_timeout": 0},
+        {"http2_idle_timeout": -0.1},
+        {"http2_idle_timeout": True},
+        {"http2_idle_timeout": float("nan")},
+        {"http2_idle_timeout": float("inf")},
+    ):
+        with pytest.raises(ValueError):
+            McpServerConfig(
+                server_id="tune-bad",
+                transport="http",
+                url="http://127.0.0.1:1/mcp",
+                **kwargs,
+            )
+    mapped = McpServerConfig.from_mapping(
+        {
+            "id": "tune-mapped",
+            "transport": "http",
+            "url": "http://127.0.0.1:1/mcp",
+            "http2MaxStreams": 2,
+            "http2IdleTimeout": 1.25,
+        }
+    )
+    assert mapped.http2_max_streams == 2
+    assert mapped.http2_idle_timeout == 1.25
+    mapped_snake = McpServerConfig.from_mapping(
+        {
+            "id": "tune-snake",
+            "transport": "http",
+            "url": "http://127.0.0.1:1/mcp",
+            "http2_max_concurrent_streams": 3,
+            "http2_idle_timeout_s": 0.5,
+        }
+    )
+    assert mapped_snake.http2_max_streams == 3
+    assert mapped_snake.http2_idle_timeout == 0.5
+    with pytest.raises(ValueError, match="http2_max_streams"):
+        McpServerConfig.from_mapping(
+            {
+                "id": "tune-map-bad",
+                "transport": "http",
+                "url": "http://127.0.0.1:1/mcp",
+                "http2_max_streams": 0,
+            }
+        )
+
+    monkeypatch.setenv("MCP_HTTP2_MAX_STREAMS", "5")
+    monkeypatch.setenv("HELLEN_MCP_HTTP2_IDLE_TIMEOUT", "0.75")
+    env_mapped = McpServerConfig.from_mapping(
+        {
+            "id": "tune-env",
+            "transport": "http",
+            "url": "http://127.0.0.1:1/mcp",
+        }
+    )
+    assert env_mapped.http2_max_streams == 5
+    assert env_mapped.http2_idle_timeout == 0.75
+    explicit = McpServerConfig.from_mapping(
+        {
+            "id": "tune-env-override",
+            "transport": "http",
+            "url": "http://127.0.0.1:1/mcp",
+            "http2_max_streams": 7,
+            "http2_idle_timeout": None,
+        }
+    )
+    assert explicit.http2_max_streams == 7
+    assert explicit.http2_idle_timeout is None
+    monkeypatch.setenv("MCP_HTTP2_MAX_STREAMS", "bad")
+    with pytest.raises(ValueError, match="numeric"):
+        McpServerConfig.from_mapping(
+            {
+                "id": "tune-env-bad",
+                "transport": "http",
+                "url": "http://127.0.0.1:1/mcp",
+            }
+        )
+
+    client_config = McpServerConfig(
+        server_id="tune-client",
+        transport="http",
+        url="http://127.0.0.1:1/mcp",
+        http2_max_streams=3,
+        http2_idle_timeout=1.5,
+    )
+    client = McpHttpClient(client_config)
+    try:
+        assert client.http2_max_streams == 3
+        assert client.http2_idle_timeout == 1.5
+        meta = client.http2_metadata
+        assert meta["max_streams"] == 3
+        assert meta["idle_timeout"] == 1.5
+        assert meta["pool"]["max_streams"] == 3
+        assert meta["pool"]["idle_timeout"] == 1.5
+        assert meta["pool"]["waited"] == 0
+        assert meta["pool"]["idle_closed"] == 0
+    finally:
+        asyncio.run(client.close())
+    client_override = McpHttpClient(
+        "http://127.0.0.1:1/mcp",
+        http2_max_streams=2,
+        http2_idle_timeout=0.25,
+    )
+    try:
+        assert client_override.http2_max_streams == 2
+        assert client_override.http2_idle_timeout == 0.25
+    finally:
+        asyncio.run(client_override.close())
+
+
 async def test_mcp_http2_h2c_required_and_auto_json_rpc_headers_session_delete() -> None:
     if not _h2_available():
         pytest.skip("h2 optional dependency unavailable")
@@ -885,6 +1020,200 @@ async def test_mcp_http2_pool_goaway_and_eof_reconnect() -> None:
             await client.close()
     finally:
         await eof_server.close()
+
+
+async def test_mcp_http2_pool_max_streams_queue_and_timeout() -> None:
+    if not _h2_available():
+        pytest.skip("h2 optional dependency unavailable")
+    server = _H2TestServer()
+    await server.start()
+    try:
+        client = McpHttpClient(
+            McpServerConfig(
+                server_id="h2-max-streams",
+                transport="http",
+                url=server.url + "/mcp?mode=slow_on_arg",
+                http2="required",
+                http2_max_streams=1,
+            ),
+            timeout_s=3.0,
+        )
+        try:
+            await client.initialize()
+            await client.list_tools()
+            assert client.http2_pool_stats["active_connections"] == 1
+            connection = next(iter(client._h2_pool.values()))  # noqa: SLF001
+            assert connection.max_streams == 1
+            assert connection.active_streams == 0
+            baseline_waited = client.http2_pool_stats["waited"]
+
+            slow_task = asyncio.create_task(
+                client.request(
+                    "tools/call",
+                    {"name": "echo_tool", "arguments": {"slow": True, "text": "slow-1"}},
+                    timeout_s=0.8,
+                )
+            )
+            for _ in range(100):
+                if any(
+                    isinstance(item["body"], dict)
+                    and item["body"].get("params", {}).get("arguments", {}).get("text") == "slow-1"
+                    for item in server.requests
+                ):
+                    break
+                await asyncio.sleep(0.01)
+            assert connection.active_streams == 1
+
+            # A queued request that exceeds its own timeout must not be sent.
+            queued_timeout = asyncio.create_task(
+                client.request(
+                    "tools/call",
+                    {
+                        "name": "echo_tool",
+                        "arguments": {"slow": False, "text": "queued-timeout"},
+                    },
+                    timeout_s=0.12,
+                )
+            )
+            with pytest.raises(McpTimeoutError):
+                await queued_timeout
+            assert connection.active_streams == 1
+            assert not any(
+                isinstance(item["body"], dict)
+                and item["body"].get("params", {}).get("arguments", {}).get("text")
+                == "queued-timeout"
+                for item in server.requests
+            )
+            assert client.http2_pool_stats["waited"] >= baseline_waited + 1
+
+            assert connection.active_streams == 1
+            # A queued request that waits within its timeout runs after slot frees.
+            queued_fast = asyncio.create_task(
+                client.request(
+                    "tools/call",
+                    {
+                        "name": "echo_tool",
+                        "arguments": {"slow": False, "text": "queued-fast"},
+                    },
+                    timeout_s=2.0,
+                )
+            )
+            await asyncio.sleep(0.05)
+            assert connection.active_streams == 1
+            with pytest.raises(McpTimeoutError):
+                await slow_task
+            fast_result = await queued_fast
+            assert fast_result["content"][0]["text"] == "h2-ok"
+            assert connection.active_streams == 0
+            assert server.connections == 1
+            assert client.http2_pool_stats["connections"] == 1
+            assert client.http2_pool_stats["waited"] >= baseline_waited + 2
+            assert client.http2_metadata["max_streams"] == 1
+            assert client.http2_metadata["pool"]["waited"] >= baseline_waited + 2
+        finally:
+            await client.close()
+    finally:
+        await server.close()
+
+
+async def test_mcp_http2_pool_idle_timeout_reconnect_and_cancel_on_close() -> None:
+    if not _h2_available():
+        pytest.skip("h2 optional dependency unavailable")
+    server = _H2TestServer()
+    await server.start()
+    try:
+        client = McpHttpClient(
+            McpServerConfig(
+                server_id="h2-idle",
+                transport="http",
+                url=server.url + "/mcp?mode=slow_on_arg",
+                http2="required",
+                http2_idle_timeout=0.12,
+            ),
+            timeout_s=3.0,
+        )
+        try:
+            await client.initialize()
+            assert client.http2_pool_stats["active_connections"] == 1
+            assert client.http2_pool_stats["idle_closed"] == 0
+            # A new active stream cancels the idle timer.
+            slow_task = asyncio.create_task(
+                client.request(
+                    "tools/call",
+                    {"name": "echo_tool", "arguments": {"slow": True, "text": "idle-hold"}},
+                )
+            )
+            for _ in range(100):
+                if any(
+                    isinstance(item["body"], dict)
+                    and item["body"].get("params", {}).get("arguments", {}).get("text")
+                    == "idle-hold"
+                    for item in server.requests
+                ):
+                    break
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.25)
+            assert client.http2_pool_stats["active_connections"] == 1
+            assert client.http2_pool_stats["idle_closed"] == 0
+            slow_task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await slow_task
+            assert client.http2_pool_stats["active_connections"] == 1
+            # After the last stream ends, idle timeout closes/invalidate pool.
+            for _ in range(200):
+                if client.http2_pool_stats["active_connections"] == 0:
+                    break
+                await asyncio.sleep(0.02)
+            assert client.http2_pool_stats["active_connections"] == 0
+            assert client.http2_pool_stats["idle_closed"] >= 1
+            assert client.http2_pool_stats["closed_connections"] >= 1
+            for _ in range(100):
+                if server.active_connections == 0:
+                    break
+                await asyncio.sleep(0.02)
+            assert server.active_connections == 0
+            # Next request reconnects with a new h2 connection.
+            reconnected = await client.request(
+                "tools/call",
+                {"name": "echo_tool", "arguments": {"slow": False, "text": "after-idle"}},
+            )
+            assert reconnected["content"][0]["text"] == "h2-ok"
+            assert server.connections == 2
+            assert client.http2_pool_stats["connections"] == 2
+            assert client.http2_pool_stats["active_connections"] == 1
+            assert client.http2_metadata["idle_timeout"] == 0.12
+            assert client.http2_metadata["pool"]["idle_closed"] >= 1
+        finally:
+            await client.close()
+
+        # close() cancels a pending idle timer; no deferred idle close occurs.
+        close_server = _H2TestServer()
+        await close_server.start()
+        try:
+            close_client = McpHttpClient(
+                McpServerConfig(
+                    server_id="h2-idle-close",
+                    transport="http",
+                    url=close_server.url + "/mcp",
+                    http2="required",
+                    http2_idle_timeout=0.12,
+                ),
+                timeout_s=3.0,
+            )
+            await close_client.request(
+                "tools/call",
+                {"name": "echo_tool", "arguments": {"text": "close-me"}},
+            )
+            await close_client.close()
+            await asyncio.sleep(0.25)
+            assert close_client.http2_pool_stats["active_connections"] == 0
+            assert close_client.http2_pool_stats["idle_closed"] == 0
+            assert close_client.http2_pool_stats["closed_connections"] >= 1
+            assert close_client.closed is True
+        finally:
+            await close_server.close()
+    finally:
+        await server.close()
 
 
 async def test_mcp_http2_redirect_auth_drop_and_errors() -> None:
