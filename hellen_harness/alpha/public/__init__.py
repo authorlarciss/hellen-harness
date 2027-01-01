@@ -164,6 +164,22 @@ from hellen_harness.alpha.public.embedding_provider import (
     LocalSentenceTransformerProvider as LocalSentenceTransformerProvider,
 )
 from hellen_harness.alpha.public.embedding_provider import (
+    OnnxEmbeddingConfig as OnnxEmbeddingConfig,
+)
+from hellen_harness.alpha.public.embedding_provider import (
+    OnnxEmbeddingDimensionError as OnnxEmbeddingDimensionError,
+)
+from hellen_harness.alpha.public.embedding_provider import OnnxEmbeddingError as OnnxEmbeddingError
+from hellen_harness.alpha.public.embedding_provider import (
+    OnnxEmbeddingProvider as OnnxEmbeddingProvider,
+)
+from hellen_harness.alpha.public.embedding_provider import (
+    OnnxEmbeddingResponseError as OnnxEmbeddingResponseError,
+)
+from hellen_harness.alpha.public.embedding_provider import (
+    OnnxEmbeddingUnavailableError as OnnxEmbeddingUnavailableError,
+)
+from hellen_harness.alpha.public.embedding_provider import (
     SentenceTransformerEmbeddingConfig as SentenceTransformerEmbeddingConfig,
 )
 from hellen_harness.alpha.public.embedding_provider import (
@@ -305,6 +321,12 @@ from hellen_harness.alpha.public.web import WebSearchItem as WebSearchItem
 from hellen_harness.alpha.public.web import WebSearchProvider as WebSearchProvider
 
 __all__ = [
+    "OnnxEmbeddingConfig",
+    "OnnxEmbeddingProvider",
+    "OnnxEmbeddingError",
+    "OnnxEmbeddingUnavailableError",
+    "OnnxEmbeddingResponseError",
+    "OnnxEmbeddingDimensionError",
     "SentenceTransformerError",
     "SentenceTransformerUnavailableError",
     "LocalEmbeddingDimensionError",

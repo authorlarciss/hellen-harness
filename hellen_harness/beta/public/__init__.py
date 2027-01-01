@@ -217,6 +217,20 @@ from hellen_harness.beta.public.embedding_provider import (
 from hellen_harness.beta.public.embedding_provider import (
     LocalSentenceTransformerProvider as LocalSentenceTransformerProvider,
 )
+from hellen_harness.beta.public.embedding_provider import OnnxEmbeddingConfig as OnnxEmbeddingConfig
+from hellen_harness.beta.public.embedding_provider import (
+    OnnxEmbeddingDimensionError as OnnxEmbeddingDimensionError,
+)
+from hellen_harness.beta.public.embedding_provider import OnnxEmbeddingError as OnnxEmbeddingError
+from hellen_harness.beta.public.embedding_provider import (
+    OnnxEmbeddingProvider as OnnxEmbeddingProvider,
+)
+from hellen_harness.beta.public.embedding_provider import (
+    OnnxEmbeddingResponseError as OnnxEmbeddingResponseError,
+)
+from hellen_harness.beta.public.embedding_provider import (
+    OnnxEmbeddingUnavailableError as OnnxEmbeddingUnavailableError,
+)
 from hellen_harness.beta.public.embedding_provider import (
     SentenceTransformerEmbeddingConfig as SentenceTransformerEmbeddingConfig,
 )
@@ -540,6 +554,12 @@ from hellen_harness.psi.contracts.alpha import WaitOutcome as WaitOutcome
 from hellen_harness.psi.contracts.alpha import WaitResult as WaitResult
 
 __all__ = [
+    "OnnxEmbeddingConfig",
+    "OnnxEmbeddingProvider",
+    "OnnxEmbeddingError",
+    "OnnxEmbeddingUnavailableError",
+    "OnnxEmbeddingResponseError",
+    "OnnxEmbeddingDimensionError",
     "SentenceTransformerError",
     "SentenceTransformerUnavailableError",
     "LocalEmbeddingDimensionError",

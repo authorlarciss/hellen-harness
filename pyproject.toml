@@ -21,6 +21,10 @@ dependencies = [
 mcp-http2 = [
     "h2>=4.1,<5",
 ]
+onnx-embedding = [
+    "onnxruntime>=1.17",
+    "tokenizers>=0.15",
+]
 dev = [
     "ruff>=0.6",
     "mypy>=1.10",

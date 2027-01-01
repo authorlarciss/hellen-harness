@@ -4404,7 +4404,14 @@ class McpHttpClient:
             with contextlib.suppress(Exception, asyncio.CancelledError):
                 await asyncio.shield(connection.reset_stream(stream))
             raise
-        except Exception:
+        except Exception as error:
+            if stream.closed and stream.error_fallbackable and not stream.received_response:
+                if isinstance(error, _Http2AttemptError):
+                    raise
+                raise _Http2AttemptError(
+                    f"MCP HTTP/2 request failed: {_redact_text(str(error), self._secrets())}",
+                    fallbackable=True,
+                ) from error
             if not stream.closed:
                 with contextlib.suppress(Exception):
                     await connection.reset_stream(stream)

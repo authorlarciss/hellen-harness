@@ -109,6 +109,14 @@ from hellen_harness.alpha.public import ModelManifest as ModelManifest
 from hellen_harness.alpha.public import ModelNotExecutableError as ModelNotExecutableError
 from hellen_harness.alpha.public import ModelNotFoundError as ModelNotFoundError
 from hellen_harness.alpha.public import ModelProfile as ModelProfile
+from hellen_harness.alpha.public import OnnxEmbeddingConfig as OnnxEmbeddingConfig
+from hellen_harness.alpha.public import OnnxEmbeddingDimensionError as OnnxEmbeddingDimensionError
+from hellen_harness.alpha.public import OnnxEmbeddingError as OnnxEmbeddingError
+from hellen_harness.alpha.public import OnnxEmbeddingProvider as OnnxEmbeddingProvider
+from hellen_harness.alpha.public import OnnxEmbeddingResponseError as OnnxEmbeddingResponseError
+from hellen_harness.alpha.public import (
+    OnnxEmbeddingUnavailableError as OnnxEmbeddingUnavailableError,
+)
 from hellen_harness.alpha.public import PolicyDecision as PolicyDecision
 from hellen_harness.alpha.public import PolicyDeniedError as PolicyDeniedError
 from hellen_harness.alpha.public import PolicySpec as PolicySpec
@@ -283,6 +291,12 @@ from hellen_harness.alpha.public.participant_invoke import (
 from hellen_harness.alpha.public.participant_invoke import ParticipantInvoker as ParticipantInvoker
 
 __all__ = [
+    "OnnxEmbeddingConfig",
+    "OnnxEmbeddingProvider",
+    "OnnxEmbeddingError",
+    "OnnxEmbeddingUnavailableError",
+    "OnnxEmbeddingResponseError",
+    "OnnxEmbeddingDimensionError",
     "SentenceTransformerError",
     "SentenceTransformerUnavailableError",
     "LocalEmbeddingDimensionError",
