@@ -35,7 +35,7 @@ from hellen_harness.psi.contracts.alpha import (
     SessionProfile,
 )
 
-#: Default absolute depth cap; TODO: move to runtime config/env policy.
+#: Default absolute depth cap; runtime may override via max_agent_depth policy.
 DEFAULT_MAX_AGENT_DEPTH = 4
 
 

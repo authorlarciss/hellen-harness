@@ -1,7 +1,7 @@
 """Model/tool loop: sync run + streaming stream/run_stream.
 
 Sync send использует run(); SessionService.send_stream использует stream().
-TODO: runtime/UI stream wiring остаётся отдельным слоем.
+Stream wiring belongs to the runtime session layer.
 """
 
 from __future__ import annotations

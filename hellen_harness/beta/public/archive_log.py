@@ -67,13 +67,13 @@ def _validate_lease_participant_id(participant_id: str | None) -> str | None:
     return participant_id
 
 
-#: TODO: lease пока in-memory; dyn уже хранится в ArchiveEngine/storage.
 class ArchiveSessionLog:
     """ISessionLog поверх ArchiveSessionStore.
 
     `create_session`, `session`, `sessions`, `read`, `append_turn`
-    делегируются в archive store. Lease и dyn временно хранятся в памяти
-    процесса; контракт ISessionLog сохранён.
+    делегируются в archive store. Lease использует переданный
+    ISessionLeaseBackend, а без backend — in-memory fallback по контракту;
+    dyn хранится в ArchiveEngine/storage.
     """
 
     def __init__(

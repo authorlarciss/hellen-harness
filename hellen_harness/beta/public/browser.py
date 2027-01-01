@@ -27,6 +27,7 @@ limits; TLS SNI/certificate validation stays browser-side.
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 import asyncio
 import base64
 import contextlib
@@ -1468,7 +1469,7 @@ def make_route_handler(guard: BrowserRouteGuard) -> Any:
     return handler
 
 
-class BrowserBackend:
+class BrowserBackend(ABC):
     """Abstract high-level browser backend for BrowserTool."""
 
     allowed_domains: tuple[str, ...] = ()
@@ -1479,9 +1480,11 @@ class BrowserBackend:
     async def ensure_available(self) -> None:
         return None
 
+    @abstractmethod
     async def navigate(self, session_id: str, url: str) -> dict[str, Any]:
-        raise NotImplementedError
+        ...
 
+    @abstractmethod
     async def snapshot(
         self,
         session_id: str,
@@ -1489,8 +1492,9 @@ class BrowserBackend:
         depth: int | None = None,
         boxes: bool = False,
     ) -> dict[str, Any]:
-        raise NotImplementedError
+        ...
 
+    @abstractmethod
     async def click(
         self,
         session_id: str,
@@ -1498,8 +1502,9 @@ class BrowserBackend:
         ref: str | None = None,
         selector: str | None = None,
     ) -> dict[str, Any]:
-        raise NotImplementedError
+        ...
 
+    @abstractmethod
     async def type_text(
         self,
         session_id: str,
@@ -1508,8 +1513,9 @@ class BrowserBackend:
         selector: str | None = None,
         text: str,
     ) -> dict[str, Any]:
-        raise NotImplementedError
+        ...
 
+    @abstractmethod
     async def read_text(
         self,
         session_id: str,
@@ -1517,10 +1523,11 @@ class BrowserBackend:
         ref: str | None = None,
         selector: str | None = None,
     ) -> str:
-        raise NotImplementedError
+        ...
 
+    @abstractmethod
     async def screenshot(self, session_id: str, *, full_page: bool = False) -> bytes:
-        raise NotImplementedError
+        ...
 
     async def close_session(self, session_id: str) -> None:
         return None

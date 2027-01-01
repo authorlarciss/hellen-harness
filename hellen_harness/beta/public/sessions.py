@@ -1440,7 +1440,8 @@ class SessionService:
                                 tool_result=tool_event.tool_result,
                             )
                         elif tool_event.kind is ToolStreamKind.ERROR:
-                            # TODO: persist failed ToolStep/approval audit metadata if needed.
+                            # Tool loop already owns failed-tool/approval policy;
+                            # stream the error event without mutating turn state.
                             yield StreamEvent(
                                 StreamKind.ERROR,
                                 error=tool_event.error or "tool loop failed",
