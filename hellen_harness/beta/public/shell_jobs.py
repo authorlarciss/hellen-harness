@@ -1,12 +1,14 @@
-"""Background shell jobs over fail-closed SandboxBackend (no persistent PTY)."""
+"""Background shell jobs over fail-closed SandboxBackend with optional PTY control."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import inspect
+import json
 import math
 import re
+import socket
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -213,6 +215,7 @@ class ShellJob:
     pty_rows: int | None = None
     pty_cols: int | None = None
     pty_raw: bool = False
+    pty_backend: str | None = None
 
     def __post_init__(self) -> None:
         if not str(self.id).strip():
@@ -236,6 +239,10 @@ class ShellJob:
             self.pty_raw,
             prefix="shell job",
         )
+        if self.pty_backend is not None and (
+            not isinstance(self.pty_backend, str) or not self.pty_backend.strip()
+        ):
+            raise ValueError("shell job pty_backend must be a non-empty string or None")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -265,6 +272,7 @@ class ShellJob:
             "pty_rows": self.pty_rows,
             "pty_cols": self.pty_cols,
             "pty_raw": self.pty_raw,
+            "pty_backend": self.pty_backend,
         }
 
 
@@ -296,6 +304,10 @@ class _JobEntry:
     pty_rows: int | None = None
     pty_cols: int | None = None
     pty_raw: bool = False
+    pty_backend: str | None = None
+    pty_control_socket: socket.socket | None = None
+    pty_control_peer: socket.socket | None = None
+    pty_control_lock: asyncio.Lock | None = None
     stdin_queue: asyncio.Queue[str | None] | None = None
     task: asyncio.Task[None] | None = None
 
@@ -326,6 +338,7 @@ class _JobEntry:
             pty_rows=self.pty_rows,
             pty_cols=self.pty_cols,
             pty_raw=self.pty_raw,
+            pty_backend=self.pty_backend,
         )
 
     def append_output(self, stream_name: str, text: str) -> None:
@@ -687,6 +700,18 @@ class JobManager:
         now = self._clock()
         job_id = f"job_{uuid4().hex}"
         stdin_queue: asyncio.Queue[str | None] | None = asyncio.Queue() if interactive else None
+        pty_backend: str | None = None
+        pty_control_socket: socket.socket | None = None
+        pty_control_peer: socket.socket | None = None
+        pty_control_lock: asyncio.Lock | None = None
+        if pty:
+            raw_backend = getattr(sandbox, "pty_backend", None)
+            if callable(raw_backend):
+                with contextlib.suppress(Exception):
+                    raw_backend = raw_backend()
+            pty_backend = str(raw_backend) if raw_backend is not None else "unknown"
+            pty_control_socket, pty_control_peer = socket.socketpair()
+            pty_control_lock = asyncio.Lock()
         request = SandboxCommand(
             command=command,
             cwd=resolved_cwd,
@@ -720,6 +745,10 @@ class JobManager:
             pty_rows=pty_rows,
             pty_cols=pty_cols,
             pty_raw=pty_raw,
+            pty_backend=pty_backend,
+            pty_control_socket=pty_control_socket,
+            pty_control_peer=pty_control_peer,
+            pty_control_lock=pty_control_lock,
             stdin_queue=stdin_queue,
         )
         self._jobs[job_id] = entry
@@ -733,30 +762,29 @@ class JobManager:
         *,
         on_output: Callable[[str, str], None],
         stdin_queue: asyncio.Queue[str | None] | None = None,
+        control_fd: int | None = None,
     ) -> SandboxResult:
         if bool(getattr(sandbox, "supports_job_streaming", False)):
             method = getattr(sandbox, "run_stream", None)
             if callable(method):
+                parameters: Mapping[str, inspect.Parameter]
+                try:
+                    parameters = inspect.signature(method).parameters
+                except (TypeError, ValueError):
+                    parameters = {}
+                has_var_kwargs = any(
+                    item.kind is inspect.Parameter.VAR_KEYWORD for item in parameters.values()
+                )
+                if stdin_queue is not None and not ("stdin_queue" in parameters or has_var_kwargs):
+                    raise SandboxUnavailableError(
+                        "sandbox backend does not support interactive stdin streaming"
+                    )
+                stream_kwargs: dict[str, Any] = {"on_output": on_output}
                 if stdin_queue is not None:
-                    parameters: Mapping[str, inspect.Parameter]
-                    try:
-                        parameters = inspect.signature(method).parameters
-                    except (TypeError, ValueError):
-                        parameters = {}
-                    accepts = "stdin_queue" in parameters or any(
-                        item.kind is inspect.Parameter.VAR_KEYWORD for item in parameters.values()
-                    )
-                    if not accepts:
-                        raise SandboxUnavailableError(
-                            "sandbox backend does not support interactive stdin streaming"
-                        )
-                    raw = method(
-                        request,
-                        on_output=on_output,
-                        stdin_queue=stdin_queue,
-                    )
-                else:
-                    raw = method(request, on_output=on_output)
+                    stream_kwargs["stdin_queue"] = stdin_queue
+                if control_fd is not None and ("control_fd" in parameters or has_var_kwargs):
+                    stream_kwargs["control_fd"] = control_fd
+                raw = method(request, **stream_kwargs)
                 if inspect.isawaitable(raw):
                     raw = await raw
                 return _normalize_result(raw)
@@ -774,6 +802,15 @@ class JobManager:
             raw = await raw
         return _normalize_result(raw)
 
+    @staticmethod
+    def _close_pty_control(entry: _JobEntry) -> None:
+        for attr in ("pty_control_socket", "pty_control_peer"):
+            sock = getattr(entry, attr, None)
+            if sock is not None:
+                with contextlib.suppress(OSError, Exception):
+                    sock.close()
+                setattr(entry, attr, None)
+
     async def _run_job(
         self,
         entry: _JobEntry,
@@ -784,6 +821,7 @@ class JobManager:
             await self._run_job_inner(entry, sandbox, request)
         finally:
             entry.stdin_open = False
+            self._close_pty_control(entry)
 
     async def _run_job_inner(
         self,
@@ -792,12 +830,16 @@ class JobManager:
         request: SandboxCommand,
     ) -> None:
         try:
+            control_fd = (
+                entry.pty_control_peer.fileno() if entry.pty_control_peer is not None else None
+            )
             result = await asyncio.wait_for(
                 self._invoke_sandbox(
                     sandbox,
                     request,
                     on_output=entry.append_output,
                     stdin_queue=entry.stdin_queue,
+                    control_fd=control_fd,
                 ),
                 timeout=entry.timeout_s,
             )
@@ -990,6 +1032,245 @@ class JobManager:
     write_stdin = input
     send_stdin = input
 
+    async def _pty_control_request(
+        self,
+        entry: _JobEntry,
+        request: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        sock = entry.pty_control_socket
+        if sock is None:
+            raise ValueError("PTY control is not available for this job")
+        if entry.status is not ShellJobStatus.RUNNING:
+            raise ValueError(f"shell job {entry.id!r} is not running (status={entry.status.value})")
+        lock = entry.pty_control_lock
+        if lock is None:
+            lock = asyncio.Lock()
+            entry.pty_control_lock = lock
+
+        def send_recv() -> dict[str, Any]:
+            payload = (
+                json.dumps(dict(request), separators=(",", ":"), ensure_ascii=False) + "\n"
+            ).encode("utf-8")
+            sock.settimeout(2.0)
+            sock.sendall(payload)
+            buffer = b""
+            while b"\n" not in buffer:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    raise ConnectionError("PTY control closed")
+                buffer += chunk
+                if len(buffer) > 64 * 1024:
+                    raise ValueError("PTY control response too large")
+            line, _rest = buffer.split(b"\n", 1)
+            response = json.loads(line.decode("utf-8"))
+            if not isinstance(response, dict):
+                raise ValueError("PTY control response must be a JSON object")
+            return response
+
+        async with lock:
+            try:
+                response = await asyncio.to_thread(send_recv)
+            except (
+                OSError,
+                ConnectionError,
+                TimeoutError,
+                ValueError,
+                json.JSONDecodeError,
+            ) as error:
+                raise ValueError(f"PTY control failed: {error}") from error
+        if not response.get("ok"):
+            raise ValueError(str(response.get("error", "PTY control request failed")))
+        return response
+
+    def _lookup_control_entry(
+        self,
+        job_id: str,
+        session_id: SessionId | str | None,
+        owner: DynOwner | str | None,
+    ) -> _JobEntry | None:
+        self._prune_locked()
+        entry = self._jobs.get(str(job_id))
+        if entry is None:
+            return None
+        if session_id is not None or owner is not None:
+            resolved_session, resolved_owner = self._visible(
+                "default" if session_id is None else session_id,
+                owner if owner is not None else DynOwner.SHARED,
+            )
+            if entry.session_id != resolved_session or entry.owner != resolved_owner:
+                return None
+        return entry
+
+    async def resize(
+        self,
+        *args: Any,
+        job_id: str | None = None,
+        rows: int | None = None,
+        cols: int | None = None,
+        session_id: SessionId | str | None = None,
+        owner: DynOwner | str | None = None,
+        session: SessionId | str | None = None,
+    ) -> ShellJob | None:
+        """Resize a running PTY job via the separate control fd.
+
+        Supports ``resize(session_id, owner, job_id, rows, cols)`` and
+        ``resize(job_id, rows, cols, session_id=..., owner=...)``.
+        """
+        if session is not None and session_id is None:
+            session_id = session
+        if len(args) >= 5:
+            if session_id is None:
+                session_id = args[0]
+            if owner is None:
+                owner = args[1]
+            job_id = str(args[2])
+            if rows is None:
+                rows = args[3]
+            if cols is None:
+                cols = args[4]
+        elif len(args) >= 3:
+            if job_id is None:
+                if (
+                    isinstance(args[1], int)
+                    and not isinstance(args[1], bool)
+                    and isinstance(args[2], int)
+                    and not isinstance(args[2], bool)
+                ):
+                    job_id = str(args[0])
+                    if rows is None:
+                        rows = args[1]
+                    if cols is None:
+                        cols = args[2]
+                    if len(args) >= 4 and owner is None:
+                        owner = args[3]
+                    if len(args) >= 5 and session_id is None:
+                        session_id = args[4]
+                else:
+                    if session_id is None:
+                        session_id = args[0]
+                    if owner is None:
+                        owner = args[1]
+                    job_id = str(args[2])
+                    if len(args) >= 4 and rows is None:
+                        rows = args[3]
+                    if len(args) >= 5 and cols is None:
+                        cols = args[4]
+        elif len(args) == 2 and job_id is None:
+            if isinstance(args[1], int) and not isinstance(args[1], bool):
+                job_id = str(args[0])
+                if cols is None:
+                    cols = args[1]
+            else:
+                job_id = str(args[0])
+        elif len(args) == 1 and job_id is None:
+            job_id = str(args[0])
+        if job_id is None or not str(job_id).strip():
+            raise ValueError("shell.job_resize requires non-empty job_id")
+        if isinstance(rows, bool) or not isinstance(rows, int) or rows < 1 or rows > 1000:
+            raise ValueError("shell.job_resize rows must be an integer between 1 and 1000")
+        if isinstance(cols, bool) or not isinstance(cols, int) or cols < 1 or cols > 1000:
+            raise ValueError("shell.job_resize cols must be an integer between 1 and 1000")
+        entry = self._lookup_control_entry(job_id, session_id, owner)
+        if entry is None:
+            return None
+        if not entry.pty:
+            raise ValueError(f"shell job {job_id!r} is not a PTY job")
+        response = await self._pty_control_request(
+            entry,
+            {"op": "resize", "rows": rows, "cols": cols},
+        )
+        actual_rows = response.get("rows", rows)
+        actual_cols = response.get("cols", cols)
+        if isinstance(actual_rows, int) and not isinstance(actual_rows, bool):
+            entry.pty_rows = actual_rows
+        if isinstance(actual_cols, int) and not isinstance(actual_cols, bool):
+            entry.pty_cols = actual_cols
+        return entry.snapshot()
+
+    resize_pty = resize
+
+    async def termios(
+        self,
+        *args: Any,
+        job_id: str | None = None,
+        raw: bool | None = None,
+        echo: bool | None = None,
+        canonical: bool | None = None,
+        session_id: SessionId | str | None = None,
+        owner: DynOwner | str | None = None,
+        session: SessionId | str | None = None,
+    ) -> ShellJob | None:
+        """Modify PTY termios flags (raw/echo/canonical) via control fd."""
+        if session is not None and session_id is None:
+            session_id = session
+        if len(args) >= 3:
+            if (
+                job_id is None
+                and (args[1] is None or isinstance(args[1], bool))
+                and (args[2] is None or isinstance(args[2], bool))
+            ):
+                job_id = str(args[0])
+                if raw is None:
+                    raw = args[1]
+                if echo is None:
+                    echo = args[2]
+                if len(args) >= 4 and canonical is None:
+                    canonical = args[3]
+            else:
+                if session_id is None:
+                    session_id = args[0]
+                if owner is None:
+                    owner = args[1]
+                job_id = str(args[2])
+                if len(args) >= 4 and raw is None:
+                    raw = args[3]
+                if len(args) >= 5 and echo is None:
+                    echo = args[4]
+                if len(args) >= 6 and canonical is None:
+                    canonical = args[5]
+        elif len(args) == 2 and job_id is None:
+            if args[1] is None or isinstance(args[1], bool):
+                job_id = str(args[0])
+                if raw is None:
+                    raw = args[1]
+            else:
+                session_id = args[0]
+                owner = args[1]
+        elif len(args) == 1 and job_id is None:
+            job_id = str(args[0])
+        if job_id is None or not str(job_id).strip():
+            raise ValueError("shell.job_termios requires non-empty job_id")
+        for name, value in (
+            ("raw", raw),
+            ("echo", echo),
+            ("canonical", canonical),
+        ):
+            if value is not None and not isinstance(value, bool):
+                raise ValueError(f"shell.job_termios {name} must be a boolean or null")
+        if raw is None and echo is None and canonical is None:
+            raise ValueError("shell.job_termios requires at least one of raw, echo, canonical")
+        entry = self._lookup_control_entry(job_id, session_id, owner)
+        if entry is None:
+            return None
+        if not entry.pty:
+            raise ValueError(f"shell job {job_id!r} is not a PTY job")
+        response = await self._pty_control_request(
+            entry,
+            {
+                "op": "termios",
+                "raw": raw,
+                "echo": echo,
+                "canonical": canonical,
+            },
+        )
+        if raw is not None:
+            entry.pty_raw = raw
+        elif isinstance(response.get("is_raw"), bool):
+            entry.pty_raw = bool(response["is_raw"])
+        return entry.snapshot()
+
+    set_termios = termios
+
     async def kill(
         self,
         session_id: SessionId | str,
@@ -1011,6 +1292,7 @@ class JobManager:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
+        self._close_pty_control(entry)
         if entry.status is ShellJobStatus.RUNNING:
             entry.status = ShellJobStatus.KILLED
             entry.exit_code = None
@@ -1029,6 +1311,7 @@ class JobManager:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         for entry in entries:
+            self._close_pty_control(entry)
             if entry.status is ShellJobStatus.RUNNING:
                 entry.status = ShellJobStatus.KILLED
                 entry.exit_code = None
@@ -1160,6 +1443,27 @@ def _parse_job_id(arguments: Mapping[str, Any]) -> str:
     return raw.strip()
 
 
+def _parse_required_pty_dimension(arguments: Mapping[str, Any], key: str) -> int:
+    raw = arguments.get(key)
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1 or raw > 1000:
+        raise ValueError(f"shell.job_resize {key} must be an integer between 1 and 1000")
+    return raw
+
+
+def _parse_optional_bool_argument(
+    arguments: Mapping[str, Any],
+    key: str,
+    *,
+    prefix: str,
+) -> bool | None:
+    raw = arguments.get(key)
+    if raw is None:
+        return None
+    if not isinstance(raw, bool):
+        raise ValueError(f"{prefix} {key} must be a boolean")
+    return raw
+
+
 def _build_jobs_manifest() -> ToolManifest:
     start_schema = {
         "type": "object",
@@ -1186,10 +1490,7 @@ def _build_jobs_manifest() -> ToolManifest:
             },
             "pty": {
                 "type": "boolean",
-                "description": (
-                    "Run command with a PTY via util-linux script "
-                    "(initial geometry/raw, no dynamic resize)"
-                ),
+                "description": ("Run command with a persistent PTY (helper/control backend)"),
             },
             "pty_rows": {"type": "integer", "minimum": 1, "maximum": 1000},
             "pty_cols": {"type": "integer", "minimum": 1, "maximum": 1000},
@@ -1234,6 +1535,27 @@ def _build_jobs_manifest() -> ToolManifest:
         "required": ["job_id"],
         "additionalProperties": False,
     }
+    resize_schema = {
+        "type": "object",
+        "properties": {
+            "job_id": {"type": "string", "minLength": 1},
+            "rows": {"type": "integer", "minimum": 1, "maximum": 1000},
+            "cols": {"type": "integer", "minimum": 1, "maximum": 1000},
+        },
+        "required": ["job_id", "rows", "cols"],
+        "additionalProperties": False,
+    }
+    termios_schema = {
+        "type": "object",
+        "properties": {
+            "job_id": {"type": "string", "minLength": 1},
+            "raw": {"type": "boolean"},
+            "echo": {"type": "boolean"},
+            "canonical": {"type": "boolean"},
+        },
+        "required": ["job_id"],
+        "additionalProperties": False,
+    }
     output_schema = {
         "type": "object",
         "properties": {
@@ -1258,7 +1580,7 @@ def _build_jobs_manifest() -> ToolManifest:
     }
     return ToolManifest(
         name="shell.jobs",
-        description="Background sandboxed shell jobs (no PTY)",
+        description="Background sandboxed shell jobs with optional PTY resize/termios control",
         tools=(
             ToolSpec(
                 name="shell.job_start",
@@ -1280,6 +1602,22 @@ def _build_jobs_manifest() -> ToolManifest:
                 name="shell.job_input",
                 description="Send UTF-8 stdin chunk or EOF to an interactive shell job",
                 input_schema=input_schema,
+                risk=ToolRisk.EXECUTE,
+                requires_approval=True,
+                scopes=("shell.jobs",),
+            ),
+            ToolSpec(
+                name="shell.job_resize",
+                description="Resize a running PTY shell job (rows/cols via control fd)",
+                input_schema=resize_schema,
+                risk=ToolRisk.EXECUTE,
+                requires_approval=True,
+                scopes=("shell.jobs",),
+            ),
+            ToolSpec(
+                name="shell.job_termios",
+                description="Change PTY termios flags (raw/echo/canonical) via control fd",
+                input_schema=termios_schema,
                 risk=ToolRisk.EXECUTE,
                 requires_approval=True,
                 scopes=("shell.jobs",),
@@ -1469,6 +1807,60 @@ class ShellJobsTool:
                     job_id,
                     data,
                     eof=raw_eof,
+                )
+                if updated_job is None:
+                    return self._error(
+                        call,
+                        message=f"shell job {job_id!r} not found",
+                        error_code="not_found",
+                    )
+                return ToolResult(
+                    call_id=call.id,
+                    name=call.name,
+                    ok=True,
+                    output=updated_job.to_dict(),
+                )
+            if call.name == "shell.job_resize":
+                job_id = _parse_job_id(arguments)
+                rows = _parse_required_pty_dimension(arguments, "rows")
+                cols = _parse_required_pty_dimension(arguments, "cols")
+                resized_job = await self._manager.resize(
+                    session_id,
+                    owner,
+                    job_id,
+                    rows,
+                    cols,
+                )
+                if resized_job is None:
+                    return self._error(
+                        call,
+                        message=f"shell job {job_id!r} not found",
+                        error_code="not_found",
+                    )
+                return ToolResult(
+                    call_id=call.id,
+                    name=call.name,
+                    ok=True,
+                    output=resized_job.to_dict(),
+                )
+            if call.name == "shell.job_termios":
+                job_id = _parse_job_id(arguments)
+                raw = _parse_optional_bool_argument(arguments, "raw", prefix="shell.job_termios")
+                echo = _parse_optional_bool_argument(arguments, "echo", prefix="shell.job_termios")
+                canonical = _parse_optional_bool_argument(
+                    arguments, "canonical", prefix="shell.job_termios"
+                )
+                if raw is None and echo is None and canonical is None:
+                    raise ValueError(
+                        "shell.job_termios requires at least one of raw, echo, canonical"
+                    )
+                updated_job = await self._manager.termios(
+                    session_id,
+                    owner,
+                    job_id,
+                    raw=raw,
+                    echo=echo,
+                    canonical=canonical,
                 )
                 if updated_job is None:
                     return self._error(

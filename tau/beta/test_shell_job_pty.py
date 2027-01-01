@@ -206,6 +206,7 @@ def test_bwrap_build_command_pty_wraps_script_and_preserves_landlock_rlimits(
     fake_script = _fake_script(tmp_path)
     sandbox = BwrapSandbox(
         which=_which_with(fake_script),
+        pty_helper=tmp_path / "missing-pty-helper.py",
         runner=lambda *a, **k: SandboxResult(),
         seccomp=False,
         rlimits=SandboxRlimits(),
@@ -235,6 +236,7 @@ def test_bwrap_build_command_pty_wraps_script_and_preserves_landlock_rlimits(
 
     landlock = BwrapSandbox(
         which=_which_with(fake_script),
+        pty_helper=tmp_path / "missing-pty-helper.py",
         runner=lambda *a, **k: SandboxResult(),
         seccomp=False,
         rlimits=SandboxRlimits(),
@@ -251,12 +253,17 @@ def test_bwrap_build_command_pty_wraps_script_and_preserves_landlock_rlimits(
     pts_file = helper_args.index("--write-file", null_file + 1)
     assert helper_args[pts_file + 1] == "/dev/pts"
     assert landlock.landlock_metadata["allowed_write_paths"] == [str(root.resolve()), "/tmp"]
-    assert landlock.landlock_metadata["allowed_write_files"] == ["/dev/null", "/dev/pts"]
+    assert landlock.landlock_metadata["allowed_write_files"] == [
+        "/dev/null",
+        "/dev/pts",
+        "/dev/ptmx",
+    ]
     assert str(fake_script) in ll_argv[helper_sep + 1 :]
     landlock.close()
 
     with_rlimits = BwrapSandbox(
         which=_which_with(fake_script),
+        pty_helper=tmp_path / "missing-pty-helper.py",
         runner=lambda *a, **k: SandboxResult(),
         seccomp=False,
     )
@@ -274,6 +281,7 @@ def test_bwrap_build_command_pty_danger_and_missing_script_fallback(
     fake_script = _fake_script(tmp_path)
     danger = BwrapSandbox(
         which=_which_with(fake_script),
+        pty_helper=tmp_path / "missing-pty-helper.py",
         runner=lambda *a, **k: SandboxResult(),
         seccomp=False,
         rlimits=SandboxRlimits(),
@@ -292,7 +300,12 @@ def test_bwrap_build_command_pty_danger_and_missing_script_fallback(
     danger.close()
 
     missing = BwrapSandbox(
-        which=_which_with(None),
+        which=lambda name: {
+            "bwrap": "/usr/bin/bwrap",
+            "bash": "/bin/bash",
+            "prlimit": "/usr/bin/prlimit",
+        }.get(name),
+        pty_helper=tmp_path / "missing-pty-helper.py",
         runner=lambda *a, **k: SandboxResult(),
         seccomp=False,
         rlimits=SandboxRlimits(),

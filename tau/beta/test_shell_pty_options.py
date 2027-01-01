@@ -232,6 +232,7 @@ def test_bwrap_pty_wrapper_applies_stty_geometry_raw_and_quoting(
     fake_script = _fake_script(tmp_path)
     sandbox = BwrapSandbox(
         which=_which_with(fake_script),
+        pty_helper=tmp_path / "missing-pty-helper.py",
         runner=lambda *a, **k: SandboxResult(),
         seccomp=False,
         rlimits=SandboxRlimits(),
@@ -272,6 +273,7 @@ def test_bwrap_pty_wrapper_applies_stty_geometry_raw_and_quoting(
     # Landlock + rlimits and danger mode preserve stty setup.
     landlock = BwrapSandbox(
         which=_which_with(fake_script),
+        pty_helper=tmp_path / "missing-pty-helper.py",
         runner=lambda *a, **k: SandboxResult(),
         seccomp=False,
         landlock=True,
@@ -288,6 +290,7 @@ def test_bwrap_pty_wrapper_applies_stty_geometry_raw_and_quoting(
 
     with_rlimits = BwrapSandbox(
         which=_which_with(fake_script),
+        pty_helper=tmp_path / "missing-pty-helper.py",
         runner=lambda *a, **k: SandboxResult(),
         seccomp=False,
     )
@@ -297,6 +300,7 @@ def test_bwrap_pty_wrapper_applies_stty_geometry_raw_and_quoting(
 
     danger = BwrapSandbox(
         which=_which_with(fake_script),
+        pty_helper=tmp_path / "missing-pty-helper.py",
         runner=lambda *a, **k: SandboxResult(),
         seccomp=False,
         rlimits=SandboxRlimits(),

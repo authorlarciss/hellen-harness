@@ -91,6 +91,8 @@ DEFAULT_SECCOMP_DENY_SYSCALLS = (
 #: Landlock helper script shipped with harness (bound read-only inside bwrap).
 LANDLOCK_HELPER_PATH = Path(__file__).resolve().with_name("landlock_helper.py")
 LANDLOCK_HELPER_INSIDE_PATH = "/run/hellen-landlock-helper.py"
+PTY_HELPER_PATH = Path(__file__).resolve().with_name("pty_helper.py")
+PTY_HELPER_INSIDE_PATH = "/run/hellen-pty-helper.py"
 LANDLOCK_SYSCALL_NUMBERS = (444, 445, 446)
 LANDLOCK_CREATE_RULESET_SYSCALL = 444
 LANDLOCK_ADD_RULE_SYSCALL = 445
@@ -961,6 +963,8 @@ class BwrapSandbox(SandboxBackend):
         require_landlock: bool = False,
         script: str | None = None,
         pty_script: str | None = None,
+        pty_helper: str | Path | None = None,
+        pty_python3: str | None = None,
     ) -> None:
         if seccomp_lib is not None and libseccomp is not None:
             raise ValueError("pass seccomp_lib or libseccomp, not both")
@@ -1047,9 +1051,15 @@ class BwrapSandbox(SandboxBackend):
         if script is not None and pty_script is not None and script != pty_script:
             raise ValueError("pass script or pty_script, not conflicting both")
         self._pty_script_override = script or pty_script
+        self._pty_helper_path = Path(pty_helper) if pty_helper is not None else PTY_HELPER_PATH
+        self._pty_python3_override = pty_python3
         self._pty_checked = False
         self._pty_available = False
         self._pty_script_path: str | None = None
+        self._pty_python3_path: str | None = None
+        self._pty_helper_available = False
+        self._pty_script_available = False
+        self._pty_backend = "none"
         self._pty_degraded = False
         self._pty_warnings: tuple[str, ...] = ()
 
@@ -1194,8 +1204,37 @@ class BwrapSandbox(SandboxBackend):
         return self._pty_available
 
     @property
+    def pty_backend(self) -> str:
+        if not self._pty_checked:
+            with contextlib.suppress(Exception):
+                self._prepare_pty_policy()
+        return self._pty_backend
+
+    @property
     def pty_script_path(self) -> str | None:
         return self._pty_script_path
+
+    @property
+    def pty_helper_path(self) -> Path:
+        return self._pty_helper_path
+
+    @property
+    def pty_python3_path(self) -> str | None:
+        return self._pty_python3_path
+
+    @property
+    def pty_helper_available(self) -> bool:
+        if not self._pty_checked:
+            with contextlib.suppress(Exception):
+                self._prepare_pty_policy()
+        return self._pty_helper_available
+
+    @property
+    def pty_script_available(self) -> bool:
+        if not self._pty_checked:
+            with contextlib.suppress(Exception):
+                self._prepare_pty_policy()
+        return self._pty_script_available
 
     @property
     def pty_degraded(self) -> bool:
@@ -1211,12 +1250,25 @@ class BwrapSandbox(SandboxBackend):
             with contextlib.suppress(Exception):
                 self._prepare_pty_policy()
         return {
+            "backend": self._pty_backend,
             "available": self._pty_available,
             "enabled": self._pty_available,
             "degraded": self._pty_degraded,
+            "fallback": self._pty_backend == "script",
             "warnings": list(self._pty_warnings),
             "script": self._pty_script_path,
-            "wrapper": "script -qefc <command> /dev/null",
+            "script_available": self._pty_script_available,
+            "helper_available": self._pty_helper_available,
+            "helper": str(self._pty_helper_path),
+            "helper_inside": PTY_HELPER_INSIDE_PATH,
+            "python3": self._pty_python3_path,
+            "wrapper": (
+                "pty_helper control-fd"
+                if self._pty_backend == "helper"
+                else "script -qefc <command> /dev/null"
+                if self._pty_backend == "script"
+                else None
+            ),
         }
 
     @property
@@ -1526,32 +1578,106 @@ class BwrapSandbox(SandboxBackend):
         if message not in self._pty_warnings:
             self._pty_warnings = (*self._pty_warnings, message)
 
+    def _resolve_pty_python3(self) -> str | None:
+        candidate = self._pty_python3_override or self._which_path("python3")
+        if candidate is None:
+            return None
+        path = Path(candidate).expanduser()
+        try:
+            absolute = path.resolve(strict=False)
+        except OSError:
+            absolute = path.absolute()
+        masked = False
+        if self._hide_home:
+            for hidden in (Path("/home"), Path("/root")):
+                if absolute == hidden or hidden in absolute.parents:
+                    masked = True
+                    break
+        if masked:
+            for fallback in ("/usr/bin/python3", "/usr/local/bin/python3", "/bin/python3"):
+                fallback_path = Path(fallback)
+                if fallback_path.is_file() and os.access(fallback_path, os.X_OK):
+                    return fallback
+            return None
+        if not absolute.is_file() or not os.access(absolute, os.X_OK):
+            return None
+        return str(path)
+
     def _prepare_pty_policy(self) -> bool:
-        """Check util-linux script availability; missing script degrades to no-PTY."""
+        """Resolve PTY backend: helper preferred, script fallback, else degrade."""
         if self._pty_checked:
             return self._pty_available
         self._pty_checked = True
-        candidate: str | None
-        if self._pty_script_override is not None:
-            candidate = self._pty_script_override
-        else:
-            candidate = self._which_path("script")
-        if candidate is not None:
-            path = Path(candidate)
+        python3 = self._resolve_pty_python3()
+        helper_ok = False
+        if python3 is not None:
             try:
-                ok = path.is_file() and os.access(path, os.X_OK)
+                helper_ok = self._pty_helper_path.is_file()
             except OSError:
-                ok = False
-            if ok:
-                self._pty_available = True
-                self._pty_script_path = str(path)
-                self._pty_degraded = False
-                return True
+                helper_ok = False
+        script_candidate: str | None
+        if self._pty_script_override is not None:
+            script_candidate = self._pty_script_override
+        else:
+            script_candidate = self._which_path("script")
+        script_path: str | None = None
+        if script_candidate is not None:
+            path = Path(script_candidate)
+            try:
+                if path.is_file() and os.access(path, os.X_OK):
+                    script_path = str(path)
+            except OSError:
+                script_path = None
+        self._pty_python3_path = python3
+        self._pty_helper_available = helper_ok
+        self._pty_script_available = script_path is not None
+        self._pty_script_path = script_path
+        if helper_ok:
+            self._pty_backend = "helper"
+            self._pty_available = True
+            self._pty_degraded = False
+            return True
+        if script_path is not None:
+            self._pty_backend = "script"
+            self._pty_available = True
+            self._pty_degraded = False
+            self._add_pty_warning(
+                "pty fallback: pty helper/python3 unavailable; using util-linux script"
+            )
+            return True
+        self._pty_backend = "none"
         self._pty_available = False
-        self._pty_script_path = None
         self._pty_degraded = True
-        self._add_pty_warning("pty fallback: util-linux script is unavailable; running without PTY")
+        self._add_pty_warning(
+            "pty fallback: neither pty helper/python3 nor util-linux script is "
+            "available; running without PTY"
+        )
         return False
+
+    def _pty_helper_command(
+        self,
+        command_argv: Sequence[str],
+        request: SandboxCommand,
+        control_fd: int | None,
+        *,
+        inside_bwrap: bool,
+    ) -> list[str]:
+        python3 = self._pty_python3_path
+        if python3 is None:
+            raise SandboxUnavailableError("pty helper python3 path is unavailable")
+        helper_path = PTY_HELPER_INSIDE_PATH if inside_bwrap else str(self._pty_helper_path)
+        result = [python3, helper_path]
+        if control_fd is not None:
+            result.extend(["--control-fd", str(control_fd)])
+        if request.pty_rows is not None:
+            result.extend(["--rows", str(request.pty_rows)])
+        if request.pty_cols is not None:
+            result.extend(["--cols", str(request.pty_cols)])
+        if request.pty_raw:
+            result.append("--raw")
+        result.append("--")
+        result.extend(command_argv)
+        return result
 
     def _pty_command(
         self,
@@ -1938,17 +2064,22 @@ class BwrapSandbox(SandboxBackend):
             return self._bash
         return self._which_path("bash") or "/bin/bash"
 
-    def build_command(self, request: SandboxCommand) -> list[str]:
+    def build_command(
+        self,
+        request: SandboxCommand,
+        *,
+        control_fd: int | None = None,
+    ) -> list[str]:
         mode = self._effective_mode(request)
         self._require_danger_allowed(mode)
         if mode is SandboxMode.DANGER_FULL_ACCESS:
-            return self._build_command_with_fd(request, None)
+            return self._build_command_with_fd(request, None, control_fd=control_fd)
         self._prepare_landlock_policy()
         seccomp_fd = self._new_seccomp_fd()
         if seccomp_fd is not None:
             self._seccomp_build_fds.append(seccomp_fd)
         try:
-            return self._build_command_with_fd(request, seccomp_fd)
+            return self._build_command_with_fd(request, seccomp_fd, control_fd=control_fd)
         except Exception:
             if seccomp_fd is not None:
                 with contextlib.suppress(ValueError):
@@ -1961,6 +2092,8 @@ class BwrapSandbox(SandboxBackend):
         self,
         request: SandboxCommand,
         seccomp_fd: int | None,
+        *,
+        control_fd: int | None = None,
     ) -> list[str]:
         mode = self._effective_mode(request)
         self._require_danger_allowed(mode)
@@ -1973,6 +2106,7 @@ class BwrapSandbox(SandboxBackend):
         pty_active = False
         if request.pty:
             pty_active = self._prepare_pty_policy()
+        pty_backend = self._pty_backend if pty_active else "none"
         if mode is SandboxMode.DANGER_FULL_ACCESS:
             # Explicitly approved danger-full-access bypasses bwrap restrictions.
             danger_command = [
@@ -1983,12 +2117,20 @@ class BwrapSandbox(SandboxBackend):
                 request.command,
             ]
             if pty_active:
-                danger_command = self._pty_command(
-                    danger_command,
-                    rows=request.pty_rows,
-                    cols=request.pty_cols,
-                    raw=request.pty_raw,
-                )
+                if pty_backend == "helper":
+                    danger_command = self._pty_helper_command(
+                        danger_command,
+                        request,
+                        control_fd,
+                        inside_bwrap=False,
+                    )
+                elif pty_backend == "script":
+                    danger_command = self._pty_command(
+                        danger_command,
+                        rows=request.pty_rows,
+                        cols=request.pty_cols,
+                        raw=request.pty_raw,
+                    )
             return [
                 *rlimit_prefix,
                 *danger_command,
@@ -2037,15 +2179,25 @@ class BwrapSandbox(SandboxBackend):
             if str(Path("/tmp")) not in allowed_write_paths:
                 allowed_write_paths.append("/tmp")
             self._landlock_allowed_write_paths = tuple(allowed_write_paths)
-            argv.extend(
-                [
-                    "--tmpfs",
-                    "/run",
-                    "--ro-bind",
-                    str(self._landlock_helper_path),
-                    LANDLOCK_HELPER_INSIDE_PATH,
-                ]
-            )
+        pty_helper_active = pty_active and pty_backend == "helper"
+        if landlock_active or pty_helper_active:
+            argv.extend(["--tmpfs", "/run"])
+            if landlock_active:
+                argv.extend(
+                    [
+                        "--ro-bind",
+                        str(self._landlock_helper_path),
+                        LANDLOCK_HELPER_INSIDE_PATH,
+                    ]
+                )
+            if pty_helper_active:
+                argv.extend(
+                    [
+                        "--ro-bind",
+                        str(self._pty_helper_path),
+                        PTY_HELPER_INSIDE_PATH,
+                    ]
+                )
         if seccomp_fd is not None:
             argv.extend(["--seccomp", str(seccomp_fd)])
         command_argv = [
@@ -2056,12 +2208,20 @@ class BwrapSandbox(SandboxBackend):
             request.command,
         ]
         if pty_active:
-            command_argv = self._pty_command(
-                command_argv,
-                rows=request.pty_rows,
-                cols=request.pty_cols,
-                raw=request.pty_raw,
-            )
+            if pty_backend == "helper":
+                command_argv = self._pty_helper_command(
+                    command_argv,
+                    request,
+                    control_fd,
+                    inside_bwrap=True,
+                )
+            elif pty_backend == "script":
+                command_argv = self._pty_command(
+                    command_argv,
+                    rows=request.pty_rows,
+                    cols=request.pty_cols,
+                    raw=request.pty_raw,
+                )
         if landlock_active:
             python3 = self._landlock_python3_path
             if python3 is None:
@@ -2074,13 +2234,19 @@ class BwrapSandbox(SandboxBackend):
             for path in self._landlock_allowed_write_paths:
                 wrapped.extend(["--write-path", path])
             if pty_active:
-                self._landlock_allowed_write_files = ("/dev/null", "/dev/pts")
+                self._landlock_allowed_write_files = (
+                    "/dev/null",
+                    "/dev/pts",
+                    "/dev/ptmx",
+                )
                 wrapped.extend(
                     [
                         "--write-file",
                         "/dev/null",
                         "--write-file",
                         "/dev/pts",
+                        "--write-file",
+                        "/dev/ptmx",
                     ]
                 )
             else:
@@ -2102,6 +2268,7 @@ class BwrapSandbox(SandboxBackend):
         *,
         on_output: Callable[[str, str], None],
         stdin_queue: asyncio.Queue[str | None] | None = None,
+        control_fd: int | None = None,
     ) -> SandboxResult:
         """Spawn process group and stream output chunks to on_output(stream, text).
 
@@ -2117,6 +2284,15 @@ class BwrapSandbox(SandboxBackend):
             raise SandboxUnavailableError("custom sandbox runner does not support streaming")
         if stdin_queue is not None and request.stdin is not None:
             raise ValueError("pass request.stdin or stdin_queue, not both")
+        if control_fd is not None:
+            if isinstance(control_fd, bool) or not isinstance(control_fd, int) or control_fd < 0:
+                raise ValueError("PTY control_fd must be a non-negative integer")
+            if not request.pty:
+                raise ValueError("PTY control_fd requires pty=True")
+            try:
+                os.fstat(control_fd)
+            except OSError as error:
+                raise ValueError(f"PTY control_fd is invalid or closed: {error}") from error
         mode = self._effective_mode(request)
         self._require_danger_allowed(mode)
         seccomp_fd: int | None = None
@@ -2129,7 +2305,16 @@ class BwrapSandbox(SandboxBackend):
                 )
             seccomp_fd = self._new_seccomp_fd()
         try:
-            argv = self._build_command_with_fd(request, seccomp_fd)
+            argv = self._build_command_with_fd(request, seccomp_fd, control_fd=control_fd)
+            helper_control_fd = (
+                control_fd
+                if control_fd is not None and request.pty and self._pty_backend == "helper"
+                else None
+            )
+            pass_fds: list[int] = []
+            for fd in (seccomp_fd, helper_control_fd):
+                if fd is not None and fd not in pass_fds:
+                    pass_fds.append(fd)
             spawn_cwd = request.cwd if mode is SandboxMode.DANGER_FULL_ACCESS else request.root
             spawn_kwargs: dict[str, Any] = {
                 "cwd": str(spawn_cwd),
@@ -2137,7 +2322,7 @@ class BwrapSandbox(SandboxBackend):
                 "stdout": asyncio.subprocess.PIPE,
                 "stderr": asyncio.subprocess.PIPE,
                 "start_new_session": True,
-                "pass_fds": (seccomp_fd,) if seccomp_fd is not None else (),
+                "pass_fds": tuple(pass_fds),
             }
             stdin_bytes = request.stdin.encode("utf-8") if request.stdin is not None else None
             interactive_stdin = stdin_queue is not None
@@ -2291,6 +2476,8 @@ SandboxUnavailable = SandboxUnavailableError
 __all__ = [
     "LANDLOCK_HELPER_PATH",
     "LANDLOCK_HELPER_INSIDE_PATH",
+    "PTY_HELPER_PATH",
+    "PTY_HELPER_INSIDE_PATH",
     "LANDLOCK_SYSCALL_NUMBERS",
     "LANDLOCK_WRITE_ONLY_ACCESS_FS",
     "DEFAULT_MAX_OUTPUT_BYTES",

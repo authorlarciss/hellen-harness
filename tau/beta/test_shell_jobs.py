@@ -163,6 +163,8 @@ def test_shell_jobs_manifest_approval_and_registration(tmp_path: Path) -> None:
         "shell.job_start",
         "shell.job_status",
         "shell.job_input",
+        "shell.job_resize",
+        "shell.job_termios",
         "shell.job_output",
         "shell.job_kill",
         "shell.job_list",
