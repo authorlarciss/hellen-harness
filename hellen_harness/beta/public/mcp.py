@@ -7,6 +7,7 @@ import base64
 import contextlib
 import copy
 import hashlib
+import importlib
 import inspect
 import json
 import math
@@ -37,6 +38,7 @@ from hellen_harness.psi.contracts.alpha import (
 
 MCP_PROTOCOL_VERSION = "2025-03-26"
 DEFAULT_MCP_TIMEOUT_S = 30.0
+_HTTP2_MODES = frozenset({"auto", "off", "required"})
 MCP_NAME_MAX_LENGTH = 128
 MCP_SEGMENT_MAX_LENGTH = 64
 _HASH_SUFFIX_RE = re.compile(r"(-[0-9a-f]{8})$")
@@ -264,6 +266,59 @@ def _proxy_authorization_header(proxy_url: str | None) -> str | None:
     return "Basic " + base64.b64encode(raw).decode("ascii")
 
 
+def _url_origin_key(url: str) -> str:
+    parsed = urlsplit(url)
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    try:
+        port = parsed.port or (443 if scheme == "https" else 80)
+    except ValueError:
+        port = 443 if scheme == "https" else 80
+    return f"{scheme}://{host}:{port}"
+
+
+def _parse_http2_mode(value: Any) -> str:
+    if value is None:
+        return "auto"
+    if isinstance(value, bool):
+        return "auto" if value else "off"
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("MCP http2 must be auto, off or required")
+    normalized = value.strip().lower().replace("_", "-")
+    if normalized in {"auto", "on", "true", "optional"}:
+        return "auto"
+    if normalized in {"off", "disabled", "disable", "false", "none"}:
+        return "off"
+    if normalized in {"required", "require", "strict", "enforce", "fail-closed"}:
+        return "required"
+    raise ValueError(f"MCP http2 must be auto, off or required (got {value!r})")
+
+
+@dataclass(frozen=True, slots=True)
+class _H2Impl:
+    H2Connection: Any
+    H2Configuration: Any
+    events: Any
+    exceptions: Any
+
+
+def _load_h2_impl() -> _H2Impl | None:
+    """Lazy optional import of the h2 package; no core dependency."""
+    try:
+        connection_module = importlib.import_module("h2.connection")
+        config_module = importlib.import_module("h2.config")
+        events_module = importlib.import_module("h2.events")
+        exceptions_module = importlib.import_module("h2.exceptions")
+        return _H2Impl(
+            H2Connection=connection_module.H2Connection,
+            H2Configuration=config_module.H2Configuration,
+            events=events_module,
+            exceptions=exceptions_module,
+        )
+    except Exception:  # noqa: BLE001 - optional dependency unavailable/broken
+        return None
+
+
 @dataclass(frozen=True, slots=True)
 class _McpConnectionInfo:
     via_http_proxy: bool = False
@@ -481,6 +536,7 @@ class McpServerConfig:
         http_proxy: str | None = None,
         https_proxy: str | None = None,
         max_redirects: int = 5,
+        http2: str | bool | None = None,
         server_request_handler: Callable[..., Any] | None = None,
     ) -> None:
         raw_id = server_id if server_id is not None else (name if name is not None else id)
@@ -591,6 +647,7 @@ class McpServerConfig:
             raise ValueError("MCP max_redirects must be an integer")
         if max_redirects < 0 or max_redirects > 20:
             raise ValueError("MCP max_redirects must be between 0 and 20")
+        normalized_http2 = _parse_http2_mode(http2)
         if server_request_handler is not None and not callable(server_request_handler):
             raise ValueError("MCP server_request_handler must be callable or None")
         self.server_id = raw_id
@@ -611,6 +668,7 @@ class McpServerConfig:
         self.tls_verify = tls_verify
         self.proxy_url = normalized_proxy
         self.max_redirects = max_redirects
+        self.http2 = normalized_http2
         self.server_request_handler = server_request_handler
 
     @property
@@ -705,6 +763,7 @@ class McpServerConfig:
             ),
             proxy_url=proxy_value,
             max_redirects=int(data.get("max_redirects", 5)),
+            http2=data.get("http2", data.get("http_2", data.get("httpVersion"))),
             server_request_handler=data.get("server_request_handler"),
         )
 
@@ -716,7 +775,7 @@ class McpServerConfig:
                 "headers=<redacted>, bearer_token=<redacted>, oauth=<redacted>, "
                 f"ca_bundle={str(self.ca_bundle) if self.ca_bundle is not None else None!r}, "
                 f"tls_verify={self.tls_verify!r}, "
-                f"proxy_url={self.safe_proxy_url!r})"
+                f"proxy_url={self.safe_proxy_url!r}, http2={self.http2!r})"
             )
         return (
             f"McpServerConfig(server_id={self.server_id!r}, command={self.command!r}, "
@@ -1996,6 +2055,95 @@ class _HttpBodyReader:
         return b"".join(chunks)
 
 
+_H2_NO_RESULT = object()
+
+
+class _Http2FallbackError(Exception):
+    """HTTP/2 not usable for this request; auto mode may retry over HTTP/1.1."""
+
+
+class _Http2AttemptError(Exception):
+    def __init__(self, message: str, *, fallbackable: bool) -> None:
+        super().__init__(message)
+        self.fallbackable = fallbackable
+
+
+@dataclass(slots=True)
+class _H2Response:
+    status: int
+    headers: dict[str, str]
+    body: bytes
+    trailers: dict[str, str]
+    sse_result: Any = _H2_NO_RESULT
+
+
+class _SseParser:
+    """Incremental SSE parser shared by HTTP/1.1 and HTTP/2 DATA frames."""
+
+    def __init__(self, client: Any, request_id: int, method: str) -> None:
+        self._client = client
+        self._request_id = request_id
+        self._method = method
+        self._buffer = bytearray()
+        self._data_lines: list[str] = []
+        self.found = False
+        self.result: Any = None
+
+    async def feed(self, chunk: bytes) -> bool:
+        self._buffer.extend(chunk)
+        while not self.found:
+            newline_index = self._buffer.find(b"\n")
+            if newline_index < 0:
+                break
+            line = bytes(self._buffer[:newline_index]).rstrip(b"\r")
+            del self._buffer[: newline_index + 1]
+            if not line:
+                await self._process_event()
+            elif line.startswith(b":"):
+                continue
+            elif line.startswith(b"data:"):
+                value = line[5:]
+                if value.startswith(b" "):
+                    value = value[1:]
+                self._data_lines.append(value.decode("utf-8", "replace"))
+            elif line.startswith((b"event:", b"id:", b"retry:")):
+                continue
+        return self.found
+
+    async def _process_event(self) -> None:
+        if not self._data_lines:
+            return
+        payload = "\n".join(self._data_lines)
+        self._data_lines.clear()
+        if not payload.strip() or payload.strip() == "[DONE]":
+            return
+        try:
+            decoded = json.loads(payload)
+        except json.JSONDecodeError as error:
+            raise McpProtocolError(f"MCP SSE sent invalid JSON: {error}") from error
+        messages = decoded if isinstance(decoded, list) else [decoded]
+        for message in messages:
+            if self._client._is_server_request_message(message):
+                await self._client._handle_http_server_request(message)
+                continue
+            matched, message_result = self._client._consume_rpc_message(
+                message,
+                self._request_id,
+                self._method,
+            )
+            if matched:
+                self.found = True
+                self.result = message_result
+                return
+
+    async def finish(self) -> Any:
+        if not self.found and self._data_lines:
+            await self._process_event()
+        if not self.found:
+            raise McpProtocolError("MCP SSE stream ended without JSON-RPC response")
+        return self.result
+
+
 class OAuthTokenProvider:
     """Async OAuth token provider for MCP HTTP (client_credentials/refresh_token).
 
@@ -2375,6 +2523,7 @@ class McpHttpClient:
         proxy: str | None = None,
         http_proxy: str | None = None,
         https_proxy: str | None = None,
+        http2: str | bool | None = None,
         server_request_handler: Callable[..., Any] | None = None,
     ) -> None:
         if isinstance(config_or_url, McpServerConfig):
@@ -2398,6 +2547,7 @@ class McpHttpClient:
                 proxy=proxy,
                 http_proxy=http_proxy,
                 https_proxy=https_proxy,
+                http2=http2,
             )
         else:
             raise ValueError("McpHttpClient requires config or url")
@@ -2415,6 +2565,13 @@ class McpHttpClient:
         )
         self.protocol_version = protocol_version or self.config.protocol_version
         self.max_redirects = self.config.max_redirects if max_redirects is None else max_redirects
+        self._http2_mode = _parse_http2_mode(http2 if http2 is not None else self.config.http2)
+        self._http2_negotiated: str | None = None
+        self._http2_fallback = False
+        self._http2_fallback_reason: str | None = None
+        self._http2_http1_origins: set[str] = set()
+        self._http2_last_headers: dict[str, str] = {}
+        self._http2_last_trailers: dict[str, str] = {}
         self._closed = False
         self._failed = False
         self._started = False
@@ -2453,6 +2610,60 @@ class McpHttpClient:
             )
         else:
             self._oauth_provider = None
+
+    @property
+    def http2(self) -> str:
+        return self._http2_mode
+
+    @property
+    def http2_mode(self) -> str:
+        return self._http2_mode
+
+    @property
+    def http2_available(self) -> bool:
+        return _load_h2_impl() is not None
+
+    @property
+    def http2_negotiated(self) -> str | None:
+        return self._http2_negotiated
+
+    @property
+    def http2_fallback(self) -> bool:
+        return self._http2_fallback
+
+    @property
+    def http2_fallback_reason(self) -> str | None:
+        return self._http2_fallback_reason
+
+    @property
+    def http2_last_headers(self) -> dict[str, str]:
+        return dict(self._http2_last_headers)
+
+    @property
+    def http2_last_trailers(self) -> dict[str, str]:
+        return dict(self._http2_last_trailers)
+
+    @property
+    def http2_metadata(self) -> dict[str, Any]:
+        available = _load_h2_impl() is not None
+        return {
+            "mode": self._http2_mode,
+            "available": available,
+            "enabled": self._http2_mode != "off" and available,
+            "negotiated": self._http2_negotiated,
+            "fallback": self._http2_fallback,
+            "reason": self._http2_fallback_reason,
+        }
+
+    @property
+    def capabilities(self) -> dict[str, Any]:
+        return {"mcp.http2": self.http2_metadata}
+
+    def _mark_http2_fallback(self, reason: str) -> None:
+        self._http2_fallback = True
+        if self._http2_fallback_reason is None:
+            self._http2_fallback_reason = reason
+        self._http2_negotiated = "http/1.1"
 
     @property
     def process(self) -> asyncio.subprocess.Process | None:
@@ -2556,6 +2767,25 @@ class McpHttpClient:
     async def start(self) -> None:
         if self.closed:
             raise McpUnavailableError("MCP client is closed")
+        if self._http2_mode != "off":
+            if _load_h2_impl() is None:
+                reason = "optional dependency h2 is unavailable"
+                self._mark_http2_fallback(reason)
+                if self._http2_mode == "required":
+                    raise McpUnavailableError(
+                        "MCP HTTP/2 required but optional dependency h2 is unavailable"
+                    )
+            elif (
+                self._http2_mode == "required"
+                and self.config.proxy_url is not None
+                and self.config.url is not None
+                and urlsplit(self.config.url).scheme.lower() == "http"
+            ):
+                self._mark_http2_fallback("cleartext HTTP/2 through an HTTP proxy is not supported")
+                raise McpUnavailableError(
+                    "MCP HTTP/2 required is not supported through an HTTP proxy "
+                    "for cleartext http URLs"
+                )
         self._started = True
 
     async def _open_network(
@@ -3142,65 +3372,14 @@ class McpHttpClient:
         method: str,
     ) -> Any:
         body = _HttpBodyReader(reader, headers)
-        buffer = bytearray()
-        data_lines: list[str] = []
-        found = False
-        result: Any = None
-
-        async def process_event() -> None:
-            nonlocal found, result
-            if not data_lines:
-                return
-            payload = "\n".join(data_lines)
-            data_lines.clear()
-            if not payload.strip() or payload.strip() == "[DONE]":
-                return
-            try:
-                decoded = json.loads(payload)
-            except json.JSONDecodeError as error:
-                raise McpProtocolError(f"MCP SSE sent invalid JSON: {error}") from error
-            messages = decoded if isinstance(decoded, list) else [decoded]
-            for message in messages:
-                if self._is_server_request_message(message):
-                    await self._handle_http_server_request(message)
-                    continue
-                matched, message_result = self._consume_rpc_message(
-                    message,
-                    request_id,
-                    method,
-                )
-                if matched:
-                    found = True
-                    result = message_result
-                    return
-
-        while not found:
+        parser = _SseParser(self, request_id, method)
+        while not parser.found:
             chunk = await body.read_some()
             if not chunk:
                 break
-            buffer.extend(chunk)
-            while not found:
-                newline_index = buffer.find(b"\n")
-                if newline_index < 0:
-                    break
-                line = bytes(buffer[:newline_index]).rstrip(b"\r")
-                del buffer[: newline_index + 1]
-                if not line:
-                    await process_event()
-                elif line.startswith(b":"):
-                    continue
-                elif line.startswith(b"data:"):
-                    value = line[5:]
-                    if value.startswith(b" "):
-                        value = value[1:]
-                    data_lines.append(value.decode("utf-8", "replace"))
-                elif line.startswith((b"event:", b"id:", b"retry:")):
-                    continue
-        if not found and data_lines:
-            await process_event()
-        if not found:
-            raise McpProtocolError("MCP SSE stream ended without JSON-RPC response")
-        return result
+            if await parser.feed(chunk):
+                return parser.result
+        return await parser.finish()
 
     def _build_http_request(
         self,
@@ -3243,7 +3422,565 @@ class McpHttpClient:
         ]
         return "\r\n".join(lines).encode("latin-1") + body
 
+    def _build_h2_ssl_context(self) -> ssl.SSLContext:
+        context = self._build_ssl_context()
+        context.set_alpn_protocols(["h2", "http/1.1"])
+        return context
+
+    def _build_h2_headers(
+        self,
+        url: str,
+        body: bytes,
+        rpc_method: str,
+        *,
+        include_secrets: bool,
+        authorization_override: str | None,
+        http_method: str = "POST",
+    ) -> list[tuple[str, str]]:
+        parsed = urlsplit(url)
+        scheme = parsed.scheme.lower()
+        host = parsed.hostname or ""
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        port = parsed.port
+        default_port = 443 if scheme == "https" else 80
+        authority = host if port in (None, default_port) else f"{host}:{port}"
+        path = parsed.path or "/"
+        if parsed.query:
+            path = f"{path}?{parsed.query}"
+        headers = self._headers_for_request(
+            rpc_method,
+            include_secrets=include_secrets,
+            authorization_override=authorization_override,
+        )
+        result: list[tuple[str, str]] = [
+            (":method", http_method.upper()),
+            (":scheme", scheme),
+            (":authority", authority),
+            (":path", path),
+        ]
+        skipped = {
+            "host",
+            "connection",
+            "transfer-encoding",
+            "content-length",
+            "proxy-connection",
+            "keep-alive",
+            "upgrade",
+        }
+        for name, value in headers.items():
+            lower = name.lower()
+            if lower in skipped:
+                continue
+            result.append((lower, value))
+        result.append(("content-length", str(len(body))))
+        return result
+
+    async def _open_h2_connection(
+        self,
+        url: str,
+    ) -> tuple[
+        _H2Impl,
+        asyncio.StreamReader,
+        asyncio.StreamWriter,
+        _McpConnectionInfo,
+    ]:
+        impl = _load_h2_impl()
+        if impl is None:
+            raise _Http2FallbackError("optional dependency h2 is unavailable")
+        parsed = urlsplit(url)
+        host = parsed.hostname
+        if not host:
+            raise McpProtocolError("MCP HTTP URL has no host")
+        scheme = parsed.scheme.lower()
+        if scheme not in _HTTP_TRANSPORTS:
+            raise McpProtocolError("MCP HTTP URL scheme is invalid")
+        try:
+            port = parsed.port or (443 if scheme == "https" else 80)
+        except ValueError as error:
+            raise McpProtocolError(f"MCP HTTP URL has invalid port: {error}") from error
+        target_ssl = scheme == "https"
+        proxy_url = self.config.proxy_url
+        if proxy_url is not None:
+            if not target_ssl:
+                raise _Http2FallbackError("cleartext HTTP/2 through an HTTP proxy is not supported")
+            proxy = urlsplit(proxy_url)
+            proxy_host = proxy.hostname
+            if not proxy_host:
+                raise McpUnavailableError("MCP proxy_url has no host")
+            proxy_scheme = proxy.scheme.lower()
+            try:
+                proxy_port = proxy.port or (443 if proxy_scheme == "https" else 80)
+            except ValueError as error:
+                raise McpUnavailableError("MCP proxy_url has invalid port") from error
+            proxy_ssl_context = self._build_ssl_context() if proxy_scheme == "https" else None
+            reader, writer = await self._open_network(
+                proxy_host,
+                proxy_port,
+                ssl_context=proxy_ssl_context,
+                server_hostname=proxy_host,
+                label=self.config.safe_proxy_url,
+            )
+            try:
+                await self._proxy_connect_tunnel(
+                    reader,
+                    writer,
+                    host,
+                    port,
+                    self.config.proxy_auth_header,
+                )
+                try:
+                    await writer.start_tls(
+                        self._build_h2_ssl_context(),
+                        server_hostname=host,
+                    )
+                except (OSError, ssl.SSLError) as error:
+                    raise McpUnavailableError(
+                        f"MCP HTTP/2 TLS handshake through proxy failed for "
+                        f"{self.config.safe_url}: "
+                        f"{_redact_text(str(error), self._secrets())}"
+                    ) from error
+                ssl_object = writer.get_extra_info("ssl_object")
+                selected = ssl_object.selected_alpn_protocol() if ssl_object is not None else None
+                if selected != "h2":
+                    await self._close_writer(writer)
+                    raise _Http2FallbackError(
+                        f"ALPN did not negotiate h2 through proxy (selected={selected!r})"
+                    )
+                return impl, reader, writer, _McpConnectionInfo()
+            except _Http2FallbackError:
+                raise
+            except BaseException:
+                await self._close_writer(writer)
+                raise
+        if target_ssl:
+            reader, writer = await self._open_network(
+                host,
+                port,
+                ssl_context=self._build_h2_ssl_context(),
+                server_hostname=host,
+                label=self.config.safe_url,
+            )
+            ssl_object = writer.get_extra_info("ssl_object")
+            selected = ssl_object.selected_alpn_protocol() if ssl_object is not None else None
+            if selected != "h2":
+                await self._close_writer(writer)
+                raise _Http2FallbackError(f"ALPN did not negotiate h2 (selected={selected!r})")
+            return impl, reader, writer, _McpConnectionInfo()
+        reader, writer = await self._open_network(
+            host,
+            port,
+            ssl_context=None,
+            server_hostname=None,
+            label=self.config.safe_url,
+        )
+        return impl, reader, writer, _McpConnectionInfo()
+
+    @staticmethod
+    def _h2_headers_dict(raw_headers: Any) -> dict[str, str]:
+        headers: dict[str, str] = {}
+        for item in raw_headers or ():
+            if not isinstance(item, (tuple, list)) or len(item) != 2:
+                continue
+            name = str(item[0]).lower()
+            value = str(item[1])
+            if name in headers:
+                headers[name] = headers[name] + ", " + value
+            else:
+                headers[name] = value
+        return headers
+
+    async def _h2_request_once(
+        self,
+        url: str,
+        body: bytes,
+        rpc_method: str,
+        *,
+        include_secrets: bool,
+        authorization_override: str | None,
+        expect_response: bool,
+        request_id: int | None,
+        http_method: str = "POST",
+    ) -> _H2Response:
+        impl, reader, writer, _connection_info = await self._open_h2_connection(url)
+        self._http2_negotiated = "h2"
+        self._active_writers.add(writer)
+        h2_events = impl.events
+        h2_error_type = impl.exceptions.H2Error
+        connection = impl.H2Connection(
+            config=impl.H2Configuration(client_side=True, header_encoding="utf-8")
+        )
+        stream_id: int | None = None
+        response_received = False
+        stream_ended = False
+        status: int | None = None
+        response_headers: dict[str, str] = {}
+        trailers: dict[str, str] = {}
+        body_buffer = bytearray()
+        parser: _SseParser | None = None
+        sse_result: Any = _H2_NO_RESULT
+        self._http2_last_headers = {}
+        self._http2_last_trailers = {}
+        try:
+            connection.initiate_connection()
+            writer.write(connection.data_to_send())
+            await writer.drain()
+            stream_id = connection.get_next_available_stream_id()
+            request_headers = self._build_h2_headers(
+                url,
+                body,
+                rpc_method,
+                include_secrets=include_secrets,
+                authorization_override=authorization_override,
+                http_method=http_method,
+            )
+            connection.send_headers(stream_id, request_headers, end_stream=not body)
+            pending = body
+            while not stream_ended and sse_result is _H2_NO_RESULT:
+                if pending:
+                    while pending:
+                        window = connection.local_flow_control_window(stream_id)
+                        if window <= 0:
+                            break
+                        limit = min(window, connection.max_outbound_frame_size)
+                        chunk = pending[:limit]
+                        pending = pending[limit:]
+                        connection.send_data(stream_id, chunk, end_stream=not pending)
+                outbound = connection.data_to_send()
+                if outbound:
+                    writer.write(outbound)
+                    await writer.drain()
+                data = await reader.read(65536)
+                if not data:
+                    if not response_received:
+                        raise _Http2AttemptError(
+                            "MCP HTTP/2 connection closed before response",
+                            fallbackable=True,
+                        )
+                    raise McpUnavailableError("MCP HTTP/2 connection closed before stream end")
+                events = connection.receive_data(data)
+                for event in events:
+                    if isinstance(event, h2_events.ResponseReceived):
+                        if event.stream_id != stream_id:
+                            continue
+                        response_received = True
+                        raw_headers = self._h2_headers_dict(event.headers)
+                        status_text = raw_headers.pop(":status", "")
+                        try:
+                            status = int(status_text)
+                        except ValueError as error:
+                            raise McpProtocolError(
+                                f"MCP HTTP/2 response has invalid :status {status_text!r}"
+                            ) from error
+                        response_headers = {
+                            key: value
+                            for key, value in raw_headers.items()
+                            if not key.startswith(":")
+                        }
+                        self._http2_last_headers = dict(response_headers)
+                        content_type = response_headers.get("content-type", "").lower()
+                        if (
+                            expect_response
+                            and 200 <= status < 300
+                            and "text/event-stream" in content_type
+                        ):
+                            if request_id is None:
+                                raise McpProtocolError("MCP SSE response requires a request id")
+                            parser = _SseParser(self, request_id, rpc_method)
+                        if getattr(event, "stream_ended", None) is not None:
+                            stream_ended = True
+                    elif isinstance(event, h2_events.DataReceived):
+                        if event.stream_id != stream_id:
+                            with contextlib.suppress(Exception):
+                                connection.acknowledge_received_data(
+                                    event.flow_controlled_length,
+                                    event.stream_id,
+                                )
+                            continue
+                        connection.acknowledge_received_data(
+                            event.flow_controlled_length,
+                            event.stream_id,
+                        )
+                        if parser is not None:
+                            if sse_result is _H2_NO_RESULT and await parser.feed(event.data):
+                                sse_result = parser.result
+                        else:
+                            body_buffer.extend(event.data)
+                            if len(body_buffer) > 8 * 1024 * 1024:
+                                raise McpProtocolError("MCP HTTP/2 response body too large")
+                        if getattr(event, "stream_ended", None) is not None:
+                            stream_ended = True
+                    elif isinstance(event, h2_events.TrailersReceived):
+                        if event.stream_id != stream_id:
+                            continue
+                        raw_trailers = self._h2_headers_dict(event.headers)
+                        trailers = {
+                            key: value
+                            for key, value in raw_trailers.items()
+                            if not key.startswith(":")
+                        }
+                        self._http2_last_trailers = dict(trailers)
+                        if getattr(event, "stream_ended", None) is not None:
+                            stream_ended = True
+                    elif isinstance(event, h2_events.StreamEnded):
+                        if event.stream_id == stream_id:
+                            stream_ended = True
+                    elif isinstance(event, h2_events.StreamReset):
+                        if event.stream_id == stream_id:
+                            raise McpUnavailableError(
+                                f"MCP HTTP/2 stream reset (error_code={event.error_code})"
+                            )
+                    elif isinstance(event, h2_events.ConnectionTerminated):
+                        raise McpUnavailableError(
+                            "MCP HTTP/2 connection terminated "
+                            f"(GOAWAY error_code={getattr(event, 'error_code', None)}, "
+                            f"last_stream_id={getattr(event, 'last_stream_id', None)})"
+                        )
+                    elif hasattr(h2_events, "PushedStreamReceived") and isinstance(
+                        event, h2_events.PushedStreamReceived
+                    ):
+                        with contextlib.suppress(Exception):
+                            connection.reset_stream(event.pushed_stream_id, error_code=0x8)
+                if sse_result is not _H2_NO_RESULT:
+                    with contextlib.suppress(Exception):
+                        connection.reset_stream(stream_id, error_code=0x8)
+                    outbound = connection.data_to_send()
+                    if outbound:
+                        writer.write(outbound)
+                        await writer.drain()
+                    break
+                outbound = connection.data_to_send()
+                if outbound:
+                    writer.write(outbound)
+                    await writer.drain()
+            if sse_result is not _H2_NO_RESULT:
+                return _H2Response(
+                    status=status or 0,
+                    headers=response_headers,
+                    body=b"",
+                    trailers=trailers,
+                    sse_result=sse_result,
+                )
+            if parser is not None:
+                sse_result = await parser.finish()
+                return _H2Response(
+                    status=status or 0,
+                    headers=response_headers,
+                    body=b"",
+                    trailers=trailers,
+                    sse_result=sse_result,
+                )
+            if status is None:
+                raise McpProtocolError("MCP HTTP/2 response has no :status")
+            return _H2Response(
+                status=status,
+                headers=response_headers,
+                body=bytes(body_buffer),
+                trailers=trailers,
+            )
+        except asyncio.CancelledError:
+            if stream_id is not None:
+                with contextlib.suppress(Exception):
+                    connection.reset_stream(stream_id, error_code=0x8)
+                with contextlib.suppress(Exception):
+                    writer.write(connection.data_to_send())
+                    await asyncio.shield(writer.drain())
+            raise
+        except (_Http2FallbackError, _Http2AttemptError, McpError):
+            raise
+        except Exception as error:  # noqa: BLE001
+            if isinstance(error, (h2_error_type, OSError)):
+                reason = _redact_text(str(error), self._secrets())
+                if not response_received:
+                    raise _Http2AttemptError(
+                        f"MCP HTTP/2 request failed: {reason}",
+                        fallbackable=True,
+                    ) from error
+                raise McpUnavailableError(f"MCP HTTP/2 transport failed: {reason}") from error
+            raise
+        finally:
+            await self._close_writer(writer)
+
+    async def _exchange_h2(
+        self,
+        payload: Mapping[str, Any] | None,
+        *,
+        request_id: int | None,
+        method: str,
+        expect_response: bool,
+    ) -> Any:
+        body = (
+            b""
+            if payload is None
+            else json.dumps(
+                payload,
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        )
+        current_url = self.config.url
+        assert current_url is not None
+        current_origin = urlsplit(current_url)
+        redirect_count = 0
+        include_secrets = True
+        auth_retried = False
+        while True:
+            authorization_override: str | None = None
+            token_used: str | None = None
+            if self._oauth_provider is not None and include_secrets:
+                token_used = await self._oauth_provider.get_token()
+                authorization_override = f"Bearer {token_used}"
+            try:
+                response = await self._h2_request_once(
+                    current_url,
+                    body,
+                    method,
+                    include_secrets=include_secrets,
+                    authorization_override=authorization_override,
+                    expect_response=expect_response,
+                    request_id=request_id,
+                )
+            except _Http2AttemptError as error:
+                if self._http2_mode == "auto" and error.fallbackable:
+                    raise _Http2FallbackError(str(error)) from error
+                self._mark_http2_fallback(str(error))
+                raise McpUnavailableError(f"MCP HTTP/2 failed: {error}") from error
+            self._http2_negotiated = "h2"
+            session_header = response.headers.get("mcp-session-id") or response.trailers.get(
+                "mcp-session-id"
+            )
+            if session_header and session_header.strip():
+                self._session_id = session_header.strip()
+            status = response.status
+            if (
+                status == 401
+                and self._oauth_provider is not None
+                and include_secrets
+                and not auth_retried
+                and token_used is not None
+            ):
+                auth_retried = True
+                await self._oauth_provider.refresh(force=True, failed_token=token_used)
+                continue
+            if status in {301, 302, 303, 307, 308}:
+                location = response.headers.get("location")
+                if not location:
+                    raise McpHttpError(
+                        f"MCP HTTP {status} redirect without Location",
+                        status_code=status,
+                    )
+                redirect_count += 1
+                if redirect_count > self.max_redirects:
+                    raise McpHttpError(
+                        f"MCP HTTP redirect limit exceeded ({self.max_redirects})",
+                        status_code=status,
+                    )
+                next_url = urljoin(current_url, location)
+                parsed_next = urlsplit(next_url)
+                if parsed_next.scheme.lower() not in _HTTP_TRANSPORTS or not parsed_next.netloc:
+                    raise McpHttpError(
+                        "MCP HTTP redirect target is not http(s)",
+                        status_code=status,
+                    )
+                if (
+                    current_origin.scheme.lower() == "https"
+                    and parsed_next.scheme.lower() == "http"
+                ):
+                    raise McpHttpError(
+                        "MCP HTTP redirect downgrades https to http",
+                        status_code=status,
+                    )
+                if (
+                    parsed_next.hostname != current_origin.hostname
+                    or parsed_next.port != current_origin.port
+                    or parsed_next.scheme.lower() != current_origin.scheme.lower()
+                ):
+                    include_secrets = False
+                current_url = next_url
+                current_origin = parsed_next
+                continue
+            if not 200 <= status < 300:
+                body_text = ""
+                if response.body:
+                    body_text = _redact_text(
+                        response.body.decode("utf-8", "replace")[:500],
+                        self._secrets(),
+                    )
+                message = f"MCP HTTP {status}".strip()
+                if body_text:
+                    message = f"{message}: {body_text}"
+                raise McpHttpError(message, status_code=status)
+            if not expect_response:
+                return None
+            if response.sse_result is not _H2_NO_RESULT:
+                return response.sse_result
+            raw_body = response.body
+            if status == 204 or not raw_body.strip():
+                raise McpProtocolError("MCP HTTP response body is empty")
+            if not raw_body.lstrip().startswith((b"{", b"[")):
+                raise McpProtocolError("MCP HTTP response is not JSON")
+            assert request_id is not None
+            return self._parse_jsonrpc_body(raw_body, request_id, method)
+
     async def _exchange(
+        self,
+        payload: Mapping[str, Any] | None,
+        *,
+        request_id: int | None,
+        method: str,
+        expect_response: bool,
+    ) -> Any:
+        if self._http2_mode == "off":
+            return await self._exchange_http1(
+                payload,
+                request_id=request_id,
+                method=method,
+                expect_response=expect_response,
+            )
+        if _load_h2_impl() is None:
+            if self._http2_mode == "required":
+                raise McpUnavailableError(
+                    "MCP HTTP/2 required but optional dependency h2 is unavailable"
+                )
+            self._mark_http2_fallback("optional dependency h2 is unavailable")
+            return await self._exchange_http1(
+                payload,
+                request_id=request_id,
+                method=method,
+                expect_response=expect_response,
+            )
+        url = self.config.url
+        assert url is not None
+        origin = _url_origin_key(url)
+        if self._http2_mode == "auto" and origin in self._http2_http1_origins:
+            if self._http2_negotiated is None:
+                self._http2_negotiated = "http/1.1"
+            return await self._exchange_http1(
+                payload,
+                request_id=request_id,
+                method=method,
+                expect_response=expect_response,
+            )
+        try:
+            return await self._exchange_h2(
+                payload,
+                request_id=request_id,
+                method=method,
+                expect_response=expect_response,
+            )
+        except _Http2FallbackError as error:
+            self._http2_http1_origins.add(origin)
+            self._mark_http2_fallback(str(error))
+            if self._http2_mode == "required":
+                raise McpUnavailableError(f"MCP HTTP/2 required failed: {error}") from error
+            return await self._exchange_http1(
+                payload,
+                request_id=request_id,
+                method=method,
+                expect_response=expect_response,
+            )
+
+    async def _exchange_http1(
         self,
         payload: Mapping[str, Any] | None,
         *,
@@ -3685,6 +4422,27 @@ class McpHttpClient:
         if self._oauth_provider is not None:
             token = await self._oauth_provider.get_token()
             authorization_override = f"Bearer {token}"
+        if self._http2_mode != "off" and _load_h2_impl() is not None:
+            origin = _url_origin_key(url)
+            if not (self._http2_mode == "auto" and origin in self._http2_http1_origins):
+                try:
+                    await self._h2_request_once(
+                        url,
+                        b"",
+                        "DELETE",
+                        include_secrets=True,
+                        authorization_override=authorization_override,
+                        expect_response=False,
+                        request_id=None,
+                        http_method="DELETE",
+                    )
+                    return
+                except _Http2AttemptError as error:
+                    if self._http2_mode == "required":
+                        raise McpUnavailableError(f"MCP HTTP/2 required failed: {error}") from error
+                except _Http2FallbackError as error:
+                    if self._http2_mode == "required":
+                        raise McpUnavailableError(f"MCP HTTP/2 required failed: {error}") from error
         reader, writer, connection_info = await self._open_connection_for_url(url)
         self._active_writers.add(writer)
         try:
@@ -3734,6 +4492,12 @@ class McpHttpClient:
         self._last_error = None
         self._next_id = 0
         self._session_id = None
+        self._http2_negotiated = None
+        self._http2_fallback = False
+        self._http2_fallback_reason = None
+        self._http2_http1_origins.clear()
+        self._http2_last_headers = {}
+        self._http2_last_trailers = {}
         self.notifications.clear()
         self.cancelled_requests.clear()
         self.server_requests.clear()
@@ -4160,10 +4924,18 @@ class McpToolAdapter:
                 description_text = _redact_text(description_text, secrets)
                 annotations = _redact_mapping(annotations, secrets)
                 server_seg = server_base[config.server_id]
+                raw_client_caps = getattr(client, "capabilities", None)
+                client_caps = (
+                    copy.deepcopy(dict(raw_client_caps))
+                    if isinstance(raw_client_caps, Mapping)
+                    else {}
+                )
                 metadata = {
                     "mcp": True,
                     "untrusted": True,
                     "transport": config.transport,
+                    "http2": config.http2 if config.is_http else None,
+                    "capabilities": client_caps,
                     "url": config.safe_url if config.is_http else None,
                     "tls_verify": config.tls_verify if config.is_http else None,
                     "tls_insecure": (not config.tls_verify if config.is_http else False),
@@ -4240,10 +5012,18 @@ class McpToolAdapter:
                 secrets = _config_secrets(config) + _collect_sensitive_values(
                     raw_infos.get(config.server_id, {})
                 )
+                raw_client_caps = getattr(client, "capabilities", None)
+                client_caps = (
+                    copy.deepcopy(dict(raw_client_caps))
+                    if isinstance(raw_client_caps, Mapping)
+                    else {}
+                )
                 base_meta: dict[str, Any] = {
                     "mcp": True,
                     "untrusted": True,
                     "transport": config.transport,
+                    "http2": config.http2 if config.is_http else None,
+                    "capabilities": client_caps,
                     "url": config.safe_url if config.is_http else None,
                     "tls_verify": config.tls_verify if config.is_http else None,
                     "tls_insecure": (not config.tls_verify if config.is_http else False),
