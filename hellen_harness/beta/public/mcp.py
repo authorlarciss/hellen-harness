@@ -2144,6 +2144,397 @@ class _SseParser:
         return self.result
 
 
+class _H2Stream:
+    __slots__ = (
+        "stream_id",
+        "queue",
+        "closed",
+        "cancelled",
+        "received_response",
+        "error_fallbackable",
+    )
+
+    def __init__(self, stream_id: int) -> None:
+        self.stream_id = stream_id
+        self.queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+        self.closed = False
+        self.cancelled = False
+        self.received_response = False
+        self.error_fallbackable = False
+
+
+class _H2ClientConnection:
+    """One multiplexed HTTP/2 connection with per-stream queues and flow control."""
+
+    def __init__(
+        self,
+        client: Any,
+        impl: _H2Impl,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        key: str,
+    ) -> None:
+        self.client = client
+        self.impl = impl
+        self.reader = reader
+        self.writer = writer
+        self.key = key
+        self.connection = impl.H2Connection(
+            config=impl.H2Configuration(client_side=True, header_encoding="utf-8")
+        )
+        self.write_lock = asyncio.Lock()
+        self.flow_event = asyncio.Event()
+        self.streams: dict[int, _H2Stream] = {}
+        self.alive = True
+        self.dead_reason: str | None = None
+        self.closing = False
+        self.reader_task: asyncio.Task[None] | None = None
+        self._dropped = False
+        self.registered = False
+        self.closed_recorded = False
+
+    async def initialize(self) -> None:
+        try:
+            self.connection.initiate_connection()
+            async with self.write_lock:
+                self.writer.write(self.connection.data_to_send())
+                await self.writer.drain()
+        except Exception as error:  # noqa: BLE001
+            self._mark_dead(
+                f"MCP HTTP/2 handshake failed: {error}",
+                fallbackable=True,
+            )
+            raise
+        self.reader_task = asyncio.create_task(self._reader_loop())
+
+    def _drop_from_pool(self) -> None:
+        if self._dropped:
+            return
+        self._dropped = True
+        self.client._drop_h2_connection(self)
+
+    def _fail_stream(
+        self,
+        stream: _H2Stream,
+        error: BaseException,
+        *,
+        fallbackable: bool = False,
+    ) -> None:
+        if stream.closed:
+            return
+        stream.closed = True
+        stream.error_fallbackable = fallbackable
+        self.streams.pop(stream.stream_id, None)
+        stream.queue.put_nowait(("error", error))
+
+    def _end_stream(self, stream: _H2Stream) -> None:
+        if stream.closed:
+            return
+        stream.closed = True
+        self.streams.pop(stream.stream_id, None)
+        stream.queue.put_nowait(("end", None))
+
+    def _mark_dead(
+        self,
+        reason: str,
+        *,
+        fallbackable: bool = False,
+        goaway: bool = False,
+    ) -> None:
+        if goaway:
+            self.client._h2_pool_stats["goaway_events"] += 1
+        if not self.alive:
+            return
+        self.alive = False
+        self.dead_reason = reason
+        self.flow_event.set()
+        error = McpUnavailableError(reason)
+        for stream in list(self.streams.values()):
+            self._fail_stream(
+                stream,
+                error,
+                fallbackable=fallbackable and not stream.received_response,
+            )
+        self.streams.clear()
+        self._drop_from_pool()
+        with contextlib.suppress(OSError):
+            self.writer.close()
+
+    async def _reader_loop(self) -> None:
+        h2_events = self.impl.events
+        h2_error = self.impl.exceptions.H2Error
+        try:
+            while self.alive:
+                try:
+                    data = await self.reader.read(65536)
+                except OSError as error:
+                    self._mark_dead(
+                        f"MCP HTTP/2 read failed: {error}",
+                        fallbackable=True,
+                    )
+                    break
+                if not data:
+                    self._mark_dead(
+                        "MCP HTTP/2 connection closed",
+                        fallbackable=True,
+                    )
+                    break
+                async with self.write_lock:
+                    if not self.alive:
+                        break
+                    try:
+                        events = self.connection.receive_data(data)
+                    except (h2_error, OSError) as error:
+                        self._mark_dead(
+                            f"MCP HTTP/2 protocol error: {error}",
+                            fallbackable=True,
+                        )
+                        break
+                    except Exception as error:  # noqa: BLE001
+                        self._mark_dead(
+                            f"MCP HTTP/2 protocol error: {error}",
+                            fallbackable=True,
+                        )
+                        break
+                    for event in events:
+                        if not self.alive:
+                            break
+                        self._handle_event(event, h2_events)
+                    if not self.alive:
+                        break
+                    try:
+                        outbound = self.connection.data_to_send()
+                        if outbound:
+                            self.writer.write(outbound)
+                            await self.writer.drain()
+                    except OSError as error:
+                        self._mark_dead(
+                            f"MCP HTTP/2 write failed: {error}",
+                            fallbackable=True,
+                        )
+                        break
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:  # noqa: BLE001
+            self._mark_dead(f"MCP HTTP/2 reader failed: {error}")
+        finally:
+            if self.alive:
+                self._mark_dead("MCP HTTP/2 connection closed", fallbackable=True)
+            with contextlib.suppress(OSError):
+                self.writer.close()
+            with contextlib.suppress(Exception, asyncio.CancelledError):
+                await self.writer.wait_closed()
+            self._drop_from_pool()
+
+    def _handle_event(self, event: Any, h2_events: Any) -> None:
+        if isinstance(event, h2_events.ResponseReceived):
+            stream = self.streams.get(event.stream_id)
+            if stream is None:
+                return
+            stream.received_response = True
+            raw_headers = self.client._h2_headers_dict(event.headers)
+            status_text = raw_headers.pop(":status", "")
+            try:
+                status = int(status_text)
+            except ValueError:
+                self._fail_stream(
+                    stream,
+                    McpProtocolError(f"MCP HTTP/2 response has invalid :status {status_text!r}"),
+                )
+                return
+            response_headers = {
+                key: value for key, value in raw_headers.items() if not key.startswith(":")
+            }
+            stream.queue.put_nowait(("response", (status, response_headers)))
+            if getattr(event, "stream_ended", None) is not None:
+                self._end_stream(stream)
+        elif isinstance(event, h2_events.DataReceived):
+            with contextlib.suppress(Exception):
+                self.connection.acknowledge_received_data(
+                    event.flow_controlled_length,
+                    event.stream_id,
+                )
+            stream = self.streams.get(event.stream_id)
+            if stream is not None:
+                if event.data:
+                    stream.queue.put_nowait(("data", bytes(event.data)))
+                if getattr(event, "stream_ended", None) is not None:
+                    self._end_stream(stream)
+        elif isinstance(event, h2_events.TrailersReceived):
+            stream = self.streams.get(event.stream_id)
+            if stream is not None:
+                raw_trailers = self.client._h2_headers_dict(event.headers)
+                trailers = {
+                    key: value for key, value in raw_trailers.items() if not key.startswith(":")
+                }
+                stream.queue.put_nowait(("trailers", trailers))
+                if getattr(event, "stream_ended", None) is not None:
+                    self._end_stream(stream)
+        elif isinstance(event, h2_events.StreamEnded):
+            stream = self.streams.get(event.stream_id)
+            if stream is not None:
+                self._end_stream(stream)
+        elif isinstance(event, h2_events.StreamReset):
+            stream = self.streams.pop(event.stream_id, None)
+            if stream is not None and not stream.closed:
+                stream.closed = True
+                stream.error_fallbackable = False
+                stream.queue.put_nowait(
+                    (
+                        "error",
+                        McpUnavailableError(
+                            f"MCP HTTP/2 stream reset (error_code={int(event.error_code)})"
+                        ),
+                    )
+                )
+        elif isinstance(event, h2_events.ConnectionTerminated):
+            self._mark_dead(
+                "MCP HTTP/2 connection terminated "
+                f"(GOAWAY error_code={getattr(event, 'error_code', None)}, "
+                f"last_stream_id={getattr(event, 'last_stream_id', None)})",
+                fallbackable=False,
+                goaway=True,
+            )
+        elif isinstance(
+            event,
+            (h2_events.WindowUpdated, h2_events.RemoteSettingsChanged),
+        ):
+            self.flow_event.set()
+        elif hasattr(h2_events, "PushedStreamReceived") and isinstance(
+            event, h2_events.PushedStreamReceived
+        ):
+            with contextlib.suppress(Exception):
+                self.connection.reset_stream(event.pushed_stream_id, error_code=0x8)
+
+    async def start_stream(
+        self,
+        headers: Sequence[tuple[str, str]],
+        *,
+        has_body: bool,
+    ) -> _H2Stream:
+        stream_id = -1
+        async with self.write_lock:
+            if not self.alive:
+                raise McpUnavailableError(
+                    self.dead_reason or "MCP HTTP/2 connection is not available"
+                )
+            stream = _H2Stream(-1)
+            try:
+                stream_id = self.connection.get_next_available_stream_id()
+                stream.stream_id = stream_id
+                self.streams[stream_id] = stream
+                self.connection.send_headers(
+                    stream_id,
+                    list(headers),
+                    end_stream=not has_body,
+                )
+                outbound = self.connection.data_to_send()
+                if outbound:
+                    self.writer.write(outbound)
+                    await self.writer.drain()
+            except Exception as error:  # noqa: BLE001
+                stream.closed = True
+                if stream_id >= 0:
+                    self.streams.pop(stream_id, None)
+                if isinstance(error, (self.impl.exceptions.H2Error, OSError)):
+                    self._mark_dead(
+                        f"MCP HTTP/2 request failed: {error}",
+                        fallbackable=True,
+                    )
+                raise
+        self.client._h2_pool_stats["streams"] += 1
+        return stream
+
+    async def send_body(self, stream: _H2Stream, body: bytes) -> None:
+        pending = memoryview(body)
+        while len(pending):
+            async with self.write_lock:
+                if stream.closed:
+                    return
+                if not self.alive:
+                    raise McpUnavailableError(
+                        self.dead_reason or "MCP HTTP/2 connection is not available"
+                    )
+                try:
+                    window = self.connection.local_flow_control_window(stream.stream_id)
+                    while len(pending) and window > 0:
+                        limit = min(window, self.connection.max_outbound_frame_size)
+                        chunk = bytes(pending[:limit])
+                        pending = pending[limit:]
+                        self.connection.send_data(
+                            stream.stream_id,
+                            chunk,
+                            end_stream=not len(pending),
+                        )
+                        window -= len(chunk)
+                    outbound = self.connection.data_to_send()
+                    if outbound:
+                        self.writer.write(outbound)
+                        await self.writer.drain()
+                except Exception as error:  # noqa: BLE001
+                    if isinstance(error, (self.impl.exceptions.H2Error, OSError)):
+                        self._mark_dead(
+                            f"MCP HTTP/2 request body failed: {error}",
+                            fallbackable=True,
+                        )
+                    raise
+                if not len(pending):
+                    return
+                self.flow_event.clear()
+            await self.flow_event.wait()
+
+    async def reset_stream(
+        self,
+        stream: _H2Stream,
+        *,
+        error_code: int = 0x8,
+    ) -> None:
+        if stream.closed:
+            return
+        async with self.write_lock:
+            if stream.closed:
+                return
+            stream.closed = True
+            stream.cancelled = True
+            self.streams.pop(stream.stream_id, None)
+            if self.alive:
+                with contextlib.suppress(Exception):
+                    self.connection.reset_stream(
+                        stream.stream_id,
+                        error_code=error_code,
+                    )
+                    outbound = self.connection.data_to_send()
+                    if outbound:
+                        self.writer.write(outbound)
+                        await self.writer.drain()
+                self.client._h2_pool_stats["cancelled_streams"] += 1
+            self.flow_event.set()
+
+    async def close(self) -> None:
+        self.closing = True
+        task = self.reader_task
+        if self.alive:
+            async with self.write_lock:
+                if self.alive:
+                    with contextlib.suppress(Exception):
+                        self.connection.close_connection(0)
+                        outbound = self.connection.data_to_send()
+                        if outbound:
+                            self.writer.write(outbound)
+                            await self.writer.drain()
+        self._mark_dead("MCP HTTP/2 connection closed", fallbackable=False)
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        else:
+            with contextlib.suppress(OSError):
+                self.writer.close()
+        with contextlib.suppress(Exception, asyncio.CancelledError):
+            await self.writer.wait_closed()
+        self._drop_from_pool()
+
+
 class OAuthTokenProvider:
     """Async OAuth token provider for MCP HTTP (client_credentials/refresh_token).
 
@@ -2572,6 +2963,17 @@ class McpHttpClient:
         self._http2_http1_origins: set[str] = set()
         self._http2_last_headers: dict[str, str] = {}
         self._http2_last_trailers: dict[str, str] = {}
+        self._h2_pool: dict[str, _H2ClientConnection] = {}
+        self._h2_pool_lock = asyncio.Lock()
+        self._h2_pool_stats: dict[str, int] = {
+            "connections": 0,
+            "active_connections": 0,
+            "reused": 0,
+            "streams": 0,
+            "cancelled_streams": 0,
+            "goaway_events": 0,
+            "closed_connections": 0,
+        }
         self._closed = False
         self._failed = False
         self._started = False
@@ -2644,8 +3046,15 @@ class McpHttpClient:
         return dict(self._http2_last_trailers)
 
     @property
+    def http2_pool_stats(self) -> dict[str, int]:
+        stats = dict(self._h2_pool_stats)
+        stats["active_connections"] = len(self._h2_pool)
+        return stats
+
+    @property
     def http2_metadata(self) -> dict[str, Any]:
         available = _load_h2_impl() is not None
+        pool = self.http2_pool_stats
         return {
             "mode": self._http2_mode,
             "available": available,
@@ -2653,6 +3062,10 @@ class McpHttpClient:
             "negotiated": self._http2_negotiated,
             "fallback": self._http2_fallback,
             "reason": self._http2_fallback_reason,
+            "pool": pool,
+            "connections": pool["connections"],
+            "reused": pool["reused"],
+            "streams": pool["streams"],
         }
 
     @property
@@ -3590,6 +4003,158 @@ class McpHttpClient:
                 headers[name] = value
         return headers
 
+    def _h2_pool_key(self, url: str) -> str:
+        parsed = urlsplit(url)
+        scheme = parsed.scheme.lower()
+        host = (parsed.hostname or "").lower()
+        try:
+            port = parsed.port or (443 if scheme == "https" else 80)
+        except ValueError:
+            port = 443 if scheme == "https" else 80
+        proxy = self.config.proxy_url or ""
+        ca_bundle = str(self.config.ca_bundle) if self.config.ca_bundle is not None else ""
+        tls = f"{int(self.config.tls_verify)}:{ca_bundle}"
+        return f"{scheme}://{host}:{port}|proxy={proxy}|tls={tls}"
+
+    def _drop_h2_connection(self, connection: _H2ClientConnection) -> None:
+        if connection.closed_recorded:
+            return
+        connection.closed_recorded = True
+        if self._h2_pool.get(connection.key) is connection:
+            self._h2_pool.pop(connection.key, None)
+        if connection.registered:
+            self._h2_pool_stats["closed_connections"] += 1
+
+    def _h2_connection_alive_for_config_origin(self) -> bool:
+        url = self.config.url
+        if url is None:
+            return False
+        connection = self._h2_pool.get(self._h2_pool_key(url))
+        return connection is not None and connection.alive
+
+    async def _get_h2_connection(self, url: str) -> _H2ClientConnection:
+        key = self._h2_pool_key(url)
+        async with self._h2_pool_lock:
+            existing = self._h2_pool.get(key)
+            if existing is not None and existing.alive:
+                self._h2_pool_stats["reused"] += 1
+                return existing
+            if existing is not None:
+                self._h2_pool.pop(key, None)
+            impl, reader, writer, _connection_info = await self._open_h2_connection(url)
+            connection = _H2ClientConnection(self, impl, reader, writer, key)
+            try:
+                await connection.initialize()
+            except Exception as error:
+                with contextlib.suppress(Exception):
+                    await connection.close()
+                if isinstance(error, McpError):
+                    raise
+                raise _Http2AttemptError(
+                    f"MCP HTTP/2 handshake failed: {_redact_text(str(error), self._secrets())}",
+                    fallbackable=True,
+                ) from error
+            self._h2_pool[key] = connection
+            connection.registered = True
+            self._h2_pool_stats["connections"] += 1
+            return connection
+
+    async def _close_h2_pool(self) -> None:
+        connections = list(self._h2_pool.values())
+        for connection in connections:
+            with contextlib.suppress(Exception):
+                await connection.close()
+        self._h2_pool.clear()
+
+    async def _consume_h2_stream(
+        self,
+        connection: _H2ClientConnection,
+        stream: _H2Stream,
+        *,
+        expect_response: bool,
+        request_id: int | None,
+        rpc_method: str,
+    ) -> _H2Response:
+        status: int | None = None
+        response_headers: dict[str, str] = {}
+        trailers: dict[str, str] = {}
+        body_buffer = bytearray()
+        parser: _SseParser | None = None
+        sse_result: Any = _H2_NO_RESULT
+        while True:
+            kind, payload = await stream.queue.get()
+            if kind == "response":
+                status, response_headers = payload
+                self._http2_last_headers = dict(response_headers)
+                content_type = response_headers.get("content-type", "").lower()
+                if expect_response and 200 <= status < 300 and "text/event-stream" in content_type:
+                    if request_id is None:
+                        raise McpProtocolError("MCP SSE response requires a request id")
+                    parser = _SseParser(self, request_id, rpc_method)
+            elif kind == "data":
+                chunk = payload
+                if parser is not None:
+                    if sse_result is _H2_NO_RESULT and await parser.feed(chunk):
+                        sse_result = parser.result
+                        while True:
+                            try:
+                                next_kind, next_payload = stream.queue.get_nowait()
+                            except asyncio.QueueEmpty:
+                                break
+                            if next_kind == "trailers":
+                                trailers = next_payload
+                                self._http2_last_trailers = dict(trailers)
+                            elif next_kind == "end":
+                                break
+                            elif next_kind == "error":
+                                raise next_payload
+                        break
+                else:
+                    body_buffer.extend(chunk)
+                    if len(body_buffer) > 8 * 1024 * 1024:
+                        raise McpProtocolError("MCP HTTP/2 response body too large")
+            elif kind == "trailers":
+                trailers = payload
+                self._http2_last_trailers = dict(trailers)
+            elif kind == "end":
+                break
+            elif kind == "error":
+                error = payload
+                if stream.error_fallbackable and not stream.received_response:
+                    raise _Http2AttemptError(
+                        str(error),
+                        fallbackable=True,
+                    ) from error
+                raise error
+        if sse_result is not _H2_NO_RESULT:
+            if not stream.closed:
+                with contextlib.suppress(Exception):
+                    await connection.reset_stream(stream)
+            return _H2Response(
+                status=status or 0,
+                headers=response_headers,
+                body=b"",
+                trailers=trailers,
+                sse_result=sse_result,
+            )
+        if parser is not None:
+            sse_result = await parser.finish()
+            return _H2Response(
+                status=status or 0,
+                headers=response_headers,
+                body=b"",
+                trailers=trailers,
+                sse_result=sse_result,
+            )
+        if status is None:
+            raise McpProtocolError("MCP HTTP/2 response has no :status")
+        return _H2Response(
+            status=status,
+            headers=response_headers,
+            body=bytes(body_buffer),
+            trailers=trailers,
+        )
+
     async def _h2_request_once(
         self,
         url: str,
@@ -3602,204 +4167,56 @@ class McpHttpClient:
         request_id: int | None,
         http_method: str = "POST",
     ) -> _H2Response:
-        impl, reader, writer, _connection_info = await self._open_h2_connection(url)
-        self._http2_negotiated = "h2"
-        self._active_writers.add(writer)
-        h2_events = impl.events
-        h2_error_type = impl.exceptions.H2Error
-        connection = impl.H2Connection(
-            config=impl.H2Configuration(client_side=True, header_encoding="utf-8")
+        connection: _H2ClientConnection | None = None
+        stream: _H2Stream | None = None
+        request_headers = self._build_h2_headers(
+            url,
+            body,
+            rpc_method,
+            include_secrets=include_secrets,
+            authorization_override=authorization_override,
+            http_method=http_method,
         )
-        stream_id: int | None = None
-        response_received = False
-        stream_ended = False
-        status: int | None = None
-        response_headers: dict[str, str] = {}
-        trailers: dict[str, str] = {}
-        body_buffer = bytearray()
-        parser: _SseParser | None = None
-        sse_result: Any = _H2_NO_RESULT
+        for attempt in range(2):
+            connection = await self._get_h2_connection(url)
+            try:
+                stream = await connection.start_stream(
+                    request_headers,
+                    has_body=bool(body),
+                )
+                break
+            except Exception as error:  # noqa: BLE001
+                if attempt == 0 and not connection.alive:
+                    continue
+                if isinstance(error, McpError):
+                    raise
+                raise McpUnavailableError(
+                    f"MCP HTTP/2 request failed: {_redact_text(str(error), self._secrets())}"
+                ) from error
+        if connection is None or stream is None:
+            raise McpUnavailableError("MCP HTTP/2 connection is not available")
+        self._http2_negotiated = "h2"
         self._http2_last_headers = {}
         self._http2_last_trailers = {}
         try:
-            connection.initiate_connection()
-            writer.write(connection.data_to_send())
-            await writer.drain()
-            stream_id = connection.get_next_available_stream_id()
-            request_headers = self._build_h2_headers(
-                url,
-                body,
-                rpc_method,
-                include_secrets=include_secrets,
-                authorization_override=authorization_override,
-                http_method=http_method,
-            )
-            connection.send_headers(stream_id, request_headers, end_stream=not body)
-            pending = body
-            while not stream_ended and sse_result is _H2_NO_RESULT:
-                if pending:
-                    while pending:
-                        window = connection.local_flow_control_window(stream_id)
-                        if window <= 0:
-                            break
-                        limit = min(window, connection.max_outbound_frame_size)
-                        chunk = pending[:limit]
-                        pending = pending[limit:]
-                        connection.send_data(stream_id, chunk, end_stream=not pending)
-                outbound = connection.data_to_send()
-                if outbound:
-                    writer.write(outbound)
-                    await writer.drain()
-                data = await reader.read(65536)
-                if not data:
-                    if not response_received:
-                        raise _Http2AttemptError(
-                            "MCP HTTP/2 connection closed before response",
-                            fallbackable=True,
-                        )
-                    raise McpUnavailableError("MCP HTTP/2 connection closed before stream end")
-                events = connection.receive_data(data)
-                for event in events:
-                    if isinstance(event, h2_events.ResponseReceived):
-                        if event.stream_id != stream_id:
-                            continue
-                        response_received = True
-                        raw_headers = self._h2_headers_dict(event.headers)
-                        status_text = raw_headers.pop(":status", "")
-                        try:
-                            status = int(status_text)
-                        except ValueError as error:
-                            raise McpProtocolError(
-                                f"MCP HTTP/2 response has invalid :status {status_text!r}"
-                            ) from error
-                        response_headers = {
-                            key: value
-                            for key, value in raw_headers.items()
-                            if not key.startswith(":")
-                        }
-                        self._http2_last_headers = dict(response_headers)
-                        content_type = response_headers.get("content-type", "").lower()
-                        if (
-                            expect_response
-                            and 200 <= status < 300
-                            and "text/event-stream" in content_type
-                        ):
-                            if request_id is None:
-                                raise McpProtocolError("MCP SSE response requires a request id")
-                            parser = _SseParser(self, request_id, rpc_method)
-                        if getattr(event, "stream_ended", None) is not None:
-                            stream_ended = True
-                    elif isinstance(event, h2_events.DataReceived):
-                        if event.stream_id != stream_id:
-                            with contextlib.suppress(Exception):
-                                connection.acknowledge_received_data(
-                                    event.flow_controlled_length,
-                                    event.stream_id,
-                                )
-                            continue
-                        connection.acknowledge_received_data(
-                            event.flow_controlled_length,
-                            event.stream_id,
-                        )
-                        if parser is not None:
-                            if sse_result is _H2_NO_RESULT and await parser.feed(event.data):
-                                sse_result = parser.result
-                        else:
-                            body_buffer.extend(event.data)
-                            if len(body_buffer) > 8 * 1024 * 1024:
-                                raise McpProtocolError("MCP HTTP/2 response body too large")
-                        if getattr(event, "stream_ended", None) is not None:
-                            stream_ended = True
-                    elif isinstance(event, h2_events.TrailersReceived):
-                        if event.stream_id != stream_id:
-                            continue
-                        raw_trailers = self._h2_headers_dict(event.headers)
-                        trailers = {
-                            key: value
-                            for key, value in raw_trailers.items()
-                            if not key.startswith(":")
-                        }
-                        self._http2_last_trailers = dict(trailers)
-                        if getattr(event, "stream_ended", None) is not None:
-                            stream_ended = True
-                    elif isinstance(event, h2_events.StreamEnded):
-                        if event.stream_id == stream_id:
-                            stream_ended = True
-                    elif isinstance(event, h2_events.StreamReset):
-                        if event.stream_id == stream_id:
-                            raise McpUnavailableError(
-                                f"MCP HTTP/2 stream reset (error_code={event.error_code})"
-                            )
-                    elif isinstance(event, h2_events.ConnectionTerminated):
-                        raise McpUnavailableError(
-                            "MCP HTTP/2 connection terminated "
-                            f"(GOAWAY error_code={getattr(event, 'error_code', None)}, "
-                            f"last_stream_id={getattr(event, 'last_stream_id', None)})"
-                        )
-                    elif hasattr(h2_events, "PushedStreamReceived") and isinstance(
-                        event, h2_events.PushedStreamReceived
-                    ):
-                        with contextlib.suppress(Exception):
-                            connection.reset_stream(event.pushed_stream_id, error_code=0x8)
-                if sse_result is not _H2_NO_RESULT:
-                    with contextlib.suppress(Exception):
-                        connection.reset_stream(stream_id, error_code=0x8)
-                    outbound = connection.data_to_send()
-                    if outbound:
-                        writer.write(outbound)
-                        await writer.drain()
-                    break
-                outbound = connection.data_to_send()
-                if outbound:
-                    writer.write(outbound)
-                    await writer.drain()
-            if sse_result is not _H2_NO_RESULT:
-                return _H2Response(
-                    status=status or 0,
-                    headers=response_headers,
-                    body=b"",
-                    trailers=trailers,
-                    sse_result=sse_result,
-                )
-            if parser is not None:
-                sse_result = await parser.finish()
-                return _H2Response(
-                    status=status or 0,
-                    headers=response_headers,
-                    body=b"",
-                    trailers=trailers,
-                    sse_result=sse_result,
-                )
-            if status is None:
-                raise McpProtocolError("MCP HTTP/2 response has no :status")
-            return _H2Response(
-                status=status,
-                headers=response_headers,
-                body=bytes(body_buffer),
-                trailers=trailers,
+            if body:
+                await connection.send_body(stream, body)
+            return await self._consume_h2_stream(
+                connection,
+                stream,
+                expect_response=expect_response,
+                request_id=request_id,
+                rpc_method=rpc_method,
             )
         except asyncio.CancelledError:
-            if stream_id is not None:
+            with contextlib.suppress(Exception, asyncio.CancelledError):
+                await asyncio.shield(connection.reset_stream(stream))
+            raise
+        except Exception:
+            if not stream.closed:
                 with contextlib.suppress(Exception):
-                    connection.reset_stream(stream_id, error_code=0x8)
-                with contextlib.suppress(Exception):
-                    writer.write(connection.data_to_send())
-                    await asyncio.shield(writer.drain())
+                    await connection.reset_stream(stream)
             raise
-        except (_Http2FallbackError, _Http2AttemptError, McpError):
-            raise
-        except Exception as error:  # noqa: BLE001
-            if isinstance(error, (h2_error_type, OSError)):
-                reason = _redact_text(str(error), self._secrets())
-                if not response_received:
-                    raise _Http2AttemptError(
-                        f"MCP HTTP/2 request failed: {reason}",
-                        fallbackable=True,
-                    ) from error
-                raise McpUnavailableError(f"MCP HTTP/2 transport failed: {reason}") from error
-            raise
-        finally:
-            await self._close_writer(writer)
 
     async def _exchange_h2(
         self,
@@ -4213,6 +4630,10 @@ class McpHttpClient:
             timeout_error = McpTimeoutError(
                 f"MCP request {method!r} timed out after {effective_timeout}s"
             )
+            if self._h2_connection_alive_for_config_origin():
+                # Per-stream timeout/RST_STREAM CANCEL must not tear down the
+                # multiplexed HTTP/2 connection; keep the pool alive.
+                raise timeout_error from error
             await self._abort(timeout_error)
             raise timeout_error from error
         except asyncio.CancelledError:
@@ -4234,7 +4655,8 @@ class McpHttpClient:
                     ),
                     timeout=0.25,
                 )
-            await self._abort(McpUnavailableError("MCP request cancelled; client closed"))
+            if not self._h2_connection_alive_for_config_origin():
+                await self._abort(McpUnavailableError("MCP request cancelled; client closed"))
             raise
 
     async def notify(
@@ -4470,6 +4892,7 @@ class McpHttpClient:
         self._started = False
         self.initialized = False
         await self._close_active_writers()
+        await self._close_h2_pool()
 
     async def close(self) -> None:
         session_id = self._session_id
@@ -4482,9 +4905,11 @@ class McpHttpClient:
         if session_id is not None and was_initialized and not was_failed:
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(self._terminate_session(), timeout=0.5)
+        await self._close_h2_pool()
         self._session_id = None
 
     async def restart(self) -> None:
+        await self._close_h2_pool()
         self._closed = False
         self._failed = False
         self._started = False
@@ -4498,6 +4923,15 @@ class McpHttpClient:
         self._http2_http1_origins.clear()
         self._http2_last_headers = {}
         self._http2_last_trailers = {}
+        self._h2_pool_stats = {
+            "connections": 0,
+            "active_connections": 0,
+            "reused": 0,
+            "streams": 0,
+            "cancelled_streams": 0,
+            "goaway_events": 0,
+            "closed_connections": 0,
+        }
         self.notifications.clear()
         self.cancelled_requests.clear()
         self.server_requests.clear()

@@ -68,6 +68,9 @@ class _H2TestServer:
         self.deleted: list[str | None] = []
         self.resets: list[tuple[int, int]] = []
         self.connections = 0
+        self.active_connections = 0
+        self.goaway_sent = False
+        self.reset_sent = False
         self.redirect_to: str | None = None
         self.server: asyncio.AbstractServer | None = None
         self.port: int = 0
@@ -110,6 +113,7 @@ class _H2TestServer:
         writer: asyncio.StreamWriter,
     ) -> None:
         self.connections += 1
+        self.active_connections += 1
         from h2.config import H2Configuration
         from h2.connection import H2Connection
         from h2.events import (
@@ -159,25 +163,30 @@ class _H2TestServer:
                         self.resets.append((event.stream_id, int(event.error_code)))
                     elif isinstance(event, ConnectionTerminated):
                         return
+                close_after = False
                 for stream_id, stream in list(streams.items()):
                     if not stream.get("ended"):
                         continue
                     del streams[stream_id]
-                    await self._respond(
+                    if await self._respond(
                         connection,
                         stream_id,
                         stream,
                         writer,
-                    )
+                    ):
+                        close_after = True
                 outbound = connection.data_to_send()
                 if outbound:
                     writer.write(outbound)
                     await writer.drain()
+                if close_after:
+                    return
         except (asyncio.CancelledError, ConnectionError, OSError):
             return
         except Exception:  # noqa: BLE001 - test server closes on protocol errors
             return
         finally:
+            self.active_connections = max(0, self.active_connections - 1)
             writer.close()
             with contextlib.suppress(Exception):
                 await writer.wait_closed()
@@ -188,7 +197,7 @@ class _H2TestServer:
         stream_id: int,
         stream: dict[str, Any],
         writer: asyncio.StreamWriter,
-    ) -> None:
+    ) -> bool:
         headers = stream["headers"]
         raw_body = bytes(stream["body"])
         parsed_url = urlsplit(headers.get(":path", "/"))
@@ -199,6 +208,7 @@ class _H2TestServer:
             payload = None
         self.requests.append(
             {
+                "stream_id": stream_id,
                 "method": headers.get(":method"),
                 "path": headers.get(":path"),
                 "authority": headers.get(":authority"),
@@ -211,19 +221,27 @@ class _H2TestServer:
             session = headers.get("mcp-session-id")
             self.deleted.append(session)
             connection.send_headers(stream_id, [(":status", "204")], end_stream=True)
-            return
+            return False
         if not isinstance(payload, dict) or "id" not in payload:
             connection.send_headers(stream_id, [(":status", "202")], end_stream=True)
-            return
-        if mode == "slow":
-            await asyncio.sleep(1.5)
-            return
+            return False
+        arguments = (
+            payload.get("params", {}).get("arguments", {})
+            if isinstance(payload.get("params"), dict)
+            else {}
+        )
+        if mode == "slow" or (mode == "slow_on_arg" and arguments.get("slow")):
+            return False
         if mode == "reset":
             connection.reset_stream(stream_id, error_code=2)
-            return
+            return False
+        if mode == "reset_once" and not self.reset_sent:
+            self.reset_sent = True
+            connection.reset_stream(stream_id, error_code=2)
+            return False
         if mode == "goaway":
             connection.close_connection(error_code=1, last_stream_id=stream_id)
-            return
+            return False
         if mode == "error":
             error_body = b"h2 upstream boom secret-value"
             connection.send_headers(
@@ -236,7 +254,7 @@ class _H2TestServer:
                 end_stream=False,
             )
             connection.send_data(stream_id, error_body, end_stream=True)
-            return
+            return False
         if mode == "redirect":
             connection.send_headers(
                 stream_id,
@@ -246,7 +264,7 @@ class _H2TestServer:
                 ],
                 end_stream=True,
             )
-            return
+            return False
         rpc_method = payload.get("method")
         if rpc_method == "initialize":
             result: Any = {
@@ -341,7 +359,7 @@ class _H2TestServer:
                 ],
                 end_stream=True,
             )
-            return
+            return False
         if mode == "trailers_json":
             connection.send_headers(
                 stream_id,
@@ -358,7 +376,7 @@ class _H2TestServer:
                 [("x-h2-trailer", "trailer-value")],
                 end_stream=True,
             )
-            return
+            return False
         connection.send_headers(
             stream_id,
             [
@@ -370,6 +388,10 @@ class _H2TestServer:
             end_stream=False,
         )
         connection.send_data(stream_id, encoded, end_stream=True)
+        if mode == "goaway_after" and not self.goaway_sent:
+            self.goaway_sent = True
+            connection.close_connection(error_code=0, last_stream_id=stream_id)
+        return bool(mode == "close_after")
 
 
 def _make_cert(tmp_path: Path) -> tuple[Path, Path] | None:
@@ -639,6 +661,232 @@ async def test_mcp_http2_json_trailers_and_server_request_response() -> None:
         await server.close()
 
 
+async def test_mcp_http2_pool_sequential_and_concurrent_multiplexing() -> None:
+    if not _h2_available():
+        pytest.skip("h2 optional dependency unavailable")
+    server = _H2TestServer()
+    await server.start()
+    try:
+        client = McpHttpClient(
+            McpServerConfig(
+                server_id="h2-pool",
+                transport="http",
+                url=server.url + "/mcp",
+                http2="required",
+            ),
+            timeout_s=5.0,
+        )
+        try:
+            await client.initialize()
+            await client.list_tools()
+            await client.call_tool("echo_tool", {"text": "seq"})
+            assert server.connections == 1
+            stats = client.http2_pool_stats
+            assert stats["connections"] == 1
+            assert stats["active_connections"] == 1
+            assert stats["reused"] >= 2
+            assert stats["streams"] >= 3
+
+            before_streams = stats["streams"]
+            results = await asyncio.gather(
+                *[
+                    client.request(
+                        "tools/call",
+                        {
+                            "name": "echo_tool",
+                            "arguments": {"text": f"concurrent-{index}"},
+                        },
+                    )
+                    for index in range(6)
+                ]
+            )
+            assert all(item["content"][0]["text"] == "h2-ok" for item in results)
+            assert server.connections == 1
+            stats = client.http2_pool_stats
+            assert stats["connections"] == 1
+            assert stats["active_connections"] == 1
+            assert stats["reused"] >= 7
+            assert stats["streams"] >= before_streams + 6
+            post_streams = sorted(
+                item["stream_id"] for item in server.requests if item["method"] == "POST"
+            )
+            assert len(post_streams) == len(set(post_streams))
+            assert post_streams == sorted(post_streams)
+            assert max(post_streams) >= 9
+            assert "mcp.http2" in client.capabilities
+            pool_caps = client.capabilities["mcp.http2"]["pool"]
+            assert pool_caps["connections"] == 1
+            assert pool_caps["reused"] == stats["reused"]
+            assert pool_caps["streams"] == stats["streams"]
+        finally:
+            await client.close()
+        assert client.closed is True
+        assert client.http2_pool_stats["active_connections"] == 0
+        assert client.http2_pool_stats["closed_connections"] >= 1
+        for _ in range(100):
+            if server.active_connections == 0:
+                break
+            await asyncio.sleep(0.02)
+        assert server.active_connections == 0
+    finally:
+        await server.close()
+
+
+async def test_mcp_http2_pool_timeout_cancel_keep_connection() -> None:
+    if not _h2_available():
+        pytest.skip("h2 optional dependency unavailable")
+    server = _H2TestServer()
+    await server.start()
+    try:
+        client = McpHttpClient(
+            McpServerConfig(
+                server_id="h2-pool-timeout",
+                transport="http",
+                url=server.url + "/mcp?mode=slow_on_arg",
+                http2="required",
+            ),
+            timeout_s=3.0,
+        )
+        try:
+            await client.initialize()
+            await client.list_tools()
+            assert server.connections == 1
+            with pytest.raises(McpTimeoutError):
+                await client.request(
+                    "tools/call",
+                    {
+                        "name": "echo_tool",
+                        "arguments": {"slow": True},
+                    },
+                    timeout_s=0.15,
+                )
+            assert client.closed is False
+            assert client.failed is False
+            assert client.http2_pool_stats["active_connections"] == 1
+            for _ in range(100):
+                if any(code == 8 for _sid, code in server.resets):
+                    break
+                await asyncio.sleep(0.02)
+            assert any(code == 8 for _sid, code in server.resets)
+            # Same connection remains usable after per-stream timeout/RST.
+            result = await client.request(
+                "tools/call",
+                {"name": "echo_tool", "arguments": {"text": "after-timeout"}},
+            )
+            assert result["content"][0]["text"] == "h2-ok"
+            assert server.connections == 1
+            assert client.http2_pool_stats["active_connections"] == 1
+            assert client.http2_pool_stats["reused"] >= 3
+
+            # Per-stream task cancellation also resets only the stream.
+            slow_task = asyncio.create_task(
+                client.request(
+                    "tools/call",
+                    {
+                        "name": "echo_tool",
+                        "arguments": {"slow": True, "text": "cancel"},
+                    },
+                )
+            )
+            for _ in range(100):
+                if any(
+                    isinstance(item["body"], dict) and item["body"].get("id") == client._next_id  # noqa: SLF001
+                    for item in server.requests
+                ):
+                    break
+                await asyncio.sleep(0.01)
+            slow_task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await slow_task
+            assert client.closed is False
+            assert client.http2_pool_stats["active_connections"] == 1
+            after_cancel = await client.request(
+                "tools/call",
+                {"name": "echo_tool", "arguments": {"text": "after-cancel"}},
+            )
+            assert after_cancel["content"][0]["text"] == "h2-ok"
+            assert server.connections == 1
+        finally:
+            await client.close()
+    finally:
+        await server.close()
+
+
+async def test_mcp_http2_pool_goaway_and_eof_reconnect() -> None:
+    if not _h2_available():
+        pytest.skip("h2 optional dependency unavailable")
+    server = _H2TestServer()
+    await server.start()
+    try:
+        client = McpHttpClient(
+            McpServerConfig(
+                server_id="h2-pool-reconnect",
+                transport="http",
+                url=server.url + "/mcp?mode=goaway_after",
+                http2="required",
+            ),
+            timeout_s=3.0,
+        )
+        try:
+            first = await client.request(
+                "tools/call",
+                {"name": "echo_tool", "arguments": {"text": "before-goaway"}},
+            )
+            assert first["content"][0]["text"] == "h2-ok"
+            for _ in range(100):
+                if client.http2_pool_stats["active_connections"] == 0:
+                    break
+                await asyncio.sleep(0.02)
+            assert client.http2_pool_stats["active_connections"] == 0
+            assert client.http2_pool_stats["goaway_events"] >= 1
+            second = await client.request(
+                "tools/call",
+                {"name": "echo_tool", "arguments": {"text": "after-goaway"}},
+            )
+            assert second["content"][0]["text"] == "h2-ok"
+            assert server.connections == 2
+            assert client.http2_pool_stats["connections"] == 2
+            assert client.http2_pool_stats["active_connections"] == 1
+        finally:
+            await client.close()
+    finally:
+        await server.close()
+
+    eof_server = _H2TestServer()
+    await eof_server.start()
+    try:
+        client = McpHttpClient(
+            McpServerConfig(
+                server_id="h2-pool-eof",
+                transport="http",
+                url=eof_server.url + "/mcp?mode=close_after",
+                http2="required",
+            ),
+            timeout_s=3.0,
+        )
+        try:
+            first = await client.request(
+                "tools/call",
+                {"name": "echo_tool", "arguments": {"text": "before-eof"}},
+            )
+            assert first["content"][0]["text"] == "h2-ok"
+            for _ in range(100):
+                if client.http2_pool_stats["active_connections"] == 0:
+                    break
+                await asyncio.sleep(0.02)
+            assert client.http2_pool_stats["active_connections"] == 0
+            second = await client.request(
+                "tools/call",
+                {"name": "echo_tool", "arguments": {"text": "after-eof"}},
+            )
+            assert second["content"][0]["text"] == "h2-ok"
+            assert eof_server.connections == 2
+        finally:
+            await client.close()
+    finally:
+        await eof_server.close()
+
+
 async def test_mcp_http2_redirect_auth_drop_and_errors() -> None:
     if not _h2_available():
         pytest.skip("h2 optional dependency unavailable")
@@ -742,6 +990,36 @@ async def test_mcp_http2_timeout_reset_and_goaway() -> None:
         with pytest.raises(McpUnavailableError, match="GOAWAY"):
             await goaway_client.request("tools/call", {"name": "echo_tool", "arguments": {}})
         await goaway_client.close()
+
+        # Server RST_STREAM on one stream leaves the pooled connection usable.
+        connections_before = server.connections
+        reset_once_client = McpHttpClient(
+            McpServerConfig(
+                server_id="h2-reset-once",
+                transport="http",
+                url=server.url + "/mcp?mode=reset_once",
+                http2="required",
+            ),
+            timeout_s=3.0,
+        )
+        try:
+            with pytest.raises(McpUnavailableError, match="reset"):
+                await reset_once_client.request(
+                    "tools/call",
+                    {"name": "echo_tool", "arguments": {"text": "reset"}},
+                )
+            assert reset_once_client.closed is False
+            assert reset_once_client.http2_pool_stats["active_connections"] == 1
+            recovered = await reset_once_client.request(
+                "tools/call",
+                {"name": "echo_tool", "arguments": {"text": "after-reset"}},
+            )
+            assert recovered["content"][0]["text"] == "h2-ok"
+            assert server.connections == connections_before + 1
+            assert reset_once_client.http2_pool_stats["connections"] == 1
+            assert reset_once_client.http2_pool_stats["reused"] >= 1
+        finally:
+            await reset_once_client.close()
     finally:
         await server.close()
 
@@ -772,6 +1050,14 @@ async def test_mcp_http2_tls_alpn_h2_and_auto_fallback(tmp_path: Path) -> None:
                 assert result["serverInfo"]["name"] == "fake-h2"
                 assert client.http2_metadata["negotiated"] == "h2"
                 assert client.http2_metadata["fallback"] is False
+                second = await client.request(
+                    "tools/call",
+                    {"name": "echo_tool", "arguments": {"text": "tls-reuse"}},
+                )
+                assert second["content"][0]["text"] == "h2-ok"
+                assert server.connections == 1
+                assert client.http2_pool_stats["reused"] >= 1
+                assert client.http2_pool_stats["active_connections"] == 1
             finally:
                 await client.close()
         finally:
@@ -847,7 +1133,14 @@ async def test_mcp_http2_tls_through_proxy_connect(tmp_path: Path) -> None:
             assert result["serverInfo"]["name"] == "fake-h2"
             assert client.http2_metadata["negotiated"] == "h2"
             assert client.http2_metadata["fallback"] is False
-            assert proxy_state.connects
+            second = await client.request(
+                "tools/call",
+                {"name": "echo_tool", "arguments": {"text": "proxy-reuse"}},
+            )
+            assert second["content"][0]["text"] == "h2-ok"
+            assert server.connections == 1
+            assert len(proxy_state.connects) == 1
+            assert client.http2_pool_stats["reused"] >= 1
             assert proxy_state.connects[-1]["target"].endswith(f":{server.port}")
         finally:
             await client.close()
