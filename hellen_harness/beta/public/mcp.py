@@ -302,6 +302,14 @@ def _normalize_optional_positive_int(value: Any, what: str) -> int | None:
     return value
 
 
+def _normalize_http1_max_connections(value: Any) -> int:
+    if value is None:
+        return 4
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError("MCP http1_max_connections must be a positive integer")
+    return value
+
+
 def _normalize_optional_positive_seconds(value: Any, what: str) -> float | None:
     if value is None:
         return None
@@ -583,6 +591,8 @@ class McpServerConfig:
         http2: str | bool | None = None,
         http2_max_streams: int | None = None,
         http2_idle_timeout: float | None = None,
+        http1_max_connections: int | None = 4,
+        http1_idle_timeout: float | None = None,
         server_request_handler: Callable[..., Any] | None = None,
     ) -> None:
         raw_id = server_id if server_id is not None else (name if name is not None else id)
@@ -702,6 +712,11 @@ class McpServerConfig:
             http2_idle_timeout,
             "MCP http2_idle_timeout",
         )
+        normalized_http1_max = _normalize_http1_max_connections(http1_max_connections)
+        normalized_http1_idle = _normalize_optional_positive_seconds(
+            http1_idle_timeout,
+            "MCP http1_idle_timeout",
+        )
         if server_request_handler is not None and not callable(server_request_handler):
             raise ValueError("MCP server_request_handler must be callable or None")
         self.server_id = raw_id
@@ -725,6 +740,8 @@ class McpServerConfig:
         self.http2 = normalized_http2
         self.http2_max_streams = normalized_max_streams
         self.http2_idle_timeout = normalized_idle_timeout
+        self.http1_max_connections = normalized_http1_max
+        self.http1_idle_timeout = normalized_http1_idle
         self.server_request_handler = server_request_handler
 
     @property
@@ -811,6 +828,28 @@ class McpServerConfig:
             what="MCP http2_idle_timeout",
             as_float=True,
         )
+        http1_max_value = _mapping_or_env_optional(
+            data,
+            (
+                "http1_max_connections",
+                "http1MaxConnections",
+                "http1_max_conns",
+            ),
+            ("HELLEN_MCP_HTTP1_MAX_CONNECTIONS", "MCP_HTTP1_MAX_CONNECTIONS"),
+            what="MCP http1_max_connections",
+        )
+        http1_idle_value = _mapping_or_env_optional(
+            data,
+            (
+                "http1_idle_timeout",
+                "http1IdleTimeout",
+                "http1_idle_timeout_s",
+                "http1IdleTimeoutS",
+            ),
+            ("HELLEN_MCP_HTTP1_IDLE_TIMEOUT", "MCP_HTTP1_IDLE_TIMEOUT"),
+            what="MCP http1_idle_timeout",
+            as_float=True,
+        )
         return cls(
             server_id=data.get("server_id", data.get("name", data.get("id"))),
             command=data.get("command"),
@@ -845,6 +884,8 @@ class McpServerConfig:
             http2=data.get("http2", data.get("http_2", data.get("httpVersion"))),
             http2_max_streams=max_streams_value,
             http2_idle_timeout=idle_timeout_value,
+            http1_max_connections=http1_max_value,
+            http1_idle_timeout=http1_idle_value,
             server_request_handler=data.get("server_request_handler"),
         )
 
@@ -858,7 +899,9 @@ class McpServerConfig:
                 f"tls_verify={self.tls_verify!r}, "
                 f"proxy_url={self.safe_proxy_url!r}, http2={self.http2!r}, "
                 f"http2_max_streams={self.http2_max_streams!r}, "
-                f"http2_idle_timeout={self.http2_idle_timeout!r})"
+                f"http2_idle_timeout={self.http2_idle_timeout!r}, "
+                f"http1_max_connections={self.http1_max_connections!r}, "
+                f"http1_idle_timeout={self.http1_idle_timeout!r})"
             )
         return (
             f"McpServerConfig(server_id={self.server_id!r}, command={self.command!r}, "
@@ -2697,6 +2740,217 @@ class _H2ClientConnection:
         self._drop_from_pool()
 
 
+class _Http1PooledConnection:
+    __slots__ = (
+        "pool",
+        "key",
+        "reader",
+        "writer",
+        "connection_info",
+        "busy",
+        "closed",
+        "reused",
+        "registered",
+        "closed_recorded",
+    )
+
+    def __init__(
+        self,
+        pool: _Http1OriginPool,
+        key: str,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        connection_info: _McpConnectionInfo,
+    ) -> None:
+        self.pool = pool
+        self.key = key
+        self.reader = reader
+        self.writer = writer
+        self.connection_info = connection_info
+        self.busy = True
+        self.closed = False
+        self.reused = False
+        self.registered = False
+        self.closed_recorded = False
+
+    @property
+    def usable(self) -> bool:
+        return not self.closed and not self.writer.is_closing() and not self.reader.at_eof()
+
+
+class _Http1OriginPool:
+    """Keep-alive HTTP/1.1 connection pool for one origin/transport key."""
+
+    def __init__(
+        self,
+        client: Any,
+        key: str,
+        max_connections: int,
+        idle_timeout: float | None,
+    ) -> None:
+        self.client = client
+        self.key = key
+        self.max_connections = max_connections
+        self.idle_timeout = idle_timeout
+        self.idle: list[_Http1PooledConnection] = []
+        self.connections: set[_Http1PooledConnection] = set()
+        self.total = 0
+        self.lock = asyncio.Lock()
+        self.changed = asyncio.Event()
+        self.idle_tasks: dict[_Http1PooledConnection, asyncio.Task[None]] = {}
+        self.closed = False
+
+    def _cancel_idle_locked(self, conn: _Http1PooledConnection) -> None:
+        task = self.idle_tasks.pop(conn, None)
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+
+    def _schedule_idle_locked(self, conn: _Http1PooledConnection) -> None:
+        self._cancel_idle_locked(conn)
+        if self.idle_timeout is None or self.closed:
+            return
+        self.idle_tasks[conn] = asyncio.create_task(self._idle_watch(conn))
+
+    def _mark_closed_locked(self, conn: _Http1PooledConnection) -> None:
+        conn.closed = True
+        if conn.closed_recorded:
+            return
+        conn.closed_recorded = True
+        self.connections.discard(conn)
+        if conn.registered:
+            self.total = max(0, self.total - 1)
+            self.client._http1_pool_stats["closed_connections"] += 1
+
+    async def _close_connection_writer(
+        self,
+        conn: _Http1PooledConnection,
+    ) -> None:
+        with contextlib.suppress(Exception):
+            conn.writer.close()
+        with contextlib.suppress(Exception, asyncio.CancelledError):
+            await conn.writer.wait_closed()
+
+    async def _idle_watch(self, conn: _Http1PooledConnection) -> None:
+        timeout = self.idle_timeout
+        if timeout is None:
+            return
+        try:
+            await asyncio.sleep(timeout)
+        except asyncio.CancelledError:
+            return
+        close_conn: _Http1PooledConnection | None = None
+        async with self.lock:
+            if self.closed or conn.closed or conn.busy or conn not in self.idle:
+                return
+            self.idle.remove(conn)
+            self.idle_tasks.pop(conn, None)
+            self._mark_closed_locked(conn)
+            self.client._http1_pool_stats["idle_closed"] += 1
+            self.changed.set()
+            close_conn = conn
+        if close_conn is not None:
+            await self._close_connection_writer(close_conn)
+
+    async def acquire(self, url: str) -> _Http1PooledConnection:
+        waited = False
+        reserved = False
+        while True:
+            async with self.lock:
+                if self.closed:
+                    raise McpUnavailableError("MCP HTTP/1.1 connection pool is closed")
+                while self.idle:
+                    conn = self.idle.pop()
+                    if conn.usable:
+                        self._cancel_idle_locked(conn)
+                        conn.busy = True
+                        conn.reused = True
+                        self.client._http1_pool_stats["reused"] += 1
+                        return conn
+                    self._cancel_idle_locked(conn)
+                    self._mark_closed_locked(conn)
+                    with contextlib.suppress(OSError):
+                        conn.writer.close()
+                if self.total < self.max_connections:
+                    self.total += 1
+                    reserved = True
+                    break
+                if not waited:
+                    waited = True
+                    self.client._http1_pool_stats["waited"] += 1
+                self.changed.clear()
+            await self.changed.wait()
+        if not reserved:
+            raise McpUnavailableError("MCP HTTP/1.1 connection reservation failed")
+        try:
+            reader, writer, info = await self.client._open_connection_for_url(url)
+        except BaseException:
+            async with self.lock:
+                self.total = max(0, self.total - 1)
+                self.changed.set()
+            raise
+        conn = _Http1PooledConnection(self, self.key, reader, writer, info)
+        close_now = False
+        async with self.lock:
+            if self.closed:
+                self.total = max(0, self.total - 1)
+                conn.closed = True
+                close_now = True
+                self.changed.set()
+            else:
+                conn.registered = True
+                conn.busy = True
+                self.connections.add(conn)
+                self.client._http1_pool_stats["connections"] += 1
+        if close_now:
+            await self._close_connection_writer(conn)
+            raise McpUnavailableError("MCP HTTP/1.1 connection pool is closed")
+        return conn
+
+    async def release(
+        self,
+        conn: _Http1PooledConnection,
+        *,
+        reusable: bool,
+    ) -> None:
+        close_now = False
+        async with self.lock:
+            self._cancel_idle_locked(conn)
+            conn.busy = False
+            if self.closed or not reusable or not conn.usable:
+                if not conn.closed:
+                    self._mark_closed_locked(conn)
+                close_now = True
+            else:
+                if conn not in self.idle:
+                    self.idle.append(conn)
+                self._schedule_idle_locked(conn)
+            self.changed.set()
+        if close_now:
+            await self._close_connection_writer(conn)
+
+    async def close(self) -> None:
+        async with self.lock:
+            self.closed = True
+            tasks = list(self.idle_tasks.values())
+            self.idle_tasks.clear()
+            for task in tasks:
+                if task is not asyncio.current_task() and not task.done():
+                    task.cancel()
+            connections = list(self.connections)
+            self.idle.clear()
+            for conn in connections:
+                conn.busy = False
+                self._mark_closed_locked(conn)
+            self.connections.clear()
+            self.total = 0
+            self.changed.set()
+        for task in tasks:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        for conn in connections:
+            await self._close_connection_writer(conn)
+
+
 class OAuthTokenProvider:
     """Async OAuth token provider for MCP HTTP (client_credentials/refresh_token).
 
@@ -3079,6 +3333,8 @@ class McpHttpClient:
         http2: str | bool | None = None,
         http2_max_streams: int | None = None,
         http2_idle_timeout: float | None = None,
+        http1_max_connections: int | None = None,
+        http1_idle_timeout: float | None = None,
         server_request_handler: Callable[..., Any] | None = None,
     ) -> None:
         if isinstance(config_or_url, McpServerConfig):
@@ -3105,6 +3361,10 @@ class McpHttpClient:
                 http2=http2,
                 http2_max_streams=http2_max_streams,
                 http2_idle_timeout=http2_idle_timeout,
+                http1_max_connections=(
+                    4 if http1_max_connections is None else http1_max_connections
+                ),
+                http1_idle_timeout=http1_idle_timeout,
             )
         else:
             raise ValueError("McpHttpClient requires config or url")
@@ -3133,6 +3393,17 @@ class McpHttpClient:
             else self.config.http2_idle_timeout,
             "MCP http2_idle_timeout",
         )
+        self._http1_max_connections = _normalize_http1_max_connections(
+            http1_max_connections
+            if http1_max_connections is not None
+            else self.config.http1_max_connections
+        )
+        self._http1_idle_timeout = _normalize_optional_positive_seconds(
+            http1_idle_timeout
+            if http1_idle_timeout is not None
+            else self.config.http1_idle_timeout,
+            "MCP http1_idle_timeout",
+        )
         self._http2_negotiated: str | None = None
         self._http2_fallback = False
         self._http2_fallback_reason: str | None = None
@@ -3151,6 +3422,17 @@ class McpHttpClient:
             "closed_connections": 0,
             "waited": 0,
             "idle_closed": 0,
+        }
+        self._http1_pools: dict[str, _Http1OriginPool] = {}
+        self._http1_pool_lock = asyncio.Lock()
+        self._http1_pool_stats: dict[str, int] = {
+            "connections": 0,
+            "active_connections": 0,
+            "idle_connections": 0,
+            "reused": 0,
+            "waited": 0,
+            "idle_closed": 0,
+            "closed_connections": 0,
         }
         self._closed = False
         self._failed = False
@@ -3208,6 +3490,40 @@ class McpHttpClient:
         return self._http2_idle_timeout
 
     @property
+    def http1_max_connections(self) -> int:
+        return self._http1_max_connections
+
+    @property
+    def http1_idle_timeout(self) -> float | None:
+        return self._http1_idle_timeout
+
+    @property
+    def http1_pool_stats(self) -> dict[str, Any]:
+        stats: dict[str, Any] = dict(self._http1_pool_stats)
+        stats["active_connections"] = sum(
+            len(pool.connections) for pool in self._http1_pools.values()
+        )
+        stats["idle_connections"] = sum(len(pool.idle) for pool in self._http1_pools.values())
+        stats["max_connections"] = self._http1_max_connections
+        stats["idle_timeout"] = self._http1_idle_timeout
+        return stats
+
+    @property
+    def http1_metadata(self) -> dict[str, Any]:
+        pool = self.http1_pool_stats
+        return {
+            "pool": pool,
+            "max_connections": self._http1_max_connections,
+            "idle_timeout": self._http1_idle_timeout,
+            "active_connections": pool["active_connections"],
+            "idle_connections": pool["idle_connections"],
+            "connections": pool["connections"],
+            "reused": pool["reused"],
+            "waited": pool["waited"],
+            "idle_closed": pool["idle_closed"],
+        }
+
+    @property
     def http2_available(self) -> bool:
         return _load_h2_impl() is not None
 
@@ -3262,7 +3578,10 @@ class McpHttpClient:
 
     @property
     def capabilities(self) -> dict[str, Any]:
-        return {"mcp.http2": self.http2_metadata}
+        return {
+            "mcp.http2": self.http2_metadata,
+            "mcp.http1": self.http1_metadata,
+        }
 
     def _mark_http2_fallback(self, reason: str) -> None:
         self._http2_fallback = True
@@ -3997,6 +4316,7 @@ class McpHttpClient:
         absolute_form: bool = False,
         proxy_authorization: str | None = None,
         http_method: str = "POST",
+        keep_alive: bool = False,
     ) -> bytes:
         parsed = urlsplit(url)
         host = parsed.hostname or ""
@@ -4016,7 +4336,7 @@ class McpHttpClient:
         )
         headers["Host"] = host_header
         headers["Content-Length"] = str(len(body))
-        headers["Connection"] = "close"
+        headers["Connection"] = "keep-alive" if keep_alive else "close"
         if absolute_form and proxy_authorization:
             headers["Proxy-Authorization"] = proxy_authorization
         lines = [
@@ -4257,6 +4577,69 @@ class McpHttpClient:
             with contextlib.suppress(Exception):
                 await connection.close()
         self._h2_pool.clear()
+
+    async def _get_http1_pool(self, url: str) -> _Http1OriginPool:
+        key = self._h2_pool_key(url)
+        async with self._http1_pool_lock:
+            pool = self._http1_pools.get(key)
+            if pool is None or pool.closed:
+                pool = _Http1OriginPool(
+                    self,
+                    key,
+                    self._http1_max_connections,
+                    self._http1_idle_timeout,
+                )
+                self._http1_pools[key] = pool
+            return pool
+
+    async def _acquire_http1_connection(self, url: str) -> _Http1PooledConnection:
+        pool = await self._get_http1_pool(url)
+        return await pool.acquire(url)
+
+    async def _release_http1_connection(
+        self,
+        conn: _Http1PooledConnection,
+        *,
+        reusable: bool,
+    ) -> None:
+        await conn.pool.release(conn, reusable=reusable)
+
+    async def _close_http1_pools(self) -> None:
+        async with self._http1_pool_lock:
+            pools = list(self._http1_pools.values())
+            self._http1_pools.clear()
+        for pool in pools:
+            with contextlib.suppress(Exception):
+                await pool.close()
+
+    @staticmethod
+    def _http1_response_reusable(
+        version: str,
+        headers: Mapping[str, str],
+    ) -> bool:
+        version_upper = version.upper()
+        connection_tokens = {
+            token.strip().lower()
+            for token in headers.get("connection", "").split(",")
+            if token.strip()
+        }
+        if "close" in connection_tokens:
+            return False
+        if version_upper == "HTTP/1.0":
+            return "keep-alive" in connection_tokens
+        return version_upper == "HTTP/1.1"
+
+    @staticmethod
+    def _http1_body_framed(
+        status_code: int,
+        headers: Mapping[str, str],
+        http_method: str = "POST",
+    ) -> bool:
+        if http_method.upper() == "HEAD" or status_code in {204, 304} or 100 <= status_code < 200:
+            return True
+        if "content-length" in headers:
+            return True
+        return "chunked" in headers.get("transfer-encoding", "").lower()
 
     async def _consume_h2_stream(
         self,
@@ -4620,36 +5003,67 @@ class McpHttpClient:
         include_secrets = True
         auth_retried = False
         while True:
-            writer: asyncio.StreamWriter | None = None
+            connection: _Http1PooledConnection | None = None
+            reusable = False
+            stale_retry_used = False
             try:
                 authorization_override: str | None = None
                 token_used: str | None = None
                 if self._oauth_provider is not None and include_secrets:
                     token_used = await self._oauth_provider.get_token()
                     authorization_override = f"Bearer {token_used}"
-                reader, writer, connection_info = await self._open_connection_for_url(current_url)
-                self._active_writers.add(writer)
-                request_bytes = self._build_http_request(
-                    current_url,
-                    body,
-                    method,
-                    include_secrets=include_secrets,
-                    authorization_override=authorization_override,
-                    absolute_form=connection_info.via_http_proxy,
-                    proxy_authorization=connection_info.proxy_authorization,
-                )
-                writer.write(request_bytes)
-                await writer.drain()
-                status_line = await reader.readline()
-                if not status_line:
-                    raise McpUnavailableError("MCP HTTP connection closed")
+                while True:
+                    connection = await self._acquire_http1_connection(current_url)
+                    reader = connection.reader
+                    writer = connection.writer
+                    try:
+                        request_bytes = self._build_http_request(
+                            current_url,
+                            body,
+                            method,
+                            include_secrets=include_secrets,
+                            authorization_override=authorization_override,
+                            absolute_form=connection.connection_info.via_http_proxy,
+                            proxy_authorization=(connection.connection_info.proxy_authorization),
+                            keep_alive=True,
+                        )
+                        writer.write(request_bytes)
+                        await writer.drain()
+                        status_line = await reader.readline()
+                    except (OSError, asyncio.IncompleteReadError) as error:
+                        was_reused = connection.reused
+                        await self._release_http1_connection(
+                            connection,
+                            reusable=False,
+                        )
+                        connection = None
+                        if was_reused and not stale_retry_used:
+                            stale_retry_used = True
+                            continue
+                        raise McpUnavailableError(
+                            "MCP HTTP transport failed: "
+                            f"{_redact_text(str(error), self._secrets())}"
+                        ) from error
+                    if not status_line:
+                        was_reused = connection.reused
+                        await self._release_http1_connection(
+                            connection,
+                            reusable=False,
+                        )
+                        connection = None
+                        if was_reused and not stale_retry_used:
+                            stale_retry_used = True
+                            continue
+                        raise McpUnavailableError("MCP HTTP connection closed")
+                    break
                 try:
                     status_text = status_line.decode("latin-1").strip()
-                    _version, status_code_text, *reason_parts = status_text.split()
+                    version_text, status_code_text, *reason_parts = status_text.split()
                     status_code = int(status_code_text)
                     reason = " ".join(reason_parts)
                 except (ValueError, IndexError) as error:
                     raise McpProtocolError("MCP HTTP invalid status line") from error
+                response_version = version_text.strip()
                 response_headers: dict[str, str] = {}
                 while True:
                     line = await reader.readline()
@@ -4667,6 +5081,15 @@ class McpHttpClient:
                         response_headers[key] = response_headers[key] + ", " + clean_value
                     else:
                         response_headers[key] = clean_value
+                can_reuse = self._http1_response_reusable(
+                    response_version,
+                    response_headers,
+                )
+                body_framed = self._http1_body_framed(
+                    status_code,
+                    response_headers,
+                    "POST",
+                )
                 session_header = response_headers.get("mcp-session-id")
                 if session_header and session_header.strip():
                     self._session_id = session_header.strip()
@@ -4687,6 +5110,7 @@ class McpHttpClient:
                         force=True,
                         failed_token=token_used,
                     )
+                    reusable = False
                     continue
                 if status_code in {301, 302, 303, 307, 308}:
                     location = response_headers.get("location")
@@ -4724,9 +5148,11 @@ class McpHttpClient:
                         include_secrets = False
                     current_url = next_url
                     current_origin = parsed_next
+                    reusable = False
                     continue
                 if not 200 <= status_code < 300:
                     body_text = ""
+                    error_body_ok = False
                     with contextlib.suppress(Exception):
                         raw_error_body = await _HttpBodyReader(
                             reader,
@@ -4736,20 +5162,33 @@ class McpHttpClient:
                             raw_error_body.decode("utf-8", "replace")[:500],
                             self._secrets(),
                         )
+                        error_body_ok = True
+                    if error_body_ok and body_framed and can_reuse:
+                        reusable = True
                     message = f"MCP HTTP {status_code} {reason}".strip()
                     if body_text:
                         message = f"{message}: {body_text}"
                     raise McpHttpError(message, status_code=status_code)
                 if not expect_response:
-                    if (
-                        "content-length" in response_headers
-                        or "chunked" in response_headers.get("transfer-encoding", "").lower()
-                    ):
-                        with contextlib.suppress(Exception):
-                            await _HttpBodyReader(reader, response_headers).read_all()
+                    no_body_status = status_code in {204, 304} or 100 <= status_code < 200
+                    if body_framed and not no_body_status:
+                        try:
+                            await _HttpBodyReader(
+                                reader,
+                                response_headers,
+                            ).read_all()
+                            reusable = can_reuse
+                        except Exception:  # noqa: BLE001
+                            reusable = False
+                    elif body_framed:
+                        reusable = can_reuse
+                    else:
+                        reusable = False
                     return None
                 content_type = response_headers.get("content-type", "").lower()
                 if "text/event-stream" in content_type:
+                    # SSE streaming lifecycle is not pooled; close after use.
+                    reusable = False
                     assert request_id is not None
                     return await self._read_sse_response(
                         reader,
@@ -4757,16 +5196,23 @@ class McpHttpClient:
                         request_id,
                         method,
                     )
-                raw_body = await _HttpBodyReader(
-                    reader,
-                    response_headers,
-                ).read_all()
+                no_body_status = status_code in {204, 304} or 100 <= status_code < 200
+                if no_body_status:
+                    raw_body = b""
+                else:
+                    raw_body = await _HttpBodyReader(
+                        reader,
+                        response_headers,
+                    ).read_all()
                 if status_code == 204 or not raw_body.strip():
                     raise McpProtocolError("MCP HTTP response body is empty")
                 if not raw_body.lstrip().startswith((b"{", b"[")):
                     raise McpProtocolError("MCP HTTP response is not JSON")
                 assert request_id is not None
-                return self._parse_jsonrpc_body(raw_body, request_id, method)
+                parsed = self._parse_jsonrpc_body(raw_body, request_id, method)
+                if body_framed and can_reuse:
+                    reusable = True
+                return parsed
             except (McpError, asyncio.CancelledError):
                 raise
             except (OSError, asyncio.IncompleteReadError) as error:
@@ -4774,8 +5220,11 @@ class McpHttpClient:
                     f"MCP HTTP transport failed: {_redact_text(str(error), self._secrets())}"
                 ) from error
             finally:
-                if writer is not None:
-                    await self._close_writer(writer)
+                if connection is not None:
+                    await self._release_http1_connection(
+                        connection,
+                        reusable=reusable,
+                    )
 
     async def request(
         self,
@@ -5064,6 +5513,33 @@ class McpHttpClient:
                 except _Http2FallbackError as error:
                     if self._http2_mode == "required":
                         raise McpUnavailableError(f"MCP HTTP/2 required failed: {error}") from error
+        connection: _Http1PooledConnection | None = None
+        try:
+            try:
+                connection = await self._acquire_http1_connection(url)
+                reader = connection.reader
+                writer = connection.writer
+                request_bytes = self._build_http_request(
+                    url,
+                    b"",
+                    "DELETE",
+                    include_secrets=True,
+                    authorization_override=authorization_override,
+                    absolute_form=connection.connection_info.via_http_proxy,
+                    proxy_authorization=connection.connection_info.proxy_authorization,
+                    http_method="DELETE",
+                    keep_alive=True,
+                )
+                writer.write(request_bytes)
+                await writer.drain()
+                status_line = await reader.readline()
+                if status_line:
+                    return
+            finally:
+                if connection is not None:
+                    await self._release_http1_connection(connection, reusable=False)
+        except Exception:
+            pass
         reader, writer, connection_info = await self._open_connection_for_url(url)
         self._active_writers.add(writer)
         try:
@@ -5092,6 +5568,7 @@ class McpHttpClient:
         self.initialized = False
         await self._close_active_writers()
         await self._close_h2_pool()
+        await self._close_http1_pools()
 
     async def close(self) -> None:
         session_id = self._session_id
@@ -5105,10 +5582,12 @@ class McpHttpClient:
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(self._terminate_session(), timeout=0.5)
         await self._close_h2_pool()
+        await self._close_http1_pools()
         self._session_id = None
 
     async def restart(self) -> None:
         await self._close_h2_pool()
+        await self._close_http1_pools()
         self._closed = False
         self._failed = False
         self._started = False
@@ -5132,6 +5611,15 @@ class McpHttpClient:
             "closed_connections": 0,
             "waited": 0,
             "idle_closed": 0,
+        }
+        self._http1_pool_stats = {
+            "connections": 0,
+            "active_connections": 0,
+            "idle_connections": 0,
+            "reused": 0,
+            "waited": 0,
+            "idle_closed": 0,
+            "closed_connections": 0,
         }
         self.notifications.clear()
         self.cancelled_requests.clear()
