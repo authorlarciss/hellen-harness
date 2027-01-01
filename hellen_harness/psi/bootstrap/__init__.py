@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -93,6 +93,7 @@ async def build_runtime(
     discover_plugins: bool = False,
     model_registry: ModelRegistry | None = None,
     tool_registry: ToolRegistry | None = None,
+    available_archive_types: Mapping[str, str] | Iterable[str] | None = None,
     blob_store: IBlobStore | None = None,
     image_backend: ImageBackend | None = None,
     backend: ImageBackend | None = None,
@@ -246,6 +247,7 @@ async def build_runtime(
         or participant_invoker is not None
         or resolved_lsp_tool is not None
         or resolved_web_fetch_tool is not None
+        or available_archive_types is not None
     )
 
     def _builtin_tools() -> list[object]:
@@ -345,11 +347,13 @@ async def build_runtime(
                     tool_registry = ToolRegistry(
                         entry_points_iter=None if discover_plugins else [],
                         builtins=_builtin_tools(),
+                        available_archive_types=available_archive_types,
                     )
             elif len(tool_registry) == 0:
                 tool_registry = ToolRegistry(
                     entry_points_iter=None if discover_plugins else [],
                     builtins=_builtin_tools(),
+                    available_archive_types=available_archive_types,
                 )
             dispatcher = ToolDispatcher(
                 tool_registry,

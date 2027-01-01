@@ -7,6 +7,7 @@ import hashlib
 import inspect
 import json
 import math
+import re
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -17,6 +18,8 @@ from pathlib import Path
 from typing import Any, Protocol, cast
 
 from hellen_storage.psi.contracts.alpha import IBlobStore
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
+from packaging.version import InvalidVersion, Version
 
 from hellen_harness.beta.public.builtin_tools import (
     ImageEditTool,
@@ -100,6 +103,175 @@ class ToolRegistration:
 class ToolRegistryState:
     available: tuple[ToolRegistration, ...]
     rejected: tuple[RejectedToolPlugin, ...]
+
+
+_ARCHIVE_TYPE_NAME_RE = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+")
+_ARCHIVE_TYPE_REQUIREMENT_RE = re.compile(
+    r"^(?P<name>[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+)(?P<spec>.*)$"
+)
+_DISABLED_ARCHIVE_VERSION_MARKERS = frozenset({"disabled", "off", "unavailable"})
+
+
+@dataclass(frozen=True, slots=True)
+class _ArchiveTypeAvailability:
+    versions: Mapping[str, str | None]
+    disabled: frozenset[str]
+
+
+def _normalize_available_archive_types(
+    value: Mapping[str, str] | Iterable[str] | None,
+) -> tuple[_ArchiveTypeAvailability | None, str | None]:
+    if value is None:
+        return None, None
+    try:
+        versions: dict[str, str | None] = {}
+        disabled: set[str] = set()
+        if isinstance(value, Mapping):
+            for raw_name, raw_version in value.items():
+                if not isinstance(raw_name, str) or not raw_name.strip():
+                    raise ValueError("archive type names must be non-empty strings")
+                mapped_name = raw_name.strip()
+                if _ARCHIVE_TYPE_NAME_RE.fullmatch(mapped_name) is None:
+                    raise ValueError(f"invalid archive type name {raw_name!r}")
+                if not isinstance(raw_version, str) or not raw_version.strip():
+                    raise ValueError(
+                        f"archive type {mapped_name!r} version must be a non-empty string"
+                    )
+                mapped_version = raw_version.strip()
+                if mapped_version.lower() in _DISABLED_ARCHIVE_VERSION_MARKERS:
+                    disabled.add(mapped_name)
+                    versions.pop(mapped_name, None)
+                    continue
+                try:
+                    Version(mapped_version)
+                except InvalidVersion as error:
+                    raise ValueError(
+                        f"invalid version {raw_version!r} for archive type {mapped_name!r}"
+                    ) from error
+                versions[mapped_name] = mapped_version
+                disabled.discard(mapped_name)
+            return _ArchiveTypeAvailability(versions, frozenset(disabled)), None
+        if isinstance(value, (str, bytes, bytearray)):
+            raise ValueError("must be a mapping or iterable of archive type names")
+        entries = list(value)
+        for entry in entries:
+            if not isinstance(entry, str) or not entry.strip():
+                raise ValueError("available archive type entries must be non-empty strings")
+            text = entry.strip()
+            name: str
+            version_text: str | None
+            if "@" in text:
+                raw_name, _sep, raw_version = text.rpartition("@")
+                name = raw_name.strip()
+                version_text = raw_version.strip()
+                if not version_text:
+                    raise ValueError(f"invalid archive type entry {entry!r}")
+            else:
+                match = _ARCHIVE_TYPE_REQUIREMENT_RE.fullmatch(text)
+                if match is None:
+                    raise ValueError(f"invalid archive type entry {entry!r}")
+                name = match.group("name")
+                spec_text = match.group("spec").strip()
+                if not spec_text:
+                    version_text = None
+                else:
+                    clauses_text = [part.strip() for part in spec_text.split(",")]
+                    if any(not clause for clause in clauses_text):
+                        raise ValueError(f"invalid archive type entry {entry!r}")
+                    try:
+                        specifier = SpecifierSet(spec_text)
+                    except InvalidSpecifier as error:
+                        raise ValueError(f"invalid archive type entry {entry!r}") from error
+                    clauses = list(specifier)
+                    if (
+                        len(clauses) == 1
+                        and clauses[0].operator in {"==", "="}
+                        and not clauses[0].version.endswith(".*")
+                    ):
+                        version_text = clauses[0].version
+                    else:
+                        raise ValueError(
+                            f"available archive type entry {entry!r} must be "
+                            "a name or name==version"
+                        )
+            if _ARCHIVE_TYPE_NAME_RE.fullmatch(name) is None:
+                raise ValueError(f"invalid archive type name {name!r}")
+            if version_text is not None:
+                if version_text.lower() in _DISABLED_ARCHIVE_VERSION_MARKERS:
+                    disabled.add(name)
+                    versions.pop(name, None)
+                    continue
+                try:
+                    Version(version_text)
+                except InvalidVersion as error:
+                    raise ValueError(
+                        f"invalid version {version_text!r} for archive type {name!r}"
+                    ) from error
+                versions[name] = version_text
+                disabled.discard(name)
+            else:
+                versions[name] = None
+        return _ArchiveTypeAvailability(versions, frozenset(disabled)), None
+    except (TypeError, ValueError) as error:
+        return None, f"available_archive_types is invalid: {error}"
+
+
+def _archive_type_requirement_error(
+    manifest: ToolManifest,
+    availability: _ArchiveTypeAvailability | None,
+    availability_error: str | None,
+) -> str | None:
+    requirements = manifest.requires_archive_types
+    if not requirements:
+        return None
+    if availability_error is not None:
+        return f"archive type requirements cannot be verified: {availability_error}"
+    if availability is None:
+        return (
+            "archive type requirements cannot be verified: "
+            "available_archive_types registry is unavailable "
+            f"(requires {', '.join(requirements)})"
+        )
+    problems: list[str] = []
+    for requirement in requirements:
+        match = _ARCHIVE_TYPE_REQUIREMENT_RE.fullmatch(requirement)
+        if match is None:
+            problems.append(f"invalid archive type requirement {requirement!r}")
+            continue
+        name = match.group("name")
+        spec_text = match.group("spec").strip()
+        if name in availability.disabled:
+            problems.append(f"required archive type {name} is disabled")
+            continue
+        if name not in availability.versions:
+            problems.append(f"required archive type {name} is missing or disabled")
+            continue
+        if not spec_text:
+            continue
+        available_version = availability.versions[name]
+        if available_version is None:
+            problems.append(
+                f"required archive type {name} version is unknown (requires {spec_text})"
+            )
+            continue
+        try:
+            version = Version(available_version)
+        except InvalidVersion:
+            problems.append(
+                f"required archive type {name} has invalid version {available_version!r}"
+            )
+            continue
+        try:
+            specifier = SpecifierSet(spec_text)
+        except InvalidSpecifier:
+            problems.append(f"invalid version constraint {spec_text!r} for archive type {name}")
+            continue
+        if version not in specifier:
+            problems.append(
+                f"version mismatch: required archive type {name} has version "
+                f"{available_version}, requires {spec_text}"
+            )
+    return "; ".join(problems) if problems else None
 
 
 def _installed_points() -> list[EntryPoint]:
@@ -212,8 +384,19 @@ def _manifest_from_mapping(data: Mapping[str, Any]) -> ToolManifest:
         "requires_contract",
         "tools",
         "version",
+        "requires_archive_types",
     }
-    return ToolManifest(**{key: value for key, value in data.items() if key in allowed})
+    values = {key: value for key, value in data.items() if key in allowed}
+    for alias in (
+        "requiresArchiveTypes",
+        "archive_type_requirements",
+    ):
+        if alias in data:
+            if "requires_archive_types" in values:
+                raise ValueError("pass requires_archive_types or its alias, not both")
+            values["requires_archive_types"] = data[alias]
+            break
+    return ToolManifest(**values)
 
 
 def _resolve_plugin(
@@ -254,8 +437,10 @@ def discover_tools(
     *,
     core_contract: str = TOOL_CONTRACT,
     builtins: Iterable[Any] = (),
+    available_archive_types: Mapping[str, str] | Iterable[str] | None = None,
 ) -> ToolRegistryState:
     """Найти tool plugins по entry group `hellen.tool` и builtin tools."""
+    availability, availability_error = _normalize_available_archive_types(available_archive_types)
     points = list(entry_points_iter) if entry_points_iter is not None else _installed_points()
     registrations: list[ToolRegistration] = []
     rejected: list[RejectedToolPlugin] = []
@@ -271,6 +456,14 @@ def discover_tools(
         contract_error = _contract_error(manifest.requires_contract, core_contract)
         if contract_error is not None:
             rejected.append(RejectedToolPlugin(plugin_name, contract_error))
+            return
+        requirement_error = _archive_type_requirement_error(
+            manifest,
+            availability,
+            availability_error,
+        )
+        if requirement_error is not None:
+            rejected.append(RejectedToolPlugin(plugin_name, requirement_error))
             return
         specs = manifest.specs
         names = [spec.name for spec in specs]
@@ -341,6 +534,7 @@ class ToolRegistry:
         *,
         core_contract: str = TOOL_CONTRACT,
         builtins: Iterable[Any] = (),
+        available_archive_types: Mapping[str, str] | Iterable[str] | None = None,
         blob_store: IBlobStore | None = None,
         image_backend: ImageBackend | None = None,
         backend: ImageBackend | None = None,
@@ -429,6 +623,7 @@ class ToolRegistry:
             entry_points_iter,
             core_contract=core_contract,
             builtins=all_builtins,
+            available_archive_types=available_archive_types,
         )
         self._by_name = {item.spec.name: item for item in self._state.available}
 

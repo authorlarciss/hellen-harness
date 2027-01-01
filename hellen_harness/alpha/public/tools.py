@@ -13,6 +13,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from hellen_alphabet.psi.contracts.alpha import Actor
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
 
 from hellen_harness.alpha.public.model import ContextMode, SessionId
 
@@ -28,6 +29,55 @@ TOOL_ENTRY_GROUP = "hellen.tool"
 
 TOOL_NAME_RE = re.compile(r"[a-z][a-z0-9_.-]*")
 SCOPE_RE = re.compile(r"[a-z][a-z0-9_.:/-]*")
+ARCHIVE_TYPE_NAME_RE = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+")
+ARCHIVE_TYPE_REQUIREMENT_RE = re.compile(
+    r"^(?P<name>[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+)(?P<spec>.*)$"
+)
+_ARCHIVE_TYPE_REQUIREMENT_METADATA_KEYS = (
+    "requires_archive_types",
+    "requiresArchiveTypes",
+    "archive_type_requirements",
+)
+
+
+def _normalize_requires_archive_types(value: Any, *, source: str) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if isinstance(value, (str, bytes, bytearray, Mapping)):
+        raise ValueError(f"{source} must be a sequence of archive type requirements")
+    try:
+        raw_items = tuple(value)
+    except TypeError as error:
+        raise ValueError(f"{source} must be a sequence of archive type requirements") from error
+    normalized: list[str] = []
+    seen_names: set[str] = set()
+    for item in raw_items:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"{source} entries must be non-empty archive type requirement strings")
+        text = item.strip()
+        match = ARCHIVE_TYPE_REQUIREMENT_RE.fullmatch(text)
+        if match is None:
+            raise ValueError(
+                f"invalid archive type requirement {item!r}: "
+                "expected <namespace>.<type>[<specifier>]"
+            )
+        name = match.group("name")
+        spec_text = match.group("spec").strip()
+        if name in seen_names:
+            raise ValueError(f"duplicate archive type requirement {name!r}")
+        if spec_text:
+            clauses = [part.strip() for part in spec_text.split(",")]
+            if any(not clause for clause in clauses):
+                raise ValueError(f"invalid version constraint in archive type requirement {item!r}")
+            try:
+                SpecifierSet(spec_text)
+            except InvalidSpecifier as error:
+                raise ValueError(
+                    f"invalid version constraint in archive type requirement {item!r}"
+                ) from error
+        normalized.append(f"{name}{spec_text}")
+        seen_names.add(name)
+    return tuple(normalized)
 
 
 def _validate_name(value: str, *, what: str) -> None:
@@ -191,6 +241,7 @@ class ToolManifest:
     parallel_safe: bool = False
     annotations: dict[str, Any] = field(default_factory=dict)
     max_result_bytes: int | None = None
+    requires_archive_types: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         _validate_name(self.name, what="tool manifest")
@@ -198,7 +249,22 @@ class ToolManifest:
             raise ValueError("tool requires_contract must be non-empty")
         if not isinstance(self.metadata, Mapping):
             raise ValueError("tool metadata must be an object")
-        object.__setattr__(self, "metadata", dict(self.metadata))
+        metadata = dict(self.metadata)
+        object.__setattr__(self, "metadata", metadata)
+        raw_requirements: Any = self.requires_archive_types
+        if not raw_requirements:
+            for key in _ARCHIVE_TYPE_REQUIREMENT_METADATA_KEYS:
+                if key in metadata:
+                    raw_requirements = metadata[key]
+                    break
+        object.__setattr__(
+            self,
+            "requires_archive_types",
+            _normalize_requires_archive_types(
+                raw_requirements,
+                source="tool requires_archive_types",
+            ),
+        )
         object.__setattr__(self, "output_schema", _validate_output_schema(self.output_schema))
         if not isinstance(self.parallel_safe, bool):
             raise ValueError("tool parallel_safe must be bool")
