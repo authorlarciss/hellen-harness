@@ -6,6 +6,7 @@ import importlib
 import importlib.util
 import math
 import threading
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -750,3 +751,262 @@ async def test_onnx_real_runtime_loader_missing_model_fails_closed(tmp_path: Any
     provider = OnnxEmbeddingProvider(OnnxEmbeddingConfig(model_path=str(missing), dimension=2))
     with pytest.raises(OnnxEmbeddingUnavailableError, match="model file not found"):
         await provider.embed(["real"])
+
+
+_REAL_ONNX_DEPENDENCIES = ("onnxruntime", "onnx", "tokenizers")
+_REAL_ONNX_AVAILABLE = all(
+    importlib.util.find_spec(name) is not None for name in _REAL_ONNX_DEPENDENCIES
+)
+
+_REAL_VOCAB = {
+    "[PAD]": 0,
+    "[UNK]": 1,
+    "hello": 2,
+    "world": 3,
+    "привет": 4,
+    "мир": 5,
+}
+_REAL_TABLE = [
+    [0.0, 0.0, 0.0, 0.0],
+    [1.0, 0.0, 0.0, 0.0],
+    [2.0, 0.0, 0.0, 0.0],
+    [0.0, 3.0, 0.0, 0.0],
+    [0.0, 0.0, 4.0, 0.0],
+    [0.0, 0.0, 0.0, 5.0],
+]
+
+
+def _normalize_expected(vector: list[float]) -> tuple[float, ...]:
+    norm = math.sqrt(sum(value * value for value in vector))
+    return tuple(value / norm for value in vector)
+
+
+def _build_real_onnx_fixture(
+    tmp_path: Path,
+) -> tuple[Path, Path, dict[str, int], int]:
+    onnx_module: Any = importlib.import_module("onnx")
+    helper_module: Any = importlib.import_module("onnx.helper")
+    tensor_proto: Any = onnx_module.TensorProto
+    tokenizers_module: Any = importlib.import_module("tokenizers")
+    models_module: Any = importlib.import_module("tokenizers.models")
+    pretokenizers_module: Any = importlib.import_module("tokenizers.pre_tokenizers")
+
+    tokenizer = tokenizers_module.Tokenizer(
+        models_module.WordLevel(vocab=_REAL_VOCAB, unk_token="[UNK]")
+    )
+    tokenizer.pre_tokenizer = pretokenizers_module.Whitespace()
+    tokenizer_path = tmp_path / "tokenizer.json"
+    tokenizer.save(str(tokenizer_path))
+
+    hidden = len(_REAL_TABLE[0])
+    flat_table = [value for row in _REAL_TABLE for value in row]
+    table_initializer = helper_module.make_tensor(
+        "table",
+        tensor_proto.FLOAT,
+        [len(_REAL_TABLE), hidden],
+        flat_table,
+    )
+    zero_initializer = helper_module.make_tensor(
+        "zero",
+        tensor_proto.FLOAT,
+        [1],
+        [0.0],
+    )
+    axes_initializer = helper_module.make_tensor(
+        "axes",
+        tensor_proto.INT64,
+        [1],
+        [2],
+    )
+    tokens_input = helper_module.make_tensor_value_info(
+        "input_ids",
+        tensor_proto.INT64,
+        ["batch", "seq"],
+    )
+    mask_input = helper_module.make_tensor_value_info(
+        "attention_mask",
+        tensor_proto.INT64,
+        ["batch", "seq"],
+    )
+    hidden_output = helper_module.make_tensor_value_info(
+        "last_hidden_state",
+        tensor_proto.FLOAT,
+        ["batch", "seq", hidden],
+    )
+    nodes = [
+        helper_module.make_node(
+            "Gather",
+            ["table", "input_ids"],
+            ["token_embeddings"],
+            axis=0,
+        ),
+        helper_module.make_node(
+            "Cast",
+            ["attention_mask"],
+            ["mask_float"],
+            to=tensor_proto.FLOAT,
+        ),
+        helper_module.make_node(
+            "Unsqueeze",
+            ["mask_float", "axes"],
+            ["mask_3d"],
+        ),
+        helper_module.make_node(
+            "Mul",
+            ["mask_3d", "zero"],
+            ["mask_zero"],
+        ),
+        helper_module.make_node(
+            "Add",
+            ["token_embeddings", "mask_zero"],
+            ["last_hidden_state"],
+        ),
+    ]
+    graph = helper_module.make_graph(
+        nodes,
+        "tiny-embed",
+        [tokens_input, mask_input],
+        [hidden_output],
+        [table_initializer, zero_initializer, axes_initializer],
+    )
+    model = helper_module.make_model(
+        graph,
+        opset_imports=[helper_module.make_opsetid("", 13)],
+        producer_name="hellen-test",
+    )
+    model.ir_version = 9
+    onnx_module.checker.check_model(model)
+    model_path = tmp_path / "tiny.onnx"
+    onnx_module.save(model, str(model_path))
+    return model_path, tokenizer_path, dict(_REAL_VOCAB), hidden
+
+
+@pytest.mark.skipif(
+    not _REAL_ONNX_AVAILABLE,
+    reason="onnxruntime/onnx/tokenizers optional dependencies unavailable",
+)
+async def test_onnx_real_runtime_generated_model_tokenizer_embed_smoke(
+    tmp_path: Path,
+) -> None:
+    model_path, tokenizer_path, _vocab, hidden = _build_real_onnx_fixture(tmp_path)
+    assert tokenizer_path.is_file()
+    assert model_path.is_file()
+
+    # Default session_loader/tokenizer_loader (no fakes); tokenizer_path is
+    # resolved by default from sibling tokenizer.json next to the model.
+    config = OnnxEmbeddingConfig(
+        model_path=str(model_path),
+        model_id="tiny-real",
+        model_key="onnx@tiny-real",
+        dimension=hidden,
+        normalized=True,
+        max_tokens=16,
+        batch=2,
+    )
+    provider = OnnxEmbeddingProvider(config)
+    result = await provider.embed(["hello world", "привет мир", "hello unknown", "hello"])
+    assert result.dimension == hidden
+    assert result.count == 4
+    assert result.normalized is True
+    assert result.provider_id == "onnx"
+    assert result.model_key == "onnx@tiny-real"
+    assert result.model_spec == provider.spec
+    assert all(len(vector) == hidden for vector in result.vectors)
+    assert all(
+        math.isclose(_norm(vector), 1.0, rel_tol=1e-5, abs_tol=1e-5) for vector in result.vectors
+    )
+    assert result.vectors[0] == pytest.approx(
+        _normalize_expected([1.0, 1.5, 0.0, 0.0]),
+        abs=1e-5,
+    )
+    assert result.vectors[1] == pytest.approx(
+        _normalize_expected([0.0, 0.0, 2.0, 2.5]),
+        abs=1e-5,
+    )
+    assert result.vectors[2] == pytest.approx((1.0, 0.0, 0.0, 0.0), abs=1e-5)
+    # "hello" is the last item in batch 2 and is padded with pad id 0/mask 0;
+    # mean pooling must ignore the padded position.
+    assert result.vectors[3] == pytest.approx((1.0, 0.0, 0.0, 0.0), abs=1e-5)
+
+    single = await provider.embed("hello")
+    assert single.count == 1
+    assert single.vectors[0] == pytest.approx((1.0, 0.0, 0.0, 0.0), abs=1e-5)
+    unicode_result = await provider.embed(["привет мир"])
+    assert unicode_result.vectors[0] == pytest.approx(
+        _normalize_expected([0.0, 0.0, 2.0, 2.5]),
+        abs=1e-5,
+    )
+
+    # Raw unnormalized output + lazy dimension inference via real run.
+    raw_config = OnnxEmbeddingConfig(
+        model_path=str(model_path),
+        model_id="tiny-raw",
+        model_key="onnx@tiny-raw",
+        dimension=None,
+        normalized=False,
+        max_tokens=16,
+        batch=1,
+    )
+    raw_provider = OnnxEmbeddingProvider(raw_config)
+    assert raw_provider.dimension is None
+    raw_result = await raw_provider.embed(["hello world", "привет мир"])
+    assert raw_result.dimension == hidden
+    assert raw_provider.spec.dimension == hidden
+    assert raw_result.normalized is False
+    assert raw_result.vectors[0] == pytest.approx((1.0, 1.5, 0.0, 0.0), abs=1e-5)
+    assert raw_result.vectors[1] == pytest.approx((0.0, 0.0, 2.0, 2.5), abs=1e-5)
+
+    # Dimension mismatch fails closed from real session output.
+    mismatch_provider = OnnxEmbeddingProvider(
+        OnnxEmbeddingConfig(
+            model_path=str(model_path),
+            model_id="tiny-mismatch",
+            model_key="onnx@tiny-mismatch",
+            dimension=3,
+            normalized=True,
+        )
+    )
+    with pytest.raises(OnnxEmbeddingDimensionError, match="dimension mismatch"):
+        await mismatch_provider.embed(["hello world"])
+
+    # Missing explicit tokenizer path fails closed in default tokenizer loader.
+    missing_tokenizer_provider = OnnxEmbeddingProvider(
+        OnnxEmbeddingConfig(
+            model_path=str(model_path),
+            model_id="tiny-no-tokenizer",
+            model_key="onnx@tiny-no-tokenizer",
+            dimension=hidden,
+            tokenizer_path=str(tmp_path / "missing-tokenizer.json"),
+        )
+    )
+    with pytest.raises(OnnxEmbeddingUnavailableError, match="tokenizer file not found"):
+        await missing_tokenizer_provider.embed(["hello"])
+
+    # Corrupt model file fails closed in default session loader.
+    corrupt_model = tmp_path / "corrupt.onnx"
+    corrupt_model.write_bytes(b"this is not an onnx model")
+    corrupt_model_provider = OnnxEmbeddingProvider(
+        OnnxEmbeddingConfig(
+            model_path=str(corrupt_model),
+            model_id="tiny-corrupt",
+            model_key="onnx@tiny-corrupt",
+            dimension=hidden,
+        )
+    )
+    with pytest.raises(OnnxEmbeddingUnavailableError, match="failed to load ONNX model"):
+        await corrupt_model_provider.embed(["hello"])
+
+    # Corrupt tokenizer file fails closed in default tokenizer loader.
+    corrupt_tokenizer = tmp_path / "corrupt-tokenizer.json"
+    corrupt_tokenizer.write_text("{not valid tokenizer json", encoding="utf-8")
+    corrupt_tokenizer_provider = OnnxEmbeddingProvider(
+        OnnxEmbeddingConfig(
+            model_path=str(model_path),
+            model_id="tiny-corrupt-tok",
+            model_key="onnx@tiny-corrupt-tok",
+            dimension=hidden,
+            tokenizer_path=str(corrupt_tokenizer),
+        )
+    )
+    with pytest.raises(OnnxEmbeddingUnavailableError, match="failed to load ONNX tokenizer"):
+        await corrupt_tokenizer_provider.embed(["hello"])

@@ -2402,6 +2402,20 @@ def _default_onnx_tokenizer_loader(config: OnnxEmbeddingConfig) -> Any:
             raise OnnxEmbeddingUnavailableError(
                 f"failed to configure ONNX tokenizer truncation: {type(error).__name__}: {error}"
             ) from error
+        return tokenizer
+    # tokenizers >= 1.0 uses editable Tokenizer + truncation + compile().
+    truncation_cls = getattr(tokenizers_module, "Truncation", None)
+    if truncation_cls is not None and getattr(tokenizer, "truncation", None) is None:
+        with contextlib.suppress(Exception):
+            tokenizer.truncation = truncation_cls(max_length=config.max_tokens)
+    compile_fn = getattr(tokenizer, "compile", None)
+    if callable(compile_fn):
+        try:
+            return compile_fn()
+        except Exception as error:  # noqa: BLE001
+            raise OnnxEmbeddingUnavailableError(
+                f"failed to compile ONNX tokenizer: {type(error).__name__}: {error}"
+            ) from error
     return tokenizer
 
 
@@ -2431,7 +2445,9 @@ def _invoke_onnx_loader(
     if not positional and not has_varargs:
         return loader()
     if positional and "path" in positional[0].name.lower():
-        return loader(config.tokenizer_path if kind == "tokenizer" else config.model_path)
+        if kind == "tokenizer":
+            return loader(config.tokenizer_path or config.model_path)
+        return loader(config.model_path)
     return loader(config)
 
 
@@ -3028,6 +3044,12 @@ class OnnxEmbeddingProvider:
         if isinstance(raw_output, (str, bytes, bytearray)) or not isinstance(raw_output, Sequence):
             raise OnnxEmbeddingResponseError("ONNX session output must be a tensor")
         values = list(raw_output)
+        if values and all(hasattr(item, "tolist") and callable(item.tolist) for item in values):
+            if len(values) != 1:
+                raise OnnxEmbeddingResponseError(
+                    "ONNX session must return exactly one output tensor"
+                )
+            return values[0]
         depth = _nested_depth(values)
         if depth >= 4:
             if len(values) != 1:
