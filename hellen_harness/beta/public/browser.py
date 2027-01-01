@@ -1481,8 +1481,7 @@ class BrowserBackend(ABC):
         return None
 
     @abstractmethod
-    async def navigate(self, session_id: str, url: str) -> dict[str, Any]:
-        ...
+    async def navigate(self, session_id: str, url: str) -> dict[str, Any]: ...
 
     @abstractmethod
     async def snapshot(
@@ -1491,8 +1490,7 @@ class BrowserBackend(ABC):
         *,
         depth: int | None = None,
         boxes: bool = False,
-    ) -> dict[str, Any]:
-        ...
+    ) -> dict[str, Any]: ...
 
     @abstractmethod
     async def click(
@@ -1501,8 +1499,7 @@ class BrowserBackend(ABC):
         *,
         ref: str | None = None,
         selector: str | None = None,
-    ) -> dict[str, Any]:
-        ...
+    ) -> dict[str, Any]: ...
 
     @abstractmethod
     async def type_text(
@@ -1512,8 +1509,7 @@ class BrowserBackend(ABC):
         ref: str | None = None,
         selector: str | None = None,
         text: str,
-    ) -> dict[str, Any]:
-        ...
+    ) -> dict[str, Any]: ...
 
     @abstractmethod
     async def read_text(
@@ -1522,12 +1518,10 @@ class BrowserBackend(ABC):
         *,
         ref: str | None = None,
         selector: str | None = None,
-    ) -> str:
-        ...
+    ) -> str: ...
 
     @abstractmethod
-    async def screenshot(self, session_id: str, *, full_page: bool = False) -> bytes:
-        ...
+    async def screenshot(self, session_id: str, *, full_page: bool = False) -> bytes: ...
 
     async def close_session(self, session_id: str) -> None:
         return None
