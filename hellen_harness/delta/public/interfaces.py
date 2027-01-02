@@ -325,7 +325,7 @@ class IAgentRuntime(Protocol):
         self,
         role_id: str,
         *,
-        cwd: str,
+        cwd: str | None = None,
         project: str | None = None,
         context_mode: ContextMode = ContextMode.DYNAMIC,
         budget: Budget | None = None,

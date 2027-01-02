@@ -147,7 +147,7 @@ class HarnessApprovalGate:
         call: ToolCall,
         context: ToolContext,
         role: str,
-        cwd: str,
+        cwd: str | None,
     ) -> None:
         del spec
         approvals = await self._approvals.list_approvals()
@@ -193,8 +193,8 @@ class HarnessApprovalGate:
         cwd = context.cwd
         if role is None or not role.strip():
             raise ValueError("tool approval requires ToolContext.role")
-        if cwd is None or not cwd.strip():
-            raise ValueError("tool approval requires ToolContext.cwd")
+        if cwd is not None and not cwd.strip():
+            raise ValueError("tool approval requires non-empty ToolContext.cwd or None")
 
         tool_name = spec.name
         tool_call_id = call.id

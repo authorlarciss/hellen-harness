@@ -26,7 +26,7 @@ class AgentRecordData:
     kind: AgentKind
     profile: SessionProfile | None = None
     project: str | None = None
-    cwd: str = ""
+    cwd: str | None = None
     timeout_sec: float | None = None
     status: AgentStatus = AgentStatus.STARTING
     result: AgentResult | None = None
@@ -42,8 +42,8 @@ class AgentRecordData:
             raise ValueError("session_id and parent_session_id must be non-empty")
         if not self.role_id.strip():
             raise ValueError("role_id must be non-empty")
-        if not self.cwd.strip():
-            raise ValueError("agent cwd must be non-empty")
+        if self.cwd is not None and (not isinstance(self.cwd, str) or not self.cwd.strip()):
+            raise ValueError("agent cwd must be non-empty or None")
         if not isinstance(self.kind, AgentKind):
             object.__setattr__(self, "kind", AgentKind(self.kind))
         if not isinstance(self.status, AgentStatus):

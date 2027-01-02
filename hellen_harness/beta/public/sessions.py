@@ -477,7 +477,7 @@ class SessionService:
         self,
         role_id: str,
         *,
-        cwd: str,
+        cwd: str | None = None,
         project: str | None = None,
         context_mode: ContextMode = ContextMode.DYNAMIC,
         budget: Budget | None = None,
@@ -486,6 +486,8 @@ class SessionService:
         parent_session: SessionId | None = None,
         profile: SessionProfile | None = None,
     ) -> Session:
+        if cwd is not None and (not isinstance(cwd, str) or not cwd.strip()):
+            raise ValueError("session cwd must be non-empty or None")
         role = await self._roles.get_role(role_id)
         if role is None:
             raise RoleNotFoundError(f"role {role_id!r} not found")

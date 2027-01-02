@@ -237,7 +237,7 @@ class Participant:
 class Session:
     id: SessionId
     role: str
-    cwd: str
+    cwd: str | None
     created_at: datetime
     project: str | None = None
     context_mode: ContextMode = ContextMode.DYNAMIC
@@ -255,8 +255,8 @@ class Session:
             raise ValueError("session id must be non-empty")
         if not self.role.strip():
             raise ValueError("session role must be non-empty")
-        if not self.cwd.strip():
-            raise ValueError("session cwd must be non-empty")
+        if self.cwd is not None and (not isinstance(self.cwd, str) or not self.cwd.strip()):
+            raise ValueError("session cwd must be non-empty or None")
         if self.created_at.tzinfo is None or self.created_at.utcoffset() is None:
             raise ValueError("session created_at must be timezone-aware")
         object.__setattr__(self, "created_at", self.created_at.astimezone(UTC))

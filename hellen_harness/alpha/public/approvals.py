@@ -27,7 +27,7 @@ class Approval:
     id: str
     role: str
     actor: Actor
-    cwd: str
+    cwd: str | None
     project: str | None
     context_mode: ContextMode
     status: ApprovalStatus
@@ -44,8 +44,8 @@ class Approval:
             raise ValueError("approval id must be non-empty")
         if not self.role.strip():
             raise ValueError("approval role must be non-empty")
-        if not self.cwd.strip():
-            raise ValueError("approval cwd must be non-empty")
+        if self.cwd is not None and (not isinstance(self.cwd, str) or not self.cwd.strip()):
+            raise ValueError("approval cwd must be non-empty or None")
         if not isinstance(self.actor, Actor):
             object.__setattr__(self, "actor", Actor(self.actor))
         if not isinstance(self.context_mode, ContextMode):

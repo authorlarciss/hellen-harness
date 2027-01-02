@@ -177,12 +177,13 @@ def _entity_for_agent(
         ),
         "hellen.session.agent_role": (TextValue(value=record.role_id),),
         "hellen.session.agent_mode": (CategoricalValue(value=record.kind.value),),
-        "hellen.session.agent_cwd": (TextValue(value=record.cwd),),
         "hellen.session.agent_status": (CategoricalValue(value=record.status.value),),
         "hellen.session.agent_inbox": (TextValue(value=_json(list(record.inbox))),),
         "hellen.session.agent_created_at": (DateValue(value=_ms(created_at)),),
         "hellen.session.agent_updated_at": (DateValue(value=_ms(updated_at)),),
     }
+    if record.cwd is not None:
+        facets["hellen.session.agent_cwd"] = (TextValue(value=record.cwd),)
     if record.project:
         facets["hellen.session.agent_project"] = (TextValue(value=record.project),)
     if record.profile is not None:
@@ -228,7 +229,6 @@ def _agent_from_entity(entity: Entity) -> AgentRecordData:
         or role is None
         or mode is None
         or status is None
-        or cwd is None
         or created is None
         or updated is None
     ):

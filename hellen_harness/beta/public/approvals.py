@@ -104,7 +104,7 @@ def _approval_from_entity(entity: Entity) -> Approval:
         id=str(entity.id),
         role=_text(entity, "role") or "",
         actor=Actor(_categorical(entity, "actor") or Actor.USER.value),
-        cwd=_text(entity, "cwd") or "",
+        cwd=_text(entity, "cwd"),
         project=_text(entity, "project"),
         context_mode=ContextMode(_categorical(entity, "context_mode") or "dynamic"),
         status=ApprovalStatus(_categorical(entity, "status") or "pending"),
@@ -141,13 +141,15 @@ class ApprovalRepository:
         *,
         role: str,
         actor: Actor,
-        cwd: str,
+        cwd: str | None = None,
         project: str | None,
         context_mode: ContextMode,
         tool_name: str | None = None,
         tool_call_id: str | None = None,
         input_hash: str | None = None,
     ) -> Approval:
+        if cwd is not None and (not isinstance(cwd, str) or not cwd.strip()):
+            raise ValueError("approval cwd must be non-empty or None")
         existing = await self.find_pending(
             role=role,
             actor=actor,
@@ -198,28 +200,29 @@ class ApprovalRepository:
         *,
         role: str,
         actor: Actor,
-        cwd: str,
+        cwd: str | None = None,
         project: str | None,
         context_mode: ContextMode,
         tool_name: str | None = None,
         tool_call_id: str | None = None,
         input_hash: str | None = None,
     ) -> Approval | None:
-        result = await self._storage.query(
-            Query(
-                all=(
-                    Filter(axis="kind", op=Operator.CONTAINS, values=("approval",)),
-                    Filter(axis="status", op=Operator.ANY_OF, values=("pending",)),
-                    Filter(axis="role", op=Operator.ANY_OF, values=(role,)),
-                    Filter(axis="actor", op=Operator.ANY_OF, values=(actor.value,)),
-                    Filter(axis="cwd", op=Operator.ANY_OF, values=(cwd,)),
-                )
-            )
-        )
+        if cwd is not None and (not isinstance(cwd, str) or not cwd.strip()):
+            raise ValueError("approval cwd must be non-empty or None")
+        filters: list[Filter] = [
+            Filter(axis="kind", op=Operator.CONTAINS, values=("approval",)),
+            Filter(axis="status", op=Operator.ANY_OF, values=("pending",)),
+            Filter(axis="role", op=Operator.ANY_OF, values=(role,)),
+            Filter(axis="actor", op=Operator.ANY_OF, values=(actor.value,)),
+        ]
+        if cwd is not None:
+            filters.append(Filter(axis="cwd", op=Operator.ANY_OF, values=(cwd,)))
+        result = await self._storage.query(Query(all=tuple(filters)))
         for entity in await self._storage.fetch_many(result.ids):
             approval = _approval_from_entity(entity)
             if (
-                approval.project == project
+                approval.cwd == cwd
+                and approval.project == project
                 and approval.context_mode is context_mode
                 and approval.role == role
                 and approval.tool_name == tool_name
@@ -319,11 +322,12 @@ class ApprovalRepository:
         facets: Facets = {
             "role": (TextValue(value=approval.role),),
             "actor": (CategoricalValue(value=approval.actor.value),),
-            "cwd": (TextValue(value=approval.cwd),),
             "status": (CategoricalValue(value=approval.status.value),),
             "context_mode": (CategoricalValue(value=approval.context_mode.value),),
             "requested_at": (TextValue(value=approval.requested_at.isoformat()),),
         }
+        if approval.cwd is not None:
+            facets["cwd"] = (TextValue(value=approval.cwd),)
         if approval.project is not None:
             facets["project"] = (TextValue(value=approval.project),)
         if approval.decided_at is not None:

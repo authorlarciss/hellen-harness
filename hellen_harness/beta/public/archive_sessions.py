@@ -2083,7 +2083,6 @@ class ArchiveSessionStore:
     def _session_entity(self, session: Session) -> Entity:
         facets: dict[str, tuple[FacetValue, ...]] = {
             "hellen.session.session_role": (TextValue(value=session.role),),
-            "hellen.session.session_cwd": (TextValue(value=session.cwd),),
             "hellen.session.session_context_mode": (
                 CategoricalValue(value=session.context_mode.value),
             ),
@@ -2093,6 +2092,8 @@ class ArchiveSessionStore:
                 CategoricalValue(value="true" if session.pinned else "false"),
             ),
         }
+        if session.cwd is not None:
+            facets["hellen.session.session_cwd"] = (TextValue(value=session.cwd),)
         if session.topic_id is not None:
             facets["hellen.session.session_topic"] = (
                 ReferenceValue(target=EntityId(str(session.topic_id))),
@@ -2135,8 +2136,10 @@ class ArchiveSessionStore:
     def _session_from_entity(self, entity: Entity) -> Session:
         role = _text(entity, "hellen.session.session_role")
         cwd = _text(entity, "hellen.session.session_cwd")
+        if cwd is not None and not cwd.strip():
+            cwd = None
         created_at = _date(entity, "hellen.session.session_created_at")
-        if role is None or cwd is None or created_at is None:
+        if role is None or created_at is None:
             raise ArchiveSessionStoreError(f"session {entity.id!r}: missing required axes")
         mode = (
             _categorical(entity, "hellen.session.session_context_mode") or ContextMode.DYNAMIC.value
