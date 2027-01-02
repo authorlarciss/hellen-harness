@@ -34,6 +34,9 @@ from hellen_harness.alpha.public import AgentStatus as AgentStatus
 from hellen_harness.alpha.public import Approval as Approval
 from hellen_harness.alpha.public import ApprovalRequiredError as ApprovalRequiredError
 from hellen_harness.alpha.public import ApprovalStatus as ApprovalStatus
+from hellen_harness.alpha.public import ArchiveAccessPolicy as ArchiveAccessPolicy
+from hellen_harness.alpha.public import ArchiveReadMode as ArchiveReadMode
+from hellen_harness.alpha.public import ArchiveWriteMode as ArchiveWriteMode
 from hellen_harness.alpha.public import BlobRefBlock as BlobRefBlock
 from hellen_harness.alpha.public import BudgetExceededError as BudgetExceededError
 from hellen_harness.alpha.public import ChatRequest as ChatRequest
@@ -120,6 +123,7 @@ from hellen_harness.alpha.public import (
 from hellen_harness.alpha.public import PolicyDecision as PolicyDecision
 from hellen_harness.alpha.public import PolicyDeniedError as PolicyDeniedError
 from hellen_harness.alpha.public import PolicySpec as PolicySpec
+from hellen_harness.alpha.public import ReadMode as ReadMode
 from hellen_harness.alpha.public import ResponderError as ResponderError
 from hellen_harness.alpha.public import ResponderReply as ResponderReply
 from hellen_harness.alpha.public import ReviewFinding as ReviewFinding
@@ -177,6 +181,7 @@ from hellen_harness.alpha.public import UserInputStatus as UserInputStatus
 from hellen_harness.alpha.public import UserInputStep as UserInputStep
 from hellen_harness.alpha.public import WebSearchItem as WebSearchItem
 from hellen_harness.alpha.public import WebSearchProvider as WebSearchProvider
+from hellen_harness.alpha.public import WriteMode as WriteMode
 from hellen_harness.alpha.public import agent_archive_manifest as agent_archive_manifest
 from hellen_harness.alpha.public import block_from_data as block_from_data
 from hellen_harness.alpha.public import block_to_data as block_to_data
@@ -197,6 +202,12 @@ from hellen_harness.alpha.public import (
 )
 from hellen_harness.alpha.public import serialize_blocks as serialize_blocks
 from hellen_harness.alpha.public import session_archive_manifest as session_archive_manifest
+from hellen_harness.alpha.public import (
+    session_profile_from_data as session_profile_from_data,
+)
+from hellen_harness.alpha.public import (
+    session_profile_to_data as session_profile_to_data,
+)
 from hellen_harness.alpha.public.dyn_generator import (
     AUTO_DYN_SUMMARY_STATUSES as AUTO_DYN_SUMMARY_STATUSES,
 )
@@ -524,6 +535,13 @@ __all__ = [
     "AgentKind",
     "AgentResult",
     "AgentRole",
+    "ArchiveAccessPolicy",
+    "ArchiveReadMode",
+    "ArchiveWriteMode",
+    "ReadMode",
+    "WriteMode",
+    "session_profile_from_data",
+    "session_profile_to_data",
     "AgentStatus",
     "Approval",
     "ApprovalRequiredError",

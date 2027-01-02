@@ -31,6 +31,8 @@ from hellen_harness.psi.contracts.alpha import (
     SessionId,
     SessionProfile,
     TokenUsage,
+    session_profile_from_data,
+    session_profile_to_data,
 )
 
 AGENT_KIND = Kind("hellen.session.agent")
@@ -111,14 +113,7 @@ def _json(value: Any) -> str:
 def _profile_data(profile: SessionProfile | None) -> dict[str, Any] | None:
     if profile is None:
         return None
-    return {
-        "tools": list(profile.tools),
-        "capabilities": list(profile.capabilities),
-        "context_limit": profile.context_limit,
-        "architecture": profile.architecture,
-        "workspace_scope": profile.workspace_scope,
-        "max_depth": profile.max_depth,
-    }
+    return session_profile_to_data(profile)
 
 
 def _usage_data(usage: TokenUsage | None) -> dict[str, int] | None:
@@ -244,7 +239,7 @@ def _agent_from_entity(entity: Entity) -> AgentRecordData:
             raise AgentStoreError(f"agent {entity.id!r}: invalid JSON in {axis}") from error
 
     profile_raw = raw_json("hellen.session.agent_profile")
-    profile = None if profile_raw is None else SessionProfile(**profile_raw)
+    profile = None if profile_raw is None else session_profile_from_data(profile_raw)
     result_raw = raw_json("hellen.session.agent_result")
     result = None
     if result_raw is not None:

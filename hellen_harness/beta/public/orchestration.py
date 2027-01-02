@@ -25,6 +25,9 @@ from hellen_harness.psi.contracts.alpha import (
     AgentStatus,
     AgentWaitOutcome,
     AgentWaitResult,
+    ArchiveAccessPolicy,
+    ArchiveReadMode,
+    ArchiveWriteMode,
     ContextMode,
     PolicyDeniedError,
     ReviewReport,
@@ -478,11 +481,86 @@ def _narrow_profile(parent: SessionProfile, child: SessionProfile) -> SessionPro
     max_depth = child.max_depth
     if parent.max_depth is not None and (max_depth is None or max_depth > parent.max_depth):
         max_depth = parent.max_depth
+    archive_policy = _narrow_archive_policy(
+        parent.archive_policy,
+        child.archive_policy,
+    )
     return replace(
         child,
         context_limit=context_limit,
         workspace_scope=workspace_scope,
         max_depth=max_depth,
+        archive_policy=archive_policy,
+    )
+
+
+_WRITE_MODE_RANK = {
+    ArchiveWriteMode.APPROVAL_ONLY: 0,
+    ArchiveWriteMode.APPEND_CLARIFICATION: 1,
+    ArchiveWriteMode.EDIT_OWN: 2,
+    ArchiveWriteMode.ALL: 3,
+}
+
+
+def _narrow_policy_tokens(
+    parent_values: tuple[str, ...],
+    child_values: tuple[str, ...],
+    *,
+    what: str,
+) -> tuple[str, ...]:
+    if not parent_values:
+        # Empty parent list means "all"; child may narrow to any subset.
+        return child_values
+    if not child_values:
+        raise PolicyDeniedError(f"subagent archive {what} exceeds parent")
+    if not set(child_values).issubset(parent_values):
+        raise PolicyDeniedError(f"subagent archive {what} exceeds parent")
+    return child_values
+
+
+def _narrow_archive_policy(
+    parent: ArchiveAccessPolicy | None,
+    child: ArchiveAccessPolicy | None,
+) -> ArchiveAccessPolicy | None:
+    if parent is None:
+        return child
+    if child is None:
+        return parent
+    character_id = child.character_id
+    if parent.character_id is not None:
+        if character_id is not None and character_id != parent.character_id:
+            raise PolicyDeniedError("subagent archive character_id exceeds parent")
+        character_id = parent.character_id
+    character_ref = child.character_ref
+    if parent.character_ref is not None:
+        if character_ref is not None and character_ref != parent.character_ref:
+            raise PolicyDeniedError("subagent archive character_ref exceeds parent")
+        character_ref = parent.character_ref
+    allowed_archive_ids = _narrow_policy_tokens(
+        parent.allowed_archive_ids,
+        child.allowed_archive_ids,
+        what="allowed_archive_ids",
+    )
+    allowed_kinds = _narrow_policy_tokens(
+        parent.allowed_kinds,
+        child.allowed_kinds,
+        what="allowed_kinds",
+    )
+    if parent.read_mode is ArchiveReadMode.ALL:
+        read_mode = child.read_mode
+    elif child.read_mode is not parent.read_mode:
+        raise PolicyDeniedError("subagent archive read_mode exceeds parent")
+    else:
+        read_mode = child.read_mode
+    if _WRITE_MODE_RANK[child.write_mode] > _WRITE_MODE_RANK[parent.write_mode]:
+        raise PolicyDeniedError("subagent archive write_mode exceeds parent")
+    return ArchiveAccessPolicy(
+        character_id=character_id,
+        character_ref=character_ref,
+        allowed_archive_ids=allowed_archive_ids,
+        allowed_kinds=allowed_kinds,
+        read_mode=read_mode,
+        write_mode=child.write_mode,
     )
 
 

@@ -215,9 +215,20 @@ from hellen_harness.alpha.public.grants import (
 from hellen_harness.alpha.public.grants import GrantScope as GrantScope
 from hellen_harness.alpha.public.grants import ToolGrant as ToolGrant
 from hellen_harness.alpha.public.identity import AgentRole as AgentRole
+from hellen_harness.alpha.public.identity import ArchiveAccessPolicy as ArchiveAccessPolicy
+from hellen_harness.alpha.public.identity import ArchiveReadMode as ArchiveReadMode
+from hellen_harness.alpha.public.identity import ArchiveWriteMode as ArchiveWriteMode
 from hellen_harness.alpha.public.identity import LarSettings as LarSettings
 from hellen_harness.alpha.public.identity import ModelBinding as ModelBinding
+from hellen_harness.alpha.public.identity import ReadMode as ReadMode
 from hellen_harness.alpha.public.identity import SessionProfile as SessionProfile
+from hellen_harness.alpha.public.identity import WriteMode as WriteMode
+from hellen_harness.alpha.public.identity import (
+    session_profile_from_data as session_profile_from_data,
+)
+from hellen_harness.alpha.public.identity import (
+    session_profile_to_data as session_profile_to_data,
+)
 from hellen_harness.alpha.public.image import ImageBackend as ImageBackend
 from hellen_harness.alpha.public.image import ImageBackendError as ImageBackendError
 from hellen_harness.alpha.public.model import AGENT_TURN_STATUSES as AGENT_TURN_STATUSES
@@ -469,6 +480,13 @@ __all__ = [
     "ApprovalStatus",
     "AgentError",
     "AgentRole",
+    "ArchiveAccessPolicy",
+    "ArchiveReadMode",
+    "ArchiveWriteMode",
+    "ReadMode",
+    "WriteMode",
+    "session_profile_from_data",
+    "session_profile_to_data",
     "LarSettings",
     "ModelBinding",
     "SessionProfile",

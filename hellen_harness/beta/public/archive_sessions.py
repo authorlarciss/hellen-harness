@@ -67,6 +67,8 @@ from hellen_harness.psi.contracts.alpha import (
     TurnStatus,
     UserInputStatus,
     UserInputStep,
+    session_profile_from_data,
+    session_profile_to_data,
 )
 from hellen_harness.psi.contracts.iota import new_note_id
 
@@ -2475,14 +2477,7 @@ def _safe_participant_metadata(value: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _profile_data(profile: SessionProfile) -> dict[str, Any]:
-    return {
-        "tools": list(profile.tools),
-        "capabilities": list(profile.capabilities),
-        "context_limit": profile.context_limit,
-        "architecture": profile.architecture,
-        "workspace_scope": profile.workspace_scope,
-        "max_depth": profile.max_depth,
-    }
+    return session_profile_to_data(profile)
 
 
 def _profile_from_text(raw: str | None) -> SessionProfile | None:
@@ -2492,7 +2487,7 @@ def _profile_from_text(raw: str | None) -> SessionProfile | None:
         data: Any = json.loads(raw)
         if not isinstance(data, dict):
             raise ValueError("profile must be an object")
-        return SessionProfile(**data)
+        return session_profile_from_data(data)
     except (TypeError, ValueError) as error:
         raise ArchiveSessionStoreError(f"bad session profile: {error}") from error
 

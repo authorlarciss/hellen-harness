@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from hellen_harness.alpha.public.identity import ArchiveAccessPolicy
+
 
 @dataclass(frozen=True, slots=True)
 class RoleSpec:
@@ -23,6 +25,7 @@ class RoleSpec:
     cwd: str = ""
     role_version: str = "1"
     extends: str | None = None
+    archive_policy: ArchiveAccessPolicy | None = None
 
     def __post_init__(self) -> None:
         if not self.id.strip():
@@ -42,6 +45,10 @@ class RoleSpec:
             ):
                 raise ValueError(f"role {name} must be a positive integer or None")
         object.__setattr__(self, "tools", tuple(self.tools))
+        if self.archive_policy is not None and not isinstance(
+            self.archive_policy, ArchiveAccessPolicy
+        ):
+            raise ValueError("role archive_policy must be ArchiveAccessPolicy or None")
 
 
 __all__ = ["RoleSpec"]

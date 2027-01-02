@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import cast
 
 from hellen_axis.psi.contracts.alpha import CategoricalValue, Entity, MeasurableValue, TextValue
@@ -152,6 +153,15 @@ def assemble_prompt(
                     + (str(profile.max_depth) if profile.max_depth is not None else "-"),
                 )
             )
+            if profile.archive_policy is not None:
+                lines.append(
+                    "archive_policy: "
+                    + json.dumps(
+                        profile.archive_policy.to_dict(),
+                        ensure_ascii=False,
+                        sort_keys=True,
+                    )
+                )
     else:
         lines = [
             "HELLEN CONTEXT v1",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from datetime import UTC, datetime
 
@@ -44,6 +45,33 @@ ROLE_AXES = (
     AxisDefinition(name="cwd", kind=AxisKind.TEXT),
     AxisDefinition(name="role_version", kind=AxisKind.TEXT),
     AxisDefinition(name="extends", kind=AxisKind.TEXT),
+    AxisDefinition(name="role_archive_policy", kind=AxisKind.TEXT),
+    AxisDefinition(name="role_archive_character_id", kind=AxisKind.TEXT, searchable=True),
+    AxisDefinition(name="role_archive_character_ref", kind=AxisKind.TEXT),
+    AxisDefinition(
+        name="role_archive_allowed_archive_ids",
+        kind=AxisKind.TEXT,
+        multi=True,
+        searchable=True,
+    ),
+    AxisDefinition(
+        name="role_archive_allowed_kinds",
+        kind=AxisKind.TEXT,
+        multi=True,
+        searchable=True,
+    ),
+    AxisDefinition(
+        name="role_archive_read_mode",
+        kind=AxisKind.CATEGORICAL,
+        strict=True,
+        values=("all", "shared_related", "kind_filter"),
+    ),
+    AxisDefinition(
+        name="role_archive_write_mode",
+        kind=AxisKind.CATEGORICAL,
+        strict=True,
+        values=("all", "edit_own", "append_clarification", "approval_only"),
+    ),
 )
 
 POLICY_AXES = (
@@ -155,6 +183,32 @@ class RoleRepository:
             facets["cwd"] = (TextValue(value=spec.cwd),)
         if spec.extends is not None:
             facets["extends"] = (TextValue(value=spec.extends),)
+        if spec.archive_policy is not None:
+            policy = spec.archive_policy
+            facets["role_archive_policy"] = (
+                TextValue(
+                    value=json.dumps(
+                        policy.to_dict(),
+                        ensure_ascii=False,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    )
+                ),
+            )
+            if policy.character_id is not None:
+                facets["role_archive_character_id"] = (TextValue(value=policy.character_id),)
+            if policy.character_ref is not None:
+                facets["role_archive_character_ref"] = (TextValue(value=policy.character_ref),)
+            if policy.allowed_archive_ids:
+                facets["role_archive_allowed_archive_ids"] = tuple(
+                    TextValue(value=item) for item in policy.allowed_archive_ids
+                )
+            if policy.allowed_kinds:
+                facets["role_archive_allowed_kinds"] = tuple(
+                    TextValue(value=item) for item in policy.allowed_kinds
+                )
+            facets["role_archive_read_mode"] = (CategoricalValue(value=policy.read_mode.value),)
+            facets["role_archive_write_mode"] = (CategoricalValue(value=policy.write_mode.value),)
 
         entity = Entity(
             id=EntityId(spec.id),
