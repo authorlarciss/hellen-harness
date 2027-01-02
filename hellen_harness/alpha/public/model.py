@@ -19,6 +19,8 @@ if TYPE_CHECKING:
 
 # ------------------------------------------------------------------ ids
 SessionId = NewType("SessionId", str)
+SessionTopicId = NewType("SessionTopicId", str)
+TopicId = SessionTopicId
 TurnId = NewType("TurnId", str)
 DynId = NewType("DynId", str)
 PinId = NewType("PinId", str)
@@ -244,6 +246,9 @@ class Session:
     role_rev: int | None = None
     profile: SessionProfile | None = None
     participants: tuple[Participant, ...] = ()
+    topic_id: SessionTopicId | None = None
+    pinned: bool = False
+    pin_order: int | None = None
 
     def __post_init__(self) -> None:
         if not str(self.id):
@@ -270,6 +275,19 @@ class Session:
 
             if not isinstance(self.profile, SessionProfile):
                 raise ValueError("session profile must be SessionProfile or None")
+        if self.topic_id is not None:
+            if not isinstance(self.topic_id, str) or not self.topic_id.strip():
+                raise ValueError("session topic_id must be a non-empty string or None")
+            if self.topic_id != self.topic_id.strip():
+                raise ValueError("session topic_id must not have surrounding whitespace")
+        if not isinstance(self.pinned, bool):
+            raise ValueError("session pinned must be bool")
+        if self.pin_order is not None and (
+            isinstance(self.pin_order, bool)
+            or not isinstance(self.pin_order, int)
+            or self.pin_order < 0
+        ):
+            raise ValueError("session pin_order must be a non-negative integer or None")
         participants = () if self.participants is None else tuple(self.participants)
         for participant in participants:
             if not isinstance(participant, Participant):
@@ -281,6 +299,64 @@ class Session:
     @property
     def address(self) -> Address:
         return session_address(self.id)
+
+    @property
+    def topic(self) -> SessionTopicId | None:
+        return self.topic_id
+
+
+# ------------------------------------------------------------- session topic
+@dataclass(frozen=True, slots=True)
+class SessionTopic:
+    """Organizational session topic inside the session archive (not ACL)."""
+
+    id: SessionTopicId
+    title: str
+    description: str | None = None
+    icon: str | None = None
+    color: str | None = None
+    pinned: bool = False
+    pin_order: int | None = None
+    order: int | None = None
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    updated_at: datetime | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.id, str) or not self.id.strip():
+            raise ValueError("topic id must be a non-empty string")
+        if self.id != self.id.strip():
+            raise ValueError("topic id must not have surrounding whitespace")
+        if not isinstance(self.title, str) or not self.title.strip():
+            raise ValueError("topic title must be a non-empty string")
+        object.__setattr__(self, "title", self.title.strip())
+        for field_name in ("description", "icon", "color"):
+            value = getattr(self, field_name)
+            if value is not None:
+                if not isinstance(value, str):
+                    raise ValueError(f"topic {field_name} must be a string or None")
+                normalized = value.strip()
+                object.__setattr__(self, field_name, normalized or None)
+        if not isinstance(self.pinned, bool):
+            raise ValueError("topic pinned must be bool")
+        for field_name in ("pin_order", "order"):
+            value = getattr(self, field_name)
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int) or value < 0
+            ):
+                raise ValueError(f"topic {field_name} must be a non-negative integer or None")
+        if not isinstance(self.created_at, datetime):
+            raise ValueError("topic created_at must be a datetime")
+        if self.created_at.tzinfo is None or self.created_at.utcoffset() is None:
+            raise ValueError("topic created_at must be timezone-aware")
+        object.__setattr__(self, "created_at", self.created_at.astimezone(UTC))
+        if self.updated_at is None:
+            object.__setattr__(self, "updated_at", self.created_at)
+        else:
+            if not isinstance(self.updated_at, datetime):
+                raise ValueError("topic updated_at must be a datetime")
+            if self.updated_at.tzinfo is None or self.updated_at.utcoffset() is None:
+                raise ValueError("topic updated_at must be timezone-aware")
+            object.__setattr__(self, "updated_at", self.updated_at.astimezone(UTC))
 
 
 # ----------------------------------------------------------------- turn
@@ -1042,6 +1118,9 @@ __all__ = [
     "SessionBusyError",
     "SessionExistsError",
     "SessionId",
+    "SessionTopic",
+    "SessionTopicId",
+    "TopicId",
     "Snapshot",
     "StoreNotInitializedError",
     "Summary",

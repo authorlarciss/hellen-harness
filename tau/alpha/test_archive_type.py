@@ -61,6 +61,7 @@ EXPECTED_KINDS = (
     "hellen.session.model_profile",
     "hellen.session.project_ref",
     "hellen.session.tool_effect",
+    "hellen.session.topic",
 )
 
 
@@ -98,6 +99,7 @@ def test_agent_archive_manifest_shape() -> None:
         "model_profile": "model_profile_",
         "project_ref": "project_ref_",
         "tool_effect": "tool_effect_",
+        "topic": "topic_",
     }
     for kind, prefix in expected_prefixes.items():
         assert any(axis_id.startswith(prefix) for axis_id in item.axis_ids), kind
@@ -112,6 +114,13 @@ def test_agent_archive_manifest_shape() -> None:
     assert policies["hellen.session.step"].mutation is MutationMode.APPEND_ONLY
     assert policies["hellen.session.summary"].mutation is MutationMode.IMMUTABLE
     assert policies["hellen.session.compaction_checkpoint"].mutation is MutationMode.IMMUTABLE
+    assert policies["hellen.session.topic"].mutation is MutationMode.MUTABLE
+    assert policies["hellen.session.topic"].delete is DeleteMode.TOMBSTONE
+    assert "hellen.session.session_topic" in item.canonical_axis_ids
+    assert "hellen.session.session_pinned" in item.canonical_axis_ids
+    assert "hellen.session.session_pin_order" in item.canonical_axis_ids
+    assert "hellen.session.topic_title" in item.canonical_axis_ids
+    assert "hellen.session.topic_pinned" in item.canonical_axis_ids
 
 
 def test_agent_archive_type_is_discovered_via_entry_point() -> None:

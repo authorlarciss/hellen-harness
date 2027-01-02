@@ -51,6 +51,8 @@ from hellen_harness.psi.contracts.alpha import (
     Session,
     SessionId,
     SessionProfile,
+    SessionTopic,
+    SessionTopicId,
     Step,
     StepKind,
     TokenUsage,
@@ -69,6 +71,7 @@ from hellen_harness.psi.contracts.alpha import (
 from hellen_harness.psi.contracts.iota import new_note_id
 
 SESSION_KIND = Kind("hellen.session.session")
+TOPIC_KIND = Kind("hellen.session.topic")
 PARTICIPANT_KIND = Kind("hellen.session.participant")
 PIN_KIND = Kind("hellen.session.pin")
 NOTE_KIND = Kind("hellen.session.note")
@@ -77,6 +80,7 @@ SUMMARY_KIND = Kind("hellen.session.summary")
 STEP_KIND = Kind("hellen.session.step")
 EXCHANGE_KIND = Kind("hellen.session.exchange")
 _SESSION = "hellen.session.session"
+_UNSET: Any = object()
 _TURN = "hellen.session.turn"
 _EDITABLE = frozenset({Capability.EDITABLE})
 _USER_CONTEXT = CommandContext(
@@ -160,6 +164,22 @@ def _facets(entity: Entity) -> dict[str, tuple[FacetValue, ...]]:
     return entity.facets
 
 
+def _session_sort_key(session: Session) -> tuple[int, int, datetime, str]:
+    pinned_rank = 0 if session.pinned else 1
+    pin_order = (
+        session.pin_order if session.pinned and session.pin_order is not None else 1_000_000_000
+    )
+    return (pinned_rank, pin_order, session.created_at, str(session.id))
+
+
+def _topic_sort_key(topic: SessionTopic) -> tuple[int, int, int, datetime, str]:
+    pinned_rank = 0 if topic.pinned else 1
+    pin_order = topic.pin_order if topic.pinned and topic.pin_order is not None else 1_000_000_000
+    order = topic.order if topic.order is not None else 1_000_000_000
+    updated_at = topic.updated_at if topic.updated_at is not None else topic.created_at
+    return (pinned_rank, pin_order, order, updated_at, str(topic.id))
+
+
 class ArchiveSessionStore:
     """Session/Turn поверх ArchiveEngine + hellen-storage.
 
@@ -176,12 +196,15 @@ class ArchiveSessionStore:
         return tuple(await self._engine.sync_manifests())
 
     async def create_session(self, session: Session) -> Session:
+        await self.ensure_schema()
         if session.participants:
             participant_ids = [item.participant_id for item in session.participants]
             if len(participant_ids) != len(set(participant_ids)):
                 raise ArchiveSessionStoreError(
                     "session participants contain duplicate participant_id"
                 )
+        if session.topic_id is not None and await self.get_topic(session.topic_id) is None:
+            raise ArchiveSessionStoreError(f"topic {session.topic_id!r} not found")
         entity = self._session_entity(session)
         errors = await self._engine.put(entity, _USER_CONTEXT, expected_rev=0)
         _raise_errors(errors, "session")
@@ -205,9 +228,9 @@ class ArchiveSessionStore:
             session = replace(session, participants=participants)
         return session
 
-    async def list_sessions(self) -> tuple[Session, ...]:
+    async def _all_visible_sessions(self) -> list[Session]:
         entities = await self._engine.list()
-        indexed: list[tuple[datetime, str, Session]] = []
+        sessions: list[Session] = []
         for entity in entities:
             if entity.kind != SESSION_KIND or entity.deleted_at is not None:
                 continue
@@ -215,9 +238,543 @@ class ArchiveSessionStore:
             participants = await self._participants_for_session(session.id)
             if participants:
                 session = replace(session, participants=participants)
-            indexed.append((entity.provenance.at, str(entity.id), session))
-        indexed.sort(key=lambda item: (item[0], item[1]))
-        return tuple(item[2] for item in indexed)
+            sessions.append(session)
+        return sessions
+
+    async def list_sessions(
+        self,
+        *,
+        topic_id: SessionTopicId | str | None = None,
+        unsorted: bool = False,
+        pinned: bool | None = None,
+    ) -> tuple[Session, ...]:
+        """List sessions (pinned first within each topic, then pin_order/created)."""
+        if not isinstance(unsorted, bool):
+            raise ValueError("unsorted must be bool")
+        if pinned is not None and not isinstance(pinned, bool):
+            raise ValueError("pinned filter must be bool or None")
+        sessions = await self._all_visible_sessions()
+        if unsorted:
+            sessions = [item for item in sessions if item.topic_id is None]
+        elif topic_id is not None:
+            if not isinstance(topic_id, str) or not topic_id.strip():
+                raise ValueError("topic_id must be a non-empty string, 'unsorted' or None")
+            topic_text = topic_id.strip()
+            if topic_text.casefold() == "unsorted":
+                sessions = [item for item in sessions if item.topic_id is None]
+            else:
+                sessions = [item for item in sessions if str(item.topic_id) == topic_text]
+        if pinned is not None:
+            sessions = [item for item in sessions if item.pinned is pinned]
+        return tuple(sorted(sessions, key=_session_sort_key))
+
+    async def list_sessions_by_topic(
+        self,
+        topic_id: SessionTopicId | str | None = None,
+    ) -> tuple[Session, ...]:
+        """List sessions in a topic; None/'unsorted' means virtual Unsorted."""
+        if topic_id is None:
+            return await self.list_sessions(unsorted=True)
+        return await self.list_sessions(topic_id=topic_id)
+
+    async def list_unsorted_sessions(self) -> tuple[Session, ...]:
+        return await self.list_sessions(unsorted=True)
+
+    async def list_pinned_sessions(
+        self,
+        topic_id: SessionTopicId | str | None = None,
+        *,
+        unsorted: bool = False,
+    ) -> tuple[Session, ...]:
+        return await self.list_sessions(
+            topic_id=topic_id,
+            unsorted=unsorted,
+            pinned=True,
+        )
+
+    async def list_sessions_in_topic(
+        self,
+        topic_id: SessionTopicId | str | None = None,
+    ) -> tuple[Session, ...]:
+        return await self.list_sessions_by_topic(topic_id)
+
+    async def list_sessions_for_topic(
+        self,
+        topic_id: SessionTopicId | str | None = None,
+    ) -> tuple[Session, ...]:
+        return await self.list_sessions_by_topic(topic_id)
+
+    async def _require_session_entity(self, session_id: SessionId | str) -> Entity:
+        if not isinstance(session_id, str) or not session_id.strip():
+            raise ValueError("session_id must be a non-empty string")
+        entity = await self._engine.get(EntityId(str(session_id)))
+        if entity is None or entity.kind != SESSION_KIND or entity.deleted_at is not None:
+            raise ArchiveSessionStoreError(f"session {session_id!r} not found")
+        return entity
+
+    async def _update_session_entity(
+        self,
+        entity: Entity,
+        *,
+        topic_id: Any = _UNSET,
+        pinned: Any = _UNSET,
+        pin_order: Any = _UNSET,
+    ) -> Entity:
+        facets = dict(entity.facets)
+        if topic_id is not _UNSET:
+            axis = "hellen.session.session_topic"
+            if topic_id is None:
+                facets.pop(axis, None)
+            else:
+                if not isinstance(topic_id, str) or not topic_id.strip():
+                    raise ValueError("topic_id must be a non-empty string or None")
+                facets[axis] = (ReferenceValue(target=EntityId(topic_id.strip())),)
+        if pinned is not _UNSET:
+            if not isinstance(pinned, bool):
+                raise ValueError("pinned must be bool")
+            facets["hellen.session.session_pinned"] = (
+                CategoricalValue(value="true" if pinned else "false"),
+            )
+        if pin_order is not _UNSET:
+            axis = "hellen.session.session_pin_order"
+            if pin_order is None:
+                facets.pop(axis, None)
+            else:
+                if isinstance(pin_order, bool) or not isinstance(pin_order, int) or pin_order < 0:
+                    raise ValueError("pin_order must be a non-negative integer or None")
+                facets[axis] = (MeasurableValue(value=float(pin_order)),)
+        facets["hellen.session.session_updated_at"] = (DateValue(value=_ms(self._clock())),)
+        updated = replace(entity, facets=facets)
+        errors = await self._engine.put(updated, _USER_CONTEXT, expected_rev=entity.rev)
+        _raise_errors(errors, "session")
+        stored = await self._engine.get(entity.id)
+        if stored is None or stored.kind != SESSION_KIND:
+            raise ArchiveSessionStoreError("session disappeared after update")
+        return stored
+
+    async def _load_session(self, session_id: SessionId | str) -> Session:
+        session = await self.get_session(SessionId(str(session_id)))
+        if session is None:
+            raise ArchiveSessionStoreError(f"session {session_id!r} not found")
+        return session
+
+    async def move_session(
+        self,
+        session_id: SessionId | str,
+        topic_id: SessionTopicId | str | None,
+    ) -> Session:
+        """Move session to a topic, or to Unsorted when topic_id is None/'unsorted'."""
+        await self.ensure_schema()
+        entity = await self._require_session_entity(session_id)
+        current = self._session_from_entity(entity)
+        normalized_topic: SessionTopicId | None
+        if topic_id is None:
+            normalized_topic = None
+        else:
+            if not isinstance(topic_id, str) or not topic_id.strip():
+                raise ValueError("topic_id must be a non-empty string or None")
+            text = topic_id.strip()
+            normalized_topic = None if text.casefold() == "unsorted" else SessionTopicId(text)
+        if normalized_topic is not None and await self.get_topic(normalized_topic) is None:
+            raise ArchiveSessionStoreError(f"topic {normalized_topic!r} not found")
+        if current.topic_id == normalized_topic:
+            return await self._load_session(session_id)
+        await self._update_session_entity(entity, topic_id=normalized_topic)
+        return await self._load_session(session_id)
+
+    async def move_session_to_topic(
+        self,
+        session_id: SessionId | str,
+        topic_id: SessionTopicId | str | None,
+    ) -> Session:
+        return await self.move_session(session_id, topic_id)
+
+    async def set_session_topic(
+        self,
+        session_id: SessionId | str,
+        topic_id: SessionTopicId | str | None,
+    ) -> Session:
+        return await self.move_session(session_id, topic_id)
+
+    async def pin_session(
+        self,
+        session_id: SessionId | str,
+        pin_order: int | None = None,
+    ) -> Session:
+        await self.ensure_schema()
+        entity = await self._require_session_entity(session_id)
+        current = self._session_from_entity(entity)
+        if pin_order is not None and (
+            isinstance(pin_order, bool) or not isinstance(pin_order, int) or pin_order < 0
+        ):
+            raise ValueError("pin_order must be a non-negative integer or None")
+        if current.pinned and pin_order is None:
+            return await self._load_session(session_id)
+        if pin_order is not None:
+            resolved_order = pin_order
+        elif current.pin_order is not None:
+            resolved_order = current.pin_order
+        else:
+            peer_sessions = [
+                item
+                for item in await self._all_visible_sessions()
+                if item.topic_id == current.topic_id and item.pinned and item.pin_order is not None
+            ]
+            resolved_order = (
+                max(
+                    (item.pin_order for item in peer_sessions if item.pin_order is not None),
+                    default=0,
+                )
+                + 1
+            )
+        await self._update_session_entity(
+            entity,
+            pinned=True,
+            pin_order=resolved_order,
+        )
+        return await self._load_session(session_id)
+
+    async def unpin_session(self, session_id: SessionId | str) -> Session:
+        await self.ensure_schema()
+        entity = await self._require_session_entity(session_id)
+        current = self._session_from_entity(entity)
+        if not current.pinned and current.pin_order is None:
+            return await self._load_session(session_id)
+        await self._update_session_entity(entity, pinned=False, pin_order=None)
+        return await self._load_session(session_id)
+
+    async def set_session_pinned(
+        self,
+        session_id: SessionId | str,
+        pinned: bool,
+        pin_order: int | None = None,
+    ) -> Session:
+        if not isinstance(pinned, bool):
+            raise ValueError("pinned must be bool")
+        if pinned:
+            return await self.pin_session(session_id, pin_order)
+        return await self.unpin_session(session_id)
+
+    async def create_topic(
+        self,
+        topic: SessionTopic | str | None = None,
+        title: str | None = None,
+        *,
+        topic_id: SessionTopicId | str | None = None,
+        description: str | None = None,
+        icon: str | None = None,
+        color: str | None = None,
+        pinned: bool = False,
+        pin_order: int | None = None,
+        order: int | None = None,
+        created_at: datetime | None = None,
+    ) -> SessionTopic:
+        await self.ensure_schema()
+        if isinstance(topic, SessionTopic):
+            if (
+                topic_id is not None
+                or title is not None
+                or description is not None
+                or icon is not None
+                or color is not None
+                or pinned
+                or pin_order is not None
+                or order is not None
+                or created_at is not None
+            ):
+                raise ValueError("create_topic takes SessionTopic or keyword fields, not both")
+            resolved = topic
+        elif topic is None or isinstance(topic, str):
+            if isinstance(topic, str):
+                if title is None:
+                    title = topic
+                else:
+                    if topic_id is not None:
+                        raise ValueError("topic id specified twice")
+                    topic_id = topic
+            if title is None:
+                raise ValueError("topic title is required")
+            resolved_id = (
+                SessionTopicId(str(topic_id))
+                if topic_id is not None
+                else SessionTopicId(f"topic-{uuid4().hex[:12]}")
+            )
+            resolved = SessionTopic(
+                id=resolved_id,
+                title=title,
+                description=description,
+                icon=icon,
+                color=color,
+                pinned=pinned,
+                pin_order=pin_order,
+                order=order,
+                created_at=created_at or self._clock(),
+            )
+        else:
+            raise ValueError("topic must be SessionTopic, title string, or None")
+        entity = self._topic_entity(resolved)
+        existing = await self._engine.get(entity.id)
+        if existing is not None:
+            raise ArchiveSessionStoreError(f"topic {resolved.id!r} already exists")
+        errors = await self._engine.put(entity, _USER_CONTEXT, expected_rev=0)
+        _raise_errors(errors, "topic")
+        stored = await self._engine.get(entity.id)
+        if stored is None or stored.kind != TOPIC_KIND:
+            raise ArchiveSessionStoreError("topic disappeared after write")
+        return self._topic_from_entity(stored)
+
+    async def list_topics(self) -> tuple[SessionTopic, ...]:
+        topics = [self._topic_from_entity(entity) for entity in await self._topic_entities()]
+        return tuple(sorted(topics, key=_topic_sort_key))
+
+    async def get_topic(self, topic_id: SessionTopicId | str) -> SessionTopic | None:
+        if not isinstance(topic_id, str) or not topic_id.strip():
+            return None
+        entity = await self._engine.get(EntityId(str(topic_id)))
+        if entity is None or entity.kind != TOPIC_KIND or entity.deleted_at is not None:
+            return None
+        return self._topic_from_entity(entity)
+
+    async def _require_topic_entity(self, topic_id: SessionTopicId | str) -> Entity:
+        if not isinstance(topic_id, str) or not topic_id.strip():
+            raise ValueError("topic_id must be a non-empty string")
+        entity = await self._engine.get(EntityId(str(topic_id)))
+        if entity is None or entity.kind != TOPIC_KIND or entity.deleted_at is not None:
+            raise ArchiveSessionStoreError(f"topic {topic_id!r} not found")
+        return entity
+
+    async def update_topic(
+        self,
+        topic_id: SessionTopicId | str | SessionTopic,
+        *,
+        title: Any = _UNSET,
+        description: Any = _UNSET,
+        icon: Any = _UNSET,
+        color: Any = _UNSET,
+        pinned: Any = _UNSET,
+        pin_order: Any = _UNSET,
+        order: Any = _UNSET,
+        updated_at: datetime | None = None,
+    ) -> SessionTopic:
+        await self.ensure_schema()
+        provided_kwargs = any(
+            value is not _UNSET
+            for value in (title, description, icon, color, pinned, pin_order, order)
+        )
+        if isinstance(topic_id, SessionTopic):
+            if provided_kwargs:
+                raise ValueError("update_topic takes SessionTopic or keyword fields, not both")
+            target_id = str(topic_id.id)
+            replacement_source = topic_id
+        else:
+            if not isinstance(topic_id, str) or not topic_id.strip():
+                raise ValueError("topic_id must be a non-empty string")
+            target_id = topic_id.strip()
+            replacement_source = None
+        entity = await self._require_topic_entity(target_id)
+        current = self._topic_from_entity(entity)
+        if replacement_source is not None:
+            candidate = replacement_source
+            new_title = candidate.title
+            new_description = candidate.description
+            new_icon = candidate.icon
+            new_color = candidate.color
+            new_pinned = candidate.pinned
+            new_pin_order = candidate.pin_order
+            new_order = candidate.order
+        else:
+            if not provided_kwargs and updated_at is None:
+                return current
+            new_title = current.title if title is _UNSET else title
+            new_description = current.description if description is _UNSET else description
+            new_icon = current.icon if icon is _UNSET else icon
+            new_color = current.color if color is _UNSET else color
+            new_pinned = current.pinned if pinned is _UNSET else pinned
+            new_pin_order = current.pin_order if pin_order is _UNSET else pin_order
+            new_order = current.order if order is _UNSET else order
+        now = updated_at or self._clock()
+        updated = SessionTopic(
+            id=current.id,
+            title=new_title,
+            description=new_description,
+            icon=new_icon,
+            color=new_color,
+            pinned=new_pinned,
+            pin_order=new_pin_order,
+            order=new_order,
+            created_at=current.created_at,
+            updated_at=now,
+        )
+        if not isinstance(updated, SessionTopic):
+            raise ArchiveSessionStoreError("invalid topic update")
+        if replacement_source is None and updated == current and updated_at is None:
+            return current
+        return await self._save_topic_update(entity, updated)
+
+    async def delete_topic(self, topic_id: SessionTopicId | str) -> SessionTopic:
+        """Tombstone topic; sessions move to Unsorted (topic=None), pins preserved."""
+        await self.ensure_schema()
+        entity = await self._require_topic_entity(topic_id)
+        topic = self._topic_from_entity(entity)
+        entities = await self._engine.list()
+        affected = [
+            item
+            for item in entities
+            if item.kind == SESSION_KIND
+            and item.deleted_at is None
+            and _reference(item, "hellen.session.session_topic") == str(entity.id)
+        ]
+        for session_entity in affected:
+            await self._update_session_entity(session_entity, topic_id=None)
+        delete_errors = await self._engine.delete(entity.id, _USER_CONTEXT)
+        _raise_errors(delete_errors, "topic")
+        return topic
+
+    async def pin_topic(
+        self,
+        topic_id: SessionTopicId | str,
+        pin_order: int | None = None,
+    ) -> SessionTopic:
+        await self.ensure_schema()
+        entity = await self._require_topic_entity(topic_id)
+        current = self._topic_from_entity(entity)
+        if pin_order is not None and (
+            isinstance(pin_order, bool) or not isinstance(pin_order, int) or pin_order < 0
+        ):
+            raise ValueError("pin_order must be a non-negative integer or None")
+        if current.pinned and pin_order is None:
+            return current
+        if pin_order is not None:
+            resolved_order = pin_order
+        elif current.pin_order is not None:
+            resolved_order = current.pin_order
+        else:
+            peer_topics = [self._topic_from_entity(item) for item in await self._topic_entities()]
+            peer_orders = [
+                item.pin_order for item in peer_topics if item.pinned and item.pin_order is not None
+            ]
+            resolved_order = max(peer_orders, default=0) + 1
+        updated = SessionTopic(
+            id=current.id,
+            title=current.title,
+            description=current.description,
+            icon=current.icon,
+            color=current.color,
+            pinned=True,
+            pin_order=resolved_order,
+            order=current.order,
+            created_at=current.created_at,
+            updated_at=self._clock(),
+        )
+        return await self._save_topic_update(entity, updated)
+
+    async def unpin_topic(self, topic_id: SessionTopicId | str) -> SessionTopic:
+        await self.ensure_schema()
+        entity = await self._require_topic_entity(topic_id)
+        current = self._topic_from_entity(entity)
+        if not current.pinned and current.pin_order is None:
+            return current
+        updated = SessionTopic(
+            id=current.id,
+            title=current.title,
+            description=current.description,
+            icon=current.icon,
+            color=current.color,
+            pinned=False,
+            pin_order=None,
+            order=current.order,
+            created_at=current.created_at,
+            updated_at=self._clock(),
+        )
+        return await self._save_topic_update(entity, updated)
+
+    async def set_topic_pinned(
+        self,
+        topic_id: SessionTopicId | str,
+        pinned: bool,
+        pin_order: int | None = None,
+    ) -> SessionTopic:
+        if not isinstance(pinned, bool):
+            raise ValueError("pinned must be bool")
+        if pinned:
+            return await self.pin_topic(topic_id, pin_order)
+        return await self.unpin_topic(topic_id)
+
+    async def _topic_entities(self) -> list[Entity]:
+        return [
+            entity
+            for entity in await self._engine.list()
+            if entity.kind == TOPIC_KIND and entity.deleted_at is None
+        ]
+
+    def _topic_entity(self, topic: SessionTopic) -> Entity:
+        updated_at = topic.updated_at if topic.updated_at is not None else topic.created_at
+        facets: dict[str, tuple[FacetValue, ...]] = {
+            "hellen.session.topic_title": (TextValue(value=topic.title),),
+            "hellen.session.topic_pinned": (
+                CategoricalValue(value="true" if topic.pinned else "false"),
+            ),
+            "hellen.session.topic_created_at": (DateValue(value=_ms(topic.created_at)),),
+            "hellen.session.topic_updated_at": (DateValue(value=_ms(updated_at)),),
+        }
+        if topic.description is not None:
+            facets["hellen.session.topic_description"] = (TextValue(value=topic.description),)
+        if topic.icon is not None:
+            facets["hellen.session.topic_icon"] = (TextValue(value=topic.icon),)
+        if topic.color is not None:
+            facets["hellen.session.topic_color"] = (TextValue(value=topic.color),)
+        if topic.pin_order is not None:
+            facets["hellen.session.topic_pin_order"] = (
+                MeasurableValue(value=float(topic.pin_order)),
+            )
+        if topic.order is not None:
+            facets["hellen.session.topic_order"] = (MeasurableValue(value=float(topic.order)),)
+        return Entity(
+            id=EntityId(str(topic.id)),
+            kind=TOPIC_KIND,
+            provenance=Provenance(actor=Actor.USER, source="harness", at=topic.created_at),
+            capabilities=_EDITABLE,
+            facets=facets,
+            archive_id=self._engine.archive_id,
+        )
+
+    def _topic_from_entity(self, entity: Entity) -> SessionTopic:
+        title = _text(entity, "hellen.session.topic_title")
+        created_at = _date(entity, "hellen.session.topic_created_at")
+        if title is None or created_at is None:
+            raise ArchiveSessionStoreError(f"topic {entity.id!r}: missing required axes")
+        pinned = (_categorical(entity, "hellen.session.topic_pinned") or "false") == "true"
+        updated_at = _date(entity, "hellen.session.topic_updated_at") or created_at
+        return SessionTopic(
+            id=SessionTopicId(str(entity.id)),
+            title=title,
+            description=_text(entity, "hellen.session.topic_description"),
+            icon=_text(entity, "hellen.session.topic_icon"),
+            color=_text(entity, "hellen.session.topic_color"),
+            pinned=pinned,
+            pin_order=_number(entity, "hellen.session.topic_pin_order"),
+            order=_number(entity, "hellen.session.topic_order"),
+            created_at=created_at,
+            updated_at=updated_at,
+        )
+
+    async def _save_topic_update(
+        self,
+        entity: Entity,
+        updated: SessionTopic,
+    ) -> SessionTopic:
+        new_entity = self._topic_entity(updated)
+        replacement = replace(entity, facets=new_entity.facets)
+        errors = await self._engine.put(
+            replacement,
+            _USER_CONTEXT,
+            expected_rev=entity.rev,
+        )
+        _raise_errors(errors, "topic")
+        stored = await self._engine.get(entity.id)
+        if stored is None or stored.kind != TOPIC_KIND:
+            raise ArchiveSessionStoreError("topic disappeared after update")
+        return self._topic_from_entity(stored)
 
     async def _participants_for_session(
         self,
@@ -487,6 +1044,7 @@ class ArchiveSessionStore:
             provenance=Provenance(actor=Actor.USER, source="harness", at=created_at),
             capabilities=_EDITABLE,
             facets=facets,
+            archive_id=self._engine.archive_id,
         )
 
     def _participant_from_entity(self, entity: Entity) -> Participant:
@@ -664,6 +1222,7 @@ class ArchiveSessionStore:
             provenance=Provenance(actor=Actor.USER, source="harness", at=created_at),
             capabilities=_EDITABLE,
             facets=facets,
+            archive_id=self._engine.archive_id,
         )
 
     def _pin_from_entity(self, entity: Entity) -> Pin:
@@ -920,6 +1479,7 @@ class ArchiveSessionStore:
             provenance=Provenance(actor=actor, source="harness", at=created_at),
             capabilities=_EDITABLE,
             facets=facets,
+            archive_id=self._engine.archive_id,
         )
 
     def _note_from_entity(self, entity: Entity) -> Note:
@@ -1330,6 +1890,7 @@ class ArchiveSessionStore:
             provenance=Provenance(actor=Actor.AGENT, source="harness", at=created_at),
             capabilities=_EDITABLE,
             facets=facets,
+            archive_id=self._engine.archive_id,
         )
 
     def _user_input_entity(
@@ -1392,6 +1953,7 @@ class ArchiveSessionStore:
             provenance=Provenance(actor=Actor.USER, source="harness", at=created_at),
             capabilities=_EDITABLE,
             facets=facets,
+            archive_id=self._engine.archive_id,
         )
 
     def _step_from_entity(self, entity: Entity) -> Step:
@@ -1527,7 +2089,18 @@ class ArchiveSessionStore:
             ),
             "hellen.session.session_created_at": (DateValue(value=_ms(session.created_at)),),
             "hellen.session.session_updated_at": (DateValue(value=_ms(self._clock())),),
+            "hellen.session.session_pinned": (
+                CategoricalValue(value="true" if session.pinned else "false"),
+            ),
         }
+        if session.topic_id is not None:
+            facets["hellen.session.session_topic"] = (
+                ReferenceValue(target=EntityId(str(session.topic_id))),
+            )
+        if session.pin_order is not None:
+            facets["hellen.session.session_pin_order"] = (
+                MeasurableValue(value=float(session.pin_order)),
+            )
         if session.project:
             facets["hellen.session.session_project"] = (TextValue(value=session.project),)
         if session.parent_session is not None:
@@ -1556,6 +2129,7 @@ class ArchiveSessionStore:
             provenance=Provenance(actor=Actor.USER, source="harness", at=session.created_at),
             capabilities=_EDITABLE,
             facets=facets,
+            archive_id=self._engine.archive_id,
         )
 
     def _session_from_entity(self, entity: Entity) -> Session:
@@ -1578,6 +2152,8 @@ class ArchiveSessionStore:
             else None
         )
         parent_text = _reference(entity, "hellen.session.session_parent")
+        topic_text = _reference(entity, "hellen.session.session_topic")
+        pinned = (_categorical(entity, "hellen.session.session_pinned") or "false") == "true"
         return Session(
             id=SessionId(str(entity.id)),
             role=role,
@@ -1589,6 +2165,9 @@ class ArchiveSessionStore:
             budget=budget,
             created_at=created_at,
             profile=_profile_from_text(_text(entity, "hellen.session.session_profile")),
+            topic_id=SessionTopicId(topic_text) if topic_text is not None else None,
+            pinned=pinned,
+            pin_order=_number(entity, "hellen.session.session_pin_order"),
         )
 
     def _turn_entity(self, turn: Turn, *, seq: int) -> Entity:
@@ -1652,6 +2231,7 @@ class ArchiveSessionStore:
             provenance=Provenance(actor=actor, source="harness", at=turn.created_at),
             capabilities=_EDITABLE,
             facets=facets,
+            archive_id=self._engine.archive_id,
         )
 
     def _turn_from_entity(self, entity: Entity) -> Turn:
@@ -1769,6 +2349,7 @@ class ArchiveSessionStore:
             provenance=Provenance(actor=Actor.AGENT, source="harness", at=dyn.created_at),
             capabilities=_EDITABLE,
             facets=facets,
+            archive_id=self._engine.archive_id,
         )
 
     def _dyn_from_entity(self, entity: Entity) -> DynTurn:

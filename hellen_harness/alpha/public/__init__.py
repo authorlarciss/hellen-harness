@@ -242,6 +242,9 @@ from hellen_harness.alpha.public.model import ParticipantKind as ParticipantKind
 from hellen_harness.alpha.public.model import ParticipantNotAgentError as ParticipantNotAgentError
 from hellen_harness.alpha.public.model import ParticipantNotFoundError as ParticipantNotFoundError
 from hellen_harness.alpha.public.model import ParticipantStatus as ParticipantStatus
+from hellen_harness.alpha.public.model import SessionTopic as SessionTopic
+from hellen_harness.alpha.public.model import SessionTopicId as SessionTopicId
+from hellen_harness.alpha.public.model import TopicId as TopicId
 from hellen_harness.alpha.public.model import TurnFinishReason as TurnFinishReason
 from hellen_harness.alpha.public.model import TurnKind as TurnKind
 from hellen_harness.alpha.public.model import TurnStatus as TurnStatus
@@ -469,6 +472,9 @@ __all__ = [
     "LarSettings",
     "ModelBinding",
     "SessionProfile",
+    "SessionTopic",
+    "SessionTopicId",
+    "TopicId",
     "AgentHandle",
     "AgentKind",
     "AgentResult",

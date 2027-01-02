@@ -17,6 +17,8 @@ from hellen_axis.psi.contracts.alpha import (
     Kind,
     KindPolicy,
     MutationMode,
+    OnDelete,
+    RefClass,
 )
 
 SESSION_OBJECT_KINDS: tuple[str, ...] = (
@@ -33,6 +35,7 @@ SESSION_OBJECT_KINDS: tuple[str, ...] = (
     "model_profile",
     "project_ref",
     "tool_effect",
+    "topic",
 )
 
 SESSION_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
@@ -70,6 +73,43 @@ SESSION_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
     AxisDefinition(name="session_created_at", kind=AxisKind.DATE, sortable=True),
     AxisDefinition(name="session_updated_at", kind=AxisKind.DATE, sortable=True),
     AxisDefinition(name="session_profile", kind=AxisKind.TEXT),
+    AxisDefinition(
+        name="session_topic",
+        kind=AxisKind.REFERENCE,
+        target=Kind("hellen.session.topic"),
+        ref_class=RefClass.SOFT,
+        on_delete=OnDelete.SET_NULL,
+    ),
+    AxisDefinition(
+        name="session_pinned",
+        kind=AxisKind.CATEGORICAL,
+        strict=True,
+        values=("true", "false"),
+        searchable=True,
+    ),
+    AxisDefinition(name="session_pin_order", kind=AxisKind.MEASURABLE, sortable=True),
+    # Session topic
+    AxisDefinition(
+        name="topic_title",
+        kind=AxisKind.TEXT,
+        searchable=True,
+        sortable=True,
+        display_name="Topic title",
+    ),
+    AxisDefinition(name="topic_description", kind=AxisKind.TEXT, searchable=True),
+    AxisDefinition(name="topic_icon", kind=AxisKind.TEXT),
+    AxisDefinition(name="topic_color", kind=AxisKind.TEXT),
+    AxisDefinition(
+        name="topic_pinned",
+        kind=AxisKind.CATEGORICAL,
+        strict=True,
+        values=("true", "false"),
+        searchable=True,
+    ),
+    AxisDefinition(name="topic_pin_order", kind=AxisKind.MEASURABLE, sortable=True),
+    AxisDefinition(name="topic_order", kind=AxisKind.MEASURABLE, sortable=True),
+    AxisDefinition(name="topic_created_at", kind=AxisKind.DATE, sortable=True),
+    AxisDefinition(name="topic_updated_at", kind=AxisKind.DATE, sortable=True),
     # Participant session member
     AxisDefinition(name="participant_id", kind=AxisKind.TEXT, searchable=True),
     AxisDefinition(
@@ -511,6 +551,7 @@ SESSION_ARCHIVE_AXES: tuple[AxisDefinition, ...] = (
 
 SESSION_KIND_POLICIES: tuple[KindPolicy, ...] = (
     KindPolicy(kind=Kind("session"), mutation=MutationMode.MUTABLE, delete=DeleteMode.TOMBSTONE),
+    KindPolicy(kind=Kind("topic"), mutation=MutationMode.MUTABLE, delete=DeleteMode.TOMBSTONE),
     KindPolicy(
         kind=Kind("participant"),
         mutation=MutationMode.MUTABLE,

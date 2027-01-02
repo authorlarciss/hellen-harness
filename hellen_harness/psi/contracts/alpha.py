@@ -265,10 +265,13 @@ from hellen_harness.alpha.public.model import Session as Session
 from hellen_harness.alpha.public.model import SessionBusyError as SessionBusyError
 from hellen_harness.alpha.public.model import SessionExistsError as SessionExistsError
 from hellen_harness.alpha.public.model import SessionId as SessionId
+from hellen_harness.alpha.public.model import SessionTopic as SessionTopic
+from hellen_harness.alpha.public.model import SessionTopicId as SessionTopicId
 from hellen_harness.alpha.public.model import Snapshot as Snapshot
 from hellen_harness.alpha.public.model import StoreNotInitializedError as StoreNotInitializedError
 from hellen_harness.alpha.public.model import Summary as Summary
 from hellen_harness.alpha.public.model import SummaryId as SummaryId
+from hellen_harness.alpha.public.model import TopicId as TopicId
 from hellen_harness.alpha.public.model import Turn as Turn
 from hellen_harness.alpha.public.model import TurnAuthor as TurnAuthor
 from hellen_harness.alpha.public.model import TurnFinishReason as TurnFinishReason
@@ -457,6 +460,9 @@ __all__ = [
     "ToolRisk",
     "ToolSpec",
     "SessionId",
+    "TopicId",
+    "SessionTopicId",
+    "SessionTopic",
     "TurnId",
     "DynId",
     "PinId",
